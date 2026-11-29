@@ -110,8 +110,30 @@ class _MeteredAudioStream:
         return getattr(self._inner, name)
 
 
+def _resolve_whisper_device_profiles() -> list[tuple[str, str]]:
+    """
+    Dynamically selects Whisper (device, compute_type) pairs.
+    Honors UNLEASH_WHISPER_DEVICE ('auto', 'cuda', 'cpu'); defaults to CUDA if available,
+    with automatic CPU int8 fallback.
+    """
+    req = (os.environ.get("UNLEASH_WHISPER_DEVICE") or "auto").strip().lower()
+    if req == "cpu":
+        return [("cpu", "int8")]
+    has_cuda = False
+    try:
+        import ctranslate2
+        has_cuda = ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        has_cuda = False
+    if req == "cuda":
+        return [("cuda", "int8_float16"), ("cuda", "float16"), ("cpu", "int8")]
+    if has_cuda:
+        return [("cuda", "int8_float16"), ("cpu", "int8")]
+    return [("cpu", "int8")]
+
+
 def _get_local_whisper_model():
-    """Lazy-loads offline CPU INT8 Whisper model (prefers cached 'base', falls back to 'tiny')."""
+    """Lazy-loads offline Whisper model dynamically on GPU (if available) or CPU INT8."""
     global _WHISPER_MODEL
     if _WHISPER_MODEL is not None:
         return _WHISPER_MODEL
@@ -124,29 +146,38 @@ def _get_local_whisper_model():
             preferred = os.environ.get("UNLEASH_WHISPER_MODEL", default_whisper).strip() or default_whisper
             candidates = [preferred] if preferred == "tiny" else [preferred, "base", "tiny"]
             cpu_threads = min(4, max(1, os.cpu_count() or 2))
+            profiles = _resolve_whisper_device_profiles()
 
-            for model_name in candidates:
-                try:
-                    _WHISPER_MODEL = WhisperModel(
-                        model_name,
-                        device="cpu",
-                        compute_type="int8",
-                        cpu_threads=cpu_threads,
-                        local_files_only=True,
-                    )
-                    print(f"[WakeWord STT]: Local cached faster-whisper ({model_name}, int8 CPU) loaded.")
+            for dev, ctype in profiles:
+                for model_name in candidates:
+                    try:
+                        _WHISPER_MODEL = WhisperModel(
+                            model_name,
+                            device=dev,
+                            compute_type=ctype,
+                            cpu_threads=cpu_threads,
+                            local_files_only=True,
+                        )
+                        print(f"[WakeWord STT]: Local cached faster-whisper ({model_name}, {ctype} {dev.upper()}) loaded.")
+                        break
+                    except Exception:
+                        continue
+                if _WHISPER_MODEL is not None:
                     break
-                except Exception:
-                    continue
 
             if _WHISPER_MODEL is None:
-                _WHISPER_MODEL = WhisperModel(
-                    preferred,
-                    device="cpu",
-                    compute_type="int8",
-                    cpu_threads=cpu_threads,
-                )
-                print(f"[WakeWord STT]: Local offline faster-whisper ({preferred}, int8 CPU) loaded.")
+                for dev, ctype in profiles:
+                    try:
+                        _WHISPER_MODEL = WhisperModel(
+                            preferred,
+                            device=dev,
+                            compute_type=ctype,
+                            cpu_threads=cpu_threads,
+                        )
+                        print(f"[WakeWord STT]: Local offline faster-whisper ({preferred}, {ctype} {dev.upper()}) loaded.")
+                        break
+                    except Exception:
+                        continue
         except Exception as e:
             print(f"[WakeWord STT]: Local faster-whisper unavailable ({e}).")
             _WHISPER_MODEL = False

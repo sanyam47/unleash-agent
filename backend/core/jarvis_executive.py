@@ -1220,6 +1220,62 @@ def _execute_parsed_executive_action(
     return None
 
 
+def _try_deterministic_fast_route(clean: str) -> Optional[Dict[str, Any]]:
+    """
+    <5ms deterministic pre-router for unambiguous OS commands (time/date, volume/lock,
+    screen inspect, webcam photo, and dynamically discovered installed desktop apps).
+    Returns a parsed executive dict or None to fall through to the LLM router.
+    """
+    import re
+    from datetime import datetime
+    low = clean.lower().strip(" ?!.")
+    if not low or len(low) > 80:
+        return None
+
+    # 1. Time / Date / Day
+    if (
+        re.fullmatch(r"(?:what(?:'s| is) the )?(?:current )?(?:time|time right now|time now|date|today(?:'s)? date|day)(?: today| now| please)?", low)
+        or re.fullmatch(r"(?:what time is it|tell me the (?:time|date|day)|what(?:'s| is) today(?:'s)? date)(?: right now| now| please)?", low)
+    ):
+        now = datetime.now()
+        return {
+            "action": "conversational",
+            "app": None, "url": None, "query": None, "command": None, "metric": None,
+            "reply": f"It's {now.strftime('%I:%M %p').lstrip('0')} on {now.strftime('%A, %B %d, %Y')}."
+        }
+
+    # 2. System controls
+    if re.fullmatch(r"(?:turn |volume )?(?:up|increase|raise)(?: the)?(?: volume)?", low) or low in ("volume up", "louder"):
+        return {"action": "system_control", "app": None, "url": None, "query": None, "command": "volume_up", "metric": None, "reply": "Turning volume up."}
+    if re.fullmatch(r"(?:turn |volume )?(?:down|decrease|lower)(?: the)?(?: volume)?", low) or low in ("volume down", "quieter"):
+        return {"action": "system_control", "app": None, "url": None, "query": None, "command": "volume_down", "metric": None, "reply": "Turning volume down."}
+    if low in ("mute", "mute volume", "mute audio", "unmute", "unmute volume", "toggle mute"):
+        return {"action": "system_control", "app": None, "url": None, "query": None, "command": "volume_mute", "metric": None, "reply": "Toggling mute."}
+    if low in ("lock screen", "lock workstation", "lock my pc", "lock computer", "lock pc"):
+        return {"action": "system_control", "app": None, "url": None, "query": None, "command": "lock_workstation", "metric": None, "reply": "Locking your workstation."}
+
+    # 3. Screen inspection
+    if re.fullmatch(r"(?:what(?:'s| is) on (?:my |the )?screen(?: right now)?|look at (?:my |the )?screen|inspect (?:my |the )?screen|describe (?:my |the )?screen)", low):
+        return {"action": "inspect_screen", "app": None, "url": None, "query": None, "command": None, "metric": None, "reply": ""}
+
+    # 4. Webcam photo
+    if re.fullmatch(r"(?:take|snap|capture) (?:a )?(?:photo|picture|pic|selfie)(?: with (?:the )?(?:camera|webcam))?", low):
+        return {"action": "capture_photo", "app": None, "url": None, "query": None, "command": None, "metric": None, "reply": ""}
+
+    # 5. Dynamic installed desktop app launch (zero hardcoding — checks live discovered app registry)
+    m = re.fullmatch(r"(?:open|launch|start)\s+([a-z0-9][a-z0-9 ._-]{1,35})", low)
+    if m and not any(tok in low for tok in ("browser", "website", "http", ".com", ".org", ".in", " and ", " then ")):
+        target_app = m.group(1).strip()
+        try:
+            cache = refresh_app_cache()
+            if target_app in cache or any(target_app == k.lower() for k in cache):
+                return {"action": "launch_app", "app": target_app, "url": None, "query": None, "command": None, "metric": None, "reply": f"Opening {target_app.title()} now."}
+        except Exception:
+            pass
+
+    return None
+
+
 def dispatch_semantic_executive_action(
     prompt: str,
     history: Optional[List[Dict[str, str]]] = None,
@@ -1250,6 +1306,15 @@ def dispatch_semantic_executive_action(
             _log_router_telemetry(clean, cached_parsed.get("action"), active_model, retried=False, cache_hit=True, status=cached_res.get("status", "success"))
             cached_res["cache_hit"] = True
             return cached_res
+
+    # <5ms deterministic pre-router (skips LLM for unambiguous time/volume/photo/screen/app commands)
+    fast_parsed = _try_deterministic_fast_route(clean)
+    if fast_parsed is not None:
+        fast_res = _execute_parsed_executive_action(fast_parsed, clean, active_model, ollama_url, {})
+        if fast_res is not None:
+            _log_router_telemetry(clean, fast_parsed.get("action"), "pre_router_fastpath", retried=False, cache_hit=False, status=fast_res.get("status", "success"), fallback_used=fast_res.get("fallback_used"))
+            fast_res["fast_path"] = True
+            return fast_res
     param_profile = get_model_parameter_profile(active_model, ollama_url=ollama_url)
     ctx_info = resolve_ollama_num_ctx(active_model, requested_ctx=4096, ollama_url=ollama_url)
     scaff = param_profile["scaffolding"]

@@ -1087,7 +1087,13 @@ def _execute_parsed_executive_action(
             import webbrowser
             q_text = (parsed.get("query") or "").strip()
             target_url = fb_url if fb_url.startswith(("http://", "https://")) else f"https://www.google.com/search?q={urllib.parse.quote_plus(q_text or app_target)}"
-            webbrowser.open(target_url)
+            if os.name == "nt":
+                try:
+                    os.startfile(target_url)
+                except Exception:
+                    webbrowser.open(target_url, new=2, autoraise=True)
+            else:
+                webbrowser.open(target_url, new=2, autoraise=True)
             return {
                 "status": "success",
                 "action": "open_url",
@@ -1111,7 +1117,13 @@ def _execute_parsed_executive_action(
             target_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query_text)}"
         elif target_url and not target_url.startswith(("http://", "https://")):
             target_url = f"https://{target_url}"
-        webbrowser.open(target_url)
+        if os.name == "nt":
+            try:
+                os.startfile(target_url)
+            except Exception:
+                webbrowser.open(target_url, new=2, autoraise=True)
+        else:
+            webbrowser.open(target_url, new=2, autoraise=True)
         return {
             "status": "success",
             "action": "open_url",
@@ -1261,6 +1273,13 @@ def _try_deterministic_fast_route(clean: str) -> Optional[Dict[str, Any]]:
     # 4. Webcam photo
     if re.fullmatch(r"(?:take|snap|capture) (?:a )?(?:photo|picture|pic|selfie)(?: with (?:the )?(?:camera|webcam))?", low):
         return {"action": "capture_photo", "app": None, "url": None, "query": None, "command": None, "metric": None, "reply": ""}
+
+    # 4.5. Direct informational web lookup ("who is ...", "what is ...", "search about ...")
+    # Avoid routing factual queries to desktop_perception or auxiliary_task
+    m_info = re.fullmatch(r"(?:who is|who was|what is|tell me about|search(?: about| for)?)\s+([a-z0-9 .,'-]{2,55})", low)
+    if m_info and not any(tok in low for tok in ("my screen", "this file", "time", "date", "ram", "battery", "cpu", "gpu", "browser")):
+        q_info = clean.strip()
+        return {"action": "web_lookup", "app": None, "url": None, "query": q_info, "command": None, "metric": None, "reply": ""}
 
     # 5. Dynamic installed desktop app launch (zero hardcoding — checks live discovered app registry)
     m = re.fullmatch(r"(?:open|launch|start)\s+([a-z0-9][a-z0-9 ._-]{1,35})", low)

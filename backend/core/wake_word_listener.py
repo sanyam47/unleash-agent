@@ -235,11 +235,13 @@ def _get_local_whisper_model():
             return _WHISPER_MODEL
         try:
             from faster_whisper import WhisperModel
-            default_whisper = "small" if (os.cpu_count() or 4) >= 8 else "base"
+            profiles = _resolve_whisper_device_profiles()
+            uses_cuda = any(dev == "cuda" for dev, _ in profiles)
+            # Only default to 'small' (244M) when CUDA is genuinely usable; on CPU use snappy 'base' (74M)
+            default_whisper = "small" if uses_cuda else "base"
             preferred = os.environ.get("UNLEASH_WHISPER_MODEL", default_whisper).strip() or default_whisper
             candidates = [preferred] if preferred == "tiny" else [preferred, "base", "tiny"]
             cpu_threads = min(4, max(1, os.cpu_count() or 2))
-            profiles = _resolve_whisper_device_profiles()
 
             for dev, ctype in profiles:
                 for model_name in candidates:
@@ -774,7 +776,11 @@ def dispatch_complex_background_task(text: str) -> str:
                 _DUPLEX_STATE = "SPEAKING"
                 speak_aloud("I need your confirmation or missing details before I can run that action.")
             elif summary:
-                short_summary = summary[:240].replace("`", "")
+                low_sum = summary.lower()
+                if "reached step limit" in low_sum or "do not call any tool" in low_sum:
+                    short_summary = "I couldn't finish that multi-step task within the step limit."
+                else:
+                    short_summary = summary[:240].replace("`", "")
                 _DUPLEX_STATE = "SPEAKING"
                 speak_aloud(short_summary)
         except Exception as e:

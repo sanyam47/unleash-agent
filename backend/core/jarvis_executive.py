@@ -1042,6 +1042,7 @@ def _log_router_telemetry(
     retried: bool = False,
     cache_hit: bool = False,
     status: str = "success",
+    fallback_used: Optional[str] = None,
 ) -> None:
     _append_jsonl_audit(
         "router_telemetry.jsonl",
@@ -1051,6 +1052,7 @@ def _log_router_telemetry(
             "retried": retried,
             "cache_hit": cache_hit,
             "status": status,
+            "fallback_used": fallback_used,
             "prompt_preview": (prompt or "")[:120],
         },
     )
@@ -1089,6 +1091,7 @@ def _execute_parsed_executive_action(
             return {
                 "status": "success",
                 "action": "open_url",
+                "fallback_used": "open_url",
                 "reply": reply or "Opening that in your browser now.",
                 "url": target_url,
             }
@@ -1322,8 +1325,8 @@ def dispatch_semantic_executive_action(
         "- If user asks a general conceptual explanation, set action='conversational' and answer cleanly in 'reply'.\n"
         "- ONLY set action='launch_app' when opening or playing something on a local desktop application (not a website or browser).\n"
         "- If user asks what is running right now or about open apps, set action='desktop_perception'.\n"
-        "- If user asks to look at the screen or inspect what is displayed, set action='inspect_screen'.\n"
-        "- ONLY set action='auxiliary_task' for genuine multi-step workflows such as coding, file/document/PDF processing across folders, reading/sending emails, or autonomous background research/analysis.\n"
+        "- If user asks what is on their screen, to look at the screen, or inspect what is displayed, set action='inspect_screen'.\n"
+        "- ONLY set action='auxiliary_task' for multi-step or on-screen GUI workflows such as clicking/interacting with UI elements on screen (e.g. 'click the first video'), coding, file/document/PDF processing across folders, reading/sending emails, or autonomous background research/analysis.\n"
         "- NEVER output markdown or text outside the JSON object."
         f"{few_shot_block}"
     )
@@ -1391,9 +1394,11 @@ def dispatch_semantic_executive_action(
                 retried=did_retry,
                 cache_hit=False,
                 status=exec_res.get("status", "success"),
+                fallback_used=exec_res.get("fallback_used"),
             )
             if (
                 exec_res.get("status") == "success"
+                and not exec_res.get("fallback_used")
                 and action in _CACHEABLE_FAST_ACTIONS
                 and cmd_key
                 and cmd_key not in _CONTEXT_SENSITIVE_PHRASES

@@ -41,6 +41,26 @@ def capture_desktop_screenshot() -> Optional[str]:
         return None
 
 
+def _resolve_vision_model(ollama_base_url: str) -> Optional[str]:
+    """Dynamically resolves the vision model from env or installed Ollama tags."""
+    env_model = (os.environ.get("UNLEASH_VISION_MODEL") or "").strip()
+    if env_model:
+        return env_model
+    try:
+        import requests
+        resp = requests.get(f"{ollama_base_url}/api/tags", timeout=2.0)
+        if resp.ok:
+            names = [m.get("name", "") for m in resp.json().get("models", []) if m.get("name")]
+            vision_hints = ("moondream", "llava", "qwen2.5vl", "qwen2-vl", "llama3.2-vision", "minicpm-v", "bakllava")
+            for hint in vision_hints:
+                for n in names:
+                    if hint in n.lower():
+                        return n
+    except Exception:
+        pass
+    return None
+
+
 def analyze_screen_image(image_path: str, prompt: str = "Analyze the screen for errors, warnings, or active tasks.") -> Dict[str, Any]:
     """
     Analyzes a captured screenshot using local vision or vision gateway.
@@ -58,27 +78,32 @@ def analyze_screen_image(image_path: str, prompt: str = "Analyze the screen for 
     except Exception as e:
         return {"status": "error", "error": f"Image encoding failed: {str(e)}"}
 
-    # Attempt local Ollama vision (moondream) with fast timeout
+    # Attempt dynamically resolved local Ollama vision model
     try:
         import requests
         from backend.core.paths import get_ollama_base_url
-        ollama_url = f"{get_ollama_base_url()}/api/generate"
-        payload = {
-            "model": "moondream:latest",
-            "prompt": f"Inspect the workstation screen: {prompt}. Be concise and technical in under 40 words.",
-            "images": [b64_data],
-            "stream": False
-        }
-        res = requests.post(ollama_url, json=payload, timeout=8.0)
-        if res.ok:
-            response_text = res.json().get("response", "").strip()
-            if response_text:
-                return {
-                    "status": "success",
-                    "engine": "moondream",
-                    "analysis": response_text,
-                    "image_path": image_path
-                }
+        base_url = get_ollama_base_url()
+        vision_model = _resolve_vision_model(base_url)
+        if vision_model:
+            ollama_url = f"{base_url}/api/generate"
+            payload = {
+                "model": vision_model,
+                "prompt": prompt,
+                "images": [b64_data],
+                "stream": False,
+                "keep_alive": "10m",
+            }
+            vision_timeout = float(os.environ.get("UNLEASH_VISION_TIMEOUT_SEC", "45.0"))
+            res = requests.post(ollama_url, json=payload, timeout=vision_timeout)
+            if res.ok:
+                response_text = res.json().get("response", "").strip()
+                if response_text:
+                    return {
+                        "status": "success",
+                        "engine": vision_model,
+                        "analysis": response_text,
+                        "image_path": image_path
+                    }
     except Exception:
         pass
 
@@ -115,4 +140,55 @@ def inspect_screen_on_demand(prompt: str = "Inspect the active screen for errors
         "analysis": analysis,
         "reply": f"{analysis}",
         "image_path": res.get("image_path")
+    }
+
+
+def locate_ui_target(target_desc: str) -> Dict[str, Any]:
+    """
+    Captures the screen and asks the resolved local vision model for the
+    approximate (x, y) pixel coordinates of `target_desc`.
+    """
+    import re
+    img_path = capture_desktop_screenshot()
+    if not img_path:
+        return {"status": "error", "error": "Could not capture desktop screen."}
+
+    try:
+        from PIL import ImageGrab
+        screen_w, screen_h = ImageGrab.grab().size
+    except Exception:
+        screen_w, screen_h = 1920, 1080
+
+    prompt = (
+        f"Find the UI element '{target_desc}' on this screen. "
+        "Reply ONLY with its center position as two normalized integers between 0 and 1000 "
+        "in the format: x, y (where 0,0 is top-left and 1000,1000 is bottom-right)."
+    )
+    res = analyze_screen_image(img_path, prompt=prompt)
+    raw = (res.get("analysis") or "").strip()
+
+    # Support either normalized [0..1000] pair or [0..1] float pair or [x1, y1, x2, y2] box
+    floats = [float(v) for v in re.findall(r"\d+(?:\.\d+)?", raw)]
+    if len(floats) >= 4 and all(v <= 1.0 for v in floats[:4]):
+        cx = (floats[0] + floats[2]) / 2.0
+        cy = (floats[1] + floats[3]) / 2.0
+        px, py = int(cx * screen_w), int(cy * screen_h)
+    elif len(floats) >= 2:
+        nx, ny = floats[0], floats[1]
+        if nx <= 1.0 and ny <= 1.0:
+            px, py = int(nx * screen_w), int(ny * screen_h)
+        else:
+            px, py = int((nx / 1000.0) * screen_w), int((ny / 1000.0) * screen_h)
+    else:
+        return {"status": "error", "error": f"Vision model did not return coordinates for '{target_desc}': {raw}"}
+
+    px = max(1, min(screen_w - 1, px))
+    py = max(1, min(screen_h - 1, py))
+    return {
+        "status": "success",
+        "x": px,
+        "y": py,
+        "screen_size": [screen_w, screen_h],
+        "engine": res.get("engine"),
+        "raw": raw,
     }

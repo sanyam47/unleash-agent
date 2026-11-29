@@ -2022,7 +2022,18 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         key = str(args.get("key") or "")
         try:
             import pyautogui
-            if act == "move" and x is not None and y is not None:
+            if act in ("click_target", "double_click_target") and text:
+                from backend.core.visual_inspector import locate_ui_target
+                loc = locate_ui_target(text)
+                if loc.get("status") != "success":
+                    return loc
+                x, y = loc["x"], loc["y"]
+                if act == "double_click_target":
+                    pyautogui.doubleClick(int(x), int(y))
+                else:
+                    pyautogui.click(int(x), int(y))
+                return {"status": "success", "action": act, "target": text, "x": x, "y": y, "engine": loc.get("engine")}
+            elif act == "move" and x is not None and y is not None:
                 pyautogui.moveTo(int(x), int(y))
             elif act == "click" and x is not None and y is not None:
                 pyautogui.click(int(x), int(y))
@@ -2483,12 +2494,12 @@ FRONTIER_PRO_EXTRA_TOOLS = [
     },
     {
         "name": "gui_computer_use",
-        "description": "Control desktop GUI via mouse/keyboard (move, click, double_click, type, press, scroll) for legacy apps without APIs.",
+        "description": "Control desktop GUI via mouse/keyboard (move, click, double_click, click_target, double_click_target, type, press, scroll) for apps/pages without APIs.",
         "parameters": {
-            "action": "move | click | double_click | type | press | scroll",
+            "action": "move | click | double_click | click_target | double_click_target | type | press | scroll",
             "x": "Optional screen X coordinate",
             "y": "Optional screen Y coordinate",
-            "text": "Optional text to type",
+            "text": "Optional text to type, or visual target description for click_target (e.g. 'first video thumbnail')",
             "key": "Optional key name to press",
             "amount": "Optional scroll amount"
         }

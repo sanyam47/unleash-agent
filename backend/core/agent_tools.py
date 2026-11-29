@@ -2059,6 +2059,15 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         region = args.get("region") or None
         return capture_desktop(output_filename=str(fname) if fname else None, region=region)
 
+    elif tool_name in ("capture_camera_photo", "take_photo", "webcam_photo", "snap_photo"):
+        from backend.core.vision_pilot import capture_camera_photo
+        fname = args.get("filename") or args.get("output_filename") or None
+        cam_idx = args.get("camera_index")
+        return capture_camera_photo(
+            output_filename=str(fname) if fname else None,
+            camera_index=int(cam_idx) if cam_idx is not None else None,
+        )
+
     elif tool_name in ("list_open_windows", "get_open_windows", "list_windows", "inspect_windows"):
         from backend.core.vision_pilot import list_open_windows
         return list_open_windows()
@@ -2502,6 +2511,14 @@ FRONTIER_PRO_EXTRA_TOOLS = [
             "text": "Optional text to type, or visual target description for click_target (e.g. 'first video thumbnail')",
             "key": "Optional key name to press",
             "amount": "Optional scroll amount"
+        }
+    },
+    {
+        "name": "capture_camera_photo",
+        "description": "Capture a photo from the local webcam and save it to disk.",
+        "parameters": {
+            "filename": "Optional output filename",
+            "camera_index": "Optional camera index (defaults to UNLEASH_CAMERA_INDEX or 0)"
         }
     }
 ]

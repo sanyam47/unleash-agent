@@ -168,6 +168,73 @@ def capture_desktop(output_filename: Optional[str] = None, region: Optional[List
     }
 
 
+def capture_camera_photo(
+    output_filename: Optional[str] = None,
+    camera_index: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Captures a single photo from the local webcam using OpenCV (cv2) and saves it locally.
+    Camera index and output directory are configurable via UNLEASH_CAMERA_INDEX / UNLEASH_PHOTOS_DIR.
+    """
+    try:
+        import cv2
+    except ImportError:
+        return {"success": False, "error": "opencv-python (cv2) is not installed."}
+
+    idx = int(camera_index if camera_index is not None else os.environ.get("UNLEASH_CAMERA_INDEX", "0"))
+    photos_dir = Path(os.environ.get("UNLEASH_PHOTOS_DIR") or (Path(__file__).resolve().parent.parent / "data" / "photos"))
+    photos_dir.mkdir(parents=True, exist_ok=True)
+
+    ts = int(time.time())
+    fname = output_filename or f"camera_photo_{ts}.jpg"
+    if not fname.lower().endswith((".jpg", ".jpeg", ".png")):
+        fname += ".jpg"
+    abs_path = str((photos_dir / fname).resolve())
+
+    cap = None
+    try:
+        backend_flag = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
+        cap = cv2.VideoCapture(idx, backend_flag)
+        if not cap or not cap.isOpened():
+            if cap:
+                cap.release()
+            cap = cv2.VideoCapture(idx)
+        if not cap or not cap.isOpened():
+            return {"success": False, "error": f"Could not open camera index {idx}."}
+
+        # Warm up a few frames so auto-exposure settles
+        frame = None
+        for _ in range(5):
+            ok, f = cap.read()
+            if ok and f is not None:
+                frame = f
+            time.sleep(0.05)
+
+        if frame is None:
+            return {"success": False, "error": "Camera opened but returned no frames."}
+
+        cv2.imwrite(abs_path, frame)
+        height, width = frame.shape[:2]
+        return {
+            "success": True,
+            "path": abs_path,
+            "filename": fname,
+            "width": int(width),
+            "height": int(height),
+            "camera_index": idx,
+            "timestamp": ts,
+            "message": f"Photo captured ({width}x{height}) and saved to {abs_path}",
+        }
+    except Exception as e:
+        return {"success": False, "error": f"Camera capture failed: {e}"}
+    finally:
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+
+
 def list_open_windows(force_refresh: bool = False) -> Dict[str, Any]:
     """
     Perceives all currently open interactive GUI application windows on the desktop.

@@ -996,7 +996,7 @@ _EXECUTIVE_RESPONSE_JSON_SCHEMA: Dict[str, Any] = {
             "enum": [
                 "launch_app", "open_url", "web_lookup", "system_control",
                 "hardware_telemetry", "desktop_perception", "inspect_screen",
-                "auxiliary_task", "conversational",
+                "capture_photo", "auxiliary_task", "conversational",
             ],
         },
         "app": {"type": ["string", "null"]},
@@ -1169,9 +1169,26 @@ def _execute_parsed_executive_action(
         insp_res = inspect_screen_on_demand(prompt=clean)
         return {
             "status": "success",
-            "reply": reply or insp_res.get("reply", "Screen inspection complete."),
+            "reply": insp_res.get("reply") or reply or "Screen inspection complete.",
             "action": "inspect_screen",
             "details": insp_res,
+        }
+
+    elif action == "capture_photo":
+        from backend.core.vision_pilot import capture_camera_photo
+        cam_res = capture_camera_photo()
+        if cam_res.get("success"):
+            return {
+                "status": "success",
+                "reply": f"Photo captured and saved as {cam_res.get('filename')}.",
+                "action": "capture_photo",
+                "details": cam_res,
+            }
+        return {
+            "status": "error",
+            "reply": f"I couldn't take a photo: {cam_res.get('error', 'camera unavailable')}.",
+            "action": "capture_photo",
+            "details": cam_res,
         }
 
     elif action == "auxiliary_task":
@@ -1309,7 +1326,7 @@ def dispatch_semantic_executive_action(
         "Analyze the user's intent from their natural language. You have executive control over desktop apps, browser URLs, live web lookup, system controls, and diagnostics.\n"
         "Output ONLY a valid JSON object matching this exact schema:\n"
         "{\n"
-        '  "action": "launch_app" | "open_url" | "web_lookup" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "auxiliary_task" | "conversational",\n'
+        '  "action": "launch_app" | "open_url" | "web_lookup" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "capture_photo" | "auxiliary_task" | "conversational",\n'
         '  "app": string or null (application or process to launch),\n'
         '  "url": string or null (full web URL to open visibly in browser),\n'
         '  "query": string or null (search terms for open_url search or web_lookup),\n'
@@ -1326,6 +1343,7 @@ def dispatch_semantic_executive_action(
         "- ONLY set action='launch_app' when opening or playing something on a local desktop application (not a website or browser).\n"
         "- If user asks what is running right now or about open apps, set action='desktop_perception'.\n"
         "- If user asks what is on their screen, to look at the screen, or inspect what is displayed, set action='inspect_screen'.\n"
+        "- If user asks to take a photo, snap a picture, or capture a webcam photo, set action='capture_photo'.\n"
         "- ONLY set action='auxiliary_task' for multi-step or on-screen GUI workflows such as clicking/interacting with UI elements on screen (e.g. 'click the first video'), coding, file/document/PDF processing across folders, reading/sending emails, or autonomous background research/analysis.\n"
         "- NEVER output markdown or text outside the JSON object."
         f"{few_shot_block}"

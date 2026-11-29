@@ -307,7 +307,7 @@ class BackendBridge:
     def __init__(self, base_url: str = BACKEND_URL):
         self.base_url = base_url.rstrip("/")
         self._state_lock = threading.Lock()
-        self._visual_state = SphereVisualState()
+        self._visual_state = SphereVisualState(mode="WARMING_UP")
         self._server_online = False
         self._last_poll = 0.0
         self._poll_in_flight = False
@@ -368,7 +368,9 @@ class BackendBridge:
                 if time.monotonic() >= self._optimistic_mic_until:
                     self._visual_state.mic_active = bool(data.get("mic_active", False))
                 mode = str(data.get("duplex_state", "IDLE")).upper()
-                if data.get("is_speaking"):
+                if not self._server_online and not self._standalone_listener_active and mode == "IDLE":
+                    mode = "WARMING_UP"
+                elif data.get("is_speaking"):
                     mode = "SPEAKING"
                 elif mode == "IDLE" and self._visual_state.mic_active and data.get("is_listening"):
                     mode = "LISTENING"

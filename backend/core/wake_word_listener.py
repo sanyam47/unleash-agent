@@ -713,8 +713,12 @@ def start_native_wake_word_daemon(in_background: bool = True):
     """Starts the native OS wake-word listener thread."""
     global _LISTENER_THREAD, _STOP_EVENT
     if _LISTENER_THREAD and _LISTENER_THREAD.is_alive():
-        print("[WakeWord]: Daemon is already running.")
-        return
+        if _STOP_EVENT.is_set():
+            # Previous thread is mid-shutdown; wait briefly for it to exit before restarting
+            _LISTENER_THREAD.join(timeout=2.5)
+        if _LISTENER_THREAD and _LISTENER_THREAD.is_alive():
+            print("[WakeWord]: Daemon is already running.")
+            return
 
     _STOP_EVENT.clear()
     _LISTENER_THREAD = threading.Thread(

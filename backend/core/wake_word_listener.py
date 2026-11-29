@@ -212,7 +212,10 @@ def _resolve_whisper_device_profiles() -> list[tuple[str, str]]:
     has_cuda = False
     try:
         import ctranslate2
-        has_cuda = ctranslate2.get_cuda_device_count() > 0
+        if ctranslate2.get_cuda_device_count() > 0:
+            import ctypes
+            ctypes.CDLL("cublas64_12.dll")
+            has_cuda = True
     except Exception:
         has_cuda = False
     if req == "cuda":
@@ -550,8 +553,8 @@ def listen_for_wake_words(
                 print(f"[WakeWord]: Mic calibrated (energy_threshold={recognizer.energy_threshold:.1f})")
             except Exception:
                 pass
-            t_whisper.join(timeout=15.0)
-            t_vad.join(timeout=10.0)
+            t_whisper.join(timeout=45.0)
+            t_vad.join(timeout=15.0)
             _DUPLEX_STATE = "LISTENING"
 
             while stop_event is None or not stop_event.is_set():

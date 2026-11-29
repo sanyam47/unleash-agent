@@ -23,21 +23,23 @@ LATEST_SCREENSHOT_PATH = SCREENSHOTS_DIR / "latest_screen.jpg"
 
 def capture_desktop_screenshot() -> Optional[str]:
     """
-    Captures the primary workstation display and saves it as an optimized JPEG.
-    Works seamlessly in the interactive user desktop session.
+    Captures the primary workstation display using vision_pilot.capture_desktop()
+    and saves an optimized JPEG for fast vision model inference.
     """
     try:
-        from PIL import ImageGrab, Image
-        # Grab desktop screen
-        screenshot = ImageGrab.grab()
-        # Scale to max 1280px width for fast vision model inference (<2s)
+        from PIL import Image
+        from backend.core.vision_pilot import capture_desktop
+
+        cap = capture_desktop()
+        if not cap.get("success") or not cap.get("path"):
+            return None
+
+        screenshot = Image.open(cap["path"])
         screenshot.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+        SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
         screenshot.convert("RGB").save(str(LATEST_SCREENSHOT_PATH), format="JPEG", quality=85)
         return str(LATEST_SCREENSHOT_PATH)
-    except Exception as e:
-        # Fallback to PowerShell CopyFromScreen or check if existing screenshot exists
-        if LATEST_SCREENSHOT_PATH.exists():
-            return str(LATEST_SCREENSHOT_PATH)
+    except Exception:
         return None
 
 
@@ -154,8 +156,9 @@ def locate_ui_target(target_desc: str) -> Dict[str, Any]:
         return {"status": "error", "error": "Could not capture desktop screen."}
 
     try:
-        from PIL import ImageGrab
-        screen_w, screen_h = ImageGrab.grab().size
+        from PIL import Image
+        with Image.open(img_path) as im:
+            screen_w, screen_h = im.size
     except Exception:
         screen_w, screen_h = 1920, 1080
 

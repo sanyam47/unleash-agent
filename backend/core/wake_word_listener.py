@@ -241,16 +241,23 @@ def _get_local_whisper_model():
             for dev, ctype in profiles:
                 for model_name in candidates:
                     try:
-                        _WHISPER_MODEL = WhisperModel(
+                        cand_model = WhisperModel(
                             model_name,
                             device=dev,
                             compute_type=ctype,
                             cpu_threads=cpu_threads,
                             local_files_only=True,
                         )
+                        if dev == "cuda":
+                            import numpy as np
+                            segs, _ = cand_model.transcribe(np.zeros(1600, dtype=np.float32), beam_size=1)
+                            list(segs)
+                        _WHISPER_MODEL = cand_model
                         print(f"[WakeWord STT]: Local cached faster-whisper ({model_name}, {ctype} {dev.upper()}) loaded.")
                         break
-                    except Exception:
+                    except Exception as e:
+                        if dev == "cuda":
+                            print(f"[WakeWord STT]: CUDA unavailable ({e}); falling back to CPU.")
                         continue
                 if _WHISPER_MODEL is not None:
                     break
@@ -661,14 +668,15 @@ def listen_for_wake_words(
                     time.sleep(0.3)
     finally:
         global _MIC_ENERGY
-        _IS_LISTENING = False
-        _DUPLEX_STATE = "IDLE"
-        _MIC_ENERGY = 0.0
-        try:
-            from backend.core.audio_aec import stop_aec_loopback
-            stop_aec_loopback()
-        except Exception:
-            pass
+        if _LISTENER_THREAD is None or _LISTENER_THREAD is threading.current_thread():
+            _IS_LISTENING = False
+            _DUPLEX_STATE = "IDLE"
+            _MIC_ENERGY = 0.0
+            try:
+                from backend.core.audio_aec import stop_aec_loopback
+                stop_aec_loopback()
+            except Exception:
+                pass
         print("[WakeWord]: Background Listener stopped.")
 
 
@@ -843,15 +851,12 @@ def handle_wake_activation(initial_command: str, recognizer, source):
 def start_native_wake_word_daemon(in_background: bool = True):
     """Starts the native OS wake-word listener thread."""
     global _LISTENER_THREAD, _STOP_EVENT
-    if _LISTENER_THREAD and _LISTENER_THREAD.is_alive():
-        if _STOP_EVENT.is_set():
-            # Previous thread is mid-shutdown; wait briefly for it to exit before restarting
-            _LISTENER_THREAD.join(timeout=2.5)
-        if _LISTENER_THREAD and _LISTENER_THREAD.is_alive():
-            print("[WakeWord]: Daemon is already running.")
-            return
+    if _LISTENER_THREAD and _LISTENER_THREAD.is_alive() and not _STOP_EVENT.is_set():
+        print("[WakeWord]: Daemon is already running.")
+        return
 
-    _STOP_EVENT.clear()
+    # Always bind a fresh stop_event so a stopping previous thread never cancels the new one
+    _STOP_EVENT = threading.Event()
     _LISTENER_THREAD = threading.Thread(
         target=listen_for_wake_words,
         kwargs={"stop_event": _STOP_EVENT},

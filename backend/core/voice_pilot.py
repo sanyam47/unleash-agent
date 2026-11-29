@@ -532,8 +532,8 @@ def synthesize_speech(
             "format": "wav"
         }
 
-    # Case 0: Local-first Piper ONNX if explicitly requested OR dynamically discovered in VOICES_DIR
-    prefer_local_tts = os.environ.get("UNLEASH_PREFER_LOCAL_TTS", "1").strip().lower() in ("1", "true", "yes")
+    # Case 0: Local-first Piper ONNX only if explicitly requested (.onnx voice) or UNLEASH_PREFER_LOCAL_TTS=1
+    prefer_local_tts = os.environ.get("UNLEASH_PREFER_LOCAL_TTS", "0").strip().lower() in ("1", "true", "yes")
     local_onnx = _discover_local_piper_model() if prefer_local_tts else None
     if (target_voice and str(target_voice).endswith(".onnx")) or local_onnx:
         chosen_onnx = str(target_voice) if (target_voice and str(target_voice).endswith(".onnx")) else local_onnx
@@ -582,7 +582,19 @@ def synthesize_speech(
     success = _synthesize_edge_tts_sync(clean_text, target_voice, pitch=pitch, rate=rate, output_file=out_mp3)
 
     if not success:
-        # Fallback to local offline Windows SAPI
+        # Fallback 1: Local cached Piper ONNX (if available) before robotic SAPI
+        fallback_onnx = _discover_local_piper_model()
+        if fallback_onnx and str(target_fallback).lower() not in ("none", "null"):
+            if synthesize_with_piper(clean_text, out_wav, model_filename=fallback_onnx):
+                return {
+                    "success": True,
+                    "audio_path": out_wav,
+                    "mode": active_mode,
+                    "voice": f"Piper ONNX Offline ({fallback_onnx})",
+                    "format": "wav",
+                    "offline": True,
+                }
+        # Fallback 2: local offline Windows SAPI
         if str(target_fallback).lower() not in ("none", "null"):
             print(f"[Voice Pilot] Neural stream failed, falling back to SAPI ({target_fallback})...")
             sapi_ok = _synthesize_sapi_fallback(clean_text, out_wav, voice_hint=target_fallback)

@@ -187,7 +187,7 @@ def _daemon_worker_loop(task_id: str, steps: List[str], project_name: str):
             _CANCEL_FLAGS.pop(task_id, None)
 
 
-def spawn_daemon_task(title: str, description: str = "", steps: Optional[List[str]] = None, project_name: str = "default_project", simulate: bool = True) -> Dict[str, Any]:
+def spawn_daemon_task(title: str, description: str = "", steps: Optional[List[str]] = None, project_name: str = "default_project", simulate: bool = False) -> Dict[str, Any]:
     """
     Spawns an asynchronous background worker task and returns immediately.
     """

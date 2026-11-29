@@ -2192,16 +2192,12 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         return run_sleep_cycle_consolidation()
 
     elif tool_name in ("start_background_task", "spawn_daemon_task", "run_in_background"):
-        from backend.core.task_daemon import spawn_daemon_task
-        t_title = str(args.get("title") or args.get("name") or "Autonomous Background Task").strip()
-        t_desc = str(args.get("description") or t_title).strip()
-        raw_steps = args.get("steps")
-        steps = None
-        if isinstance(raw_steps, list):
-            steps = [str(s).strip() for s in raw_steps if str(s).strip()]
-        elif isinstance(raw_steps, str):
-            steps = [s.strip() for s in raw_steps.split(",") if s.strip()]
-        return spawn_daemon_task(title=t_title, description=t_desc, steps=steps, project_name=project_name)
+        from backend.core.wake_word_listener import dispatch_complex_background_task
+        t_desc = str(args.get("description") or args.get("title") or args.get("name") or "").strip()
+        if not t_desc:
+            return {"status": "error", "error": "Missing task description for start_background_task."}
+        reply_msg = dispatch_complex_background_task(t_desc)
+        return {"status": "success", "message": reply_msg}
 
     elif tool_name in ("check_background_tasks", "get_background_tasks", "list_background_tasks"):
         from backend.core.task_daemon import get_task_status, list_active_tasks, list_all_tasks

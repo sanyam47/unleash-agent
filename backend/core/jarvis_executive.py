@@ -1058,6 +1058,33 @@ def _log_router_telemetry(
     )
 
 
+def _launch_default_os_browser(url: Optional[str] = None) -> bool:
+    """Dynamically resolves the user's default OS browser from Windows Registry and launches it."""
+    if os.name == "nt":
+        try:
+            import winreg
+            import shlex
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice"
+            ) as key:
+                prog_id, _ = winreg.QueryValueEx(key, "ProgId")
+            with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, rf"{prog_id}\shell\open\command") as cmd_key:
+                cmd_str, _ = winreg.QueryValueEx(cmd_key, "")
+            parts = shlex.split(cmd_str, posix=False)
+            exe_path = parts[0].strip('"') if parts else ""
+            if exe_path and os.path.exists(exe_path):
+                cmd = [exe_path, url] if url else [exe_path]
+                subprocess.Popen(cmd)
+                return True
+        except Exception:
+            pass
+    if url:
+        import webbrowser
+        return bool(webbrowser.open(url, new=2, autoraise=True))
+    return False
+
+
 def _execute_parsed_executive_action(
     parsed: Dict[str, Any],
     clean: str,
@@ -1071,6 +1098,14 @@ def _execute_parsed_executive_action(
 
     if action == "launch_app" and parsed.get("app"):
         app_target = parsed.get("app").strip()
+        if app_target.lower() in ("browser", "web browser", "default browser"):
+            if _launch_default_os_browser():
+                return {
+                    "status": "success",
+                    "action": "launch_app",
+                    "reply": reply or "Opening your default browser now.",
+                    "result": {"status": "success", "app": "default browser"},
+                }
         res = launch_app(app_target)
         if res.get("status") == "success":
             disp = res.get("app") or app_target.title()
@@ -1117,12 +1152,7 @@ def _execute_parsed_executive_action(
             target_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query_text)}"
         elif target_url and not target_url.startswith(("http://", "https://")):
             target_url = f"https://{target_url}"
-        if os.name == "nt":
-            try:
-                os.startfile(target_url)
-            except Exception:
-                webbrowser.open(target_url, new=2, autoraise=True)
-        else:
+        if not _launch_default_os_browser(target_url):
             webbrowser.open(target_url, new=2, autoraise=True)
         return {
             "status": "success",
@@ -1209,18 +1239,14 @@ def _execute_parsed_executive_action(
             bg_reply = dispatch_complex_background_task(clean)
             return {
                 "status": "success",
-                "reply": reply or bg_reply,
+                "reply": bg_reply or reply,
                 "action": "auxiliary_task",
             }
-        except Exception:
-            task_title = (parsed.get("app") or parsed.get("command") or clean).strip()
-            from backend.core.task_daemon import spawn_daemon_task
-            t = spawn_daemon_task(title=task_title, description=clean)
+        except Exception as e:
             return {
-                "status": "success",
-                "reply": reply or f"Auxiliary task dispatched for '{task_title}'. Tracking in the background.",
+                "status": "error",
+                "reply": f"I couldn't start that background task: {e}",
                 "action": "auxiliary_task",
-                "task_id": t.get("task_id"),
             }
 
     elif action == "conversational" and reply:
@@ -1229,69 +1255,6 @@ def _execute_parsed_executive_action(
             "reply": reply,
             "action": "conversational",
         }
-    return None
-
-
-def _try_deterministic_fast_route(clean: str) -> Optional[Dict[str, Any]]:
-    """
-    <5ms deterministic pre-router for unambiguous OS commands (time/date, volume/lock,
-    screen inspect, webcam photo, and dynamically discovered installed desktop apps).
-    Returns a parsed executive dict or None to fall through to the LLM router.
-    """
-    import re
-    from datetime import datetime
-    low = clean.lower().strip(" ?!.")
-    if not low or len(low) > 80:
-        return None
-
-    # 1. Time / Date / Day
-    if (
-        re.fullmatch(r"(?:what(?:'s| is) the )?(?:current )?(?:time|time right now|time now|date|today(?:'s)? date|day)(?: today| now| please)?", low)
-        or re.fullmatch(r"(?:what time is it|tell me the (?:time|date|day)|what(?:'s| is) today(?:'s)? date)(?: right now| now| please)?", low)
-    ):
-        now = datetime.now()
-        return {
-            "action": "conversational",
-            "app": None, "url": None, "query": None, "command": None, "metric": None,
-            "reply": f"It's {now.strftime('%I:%M %p').lstrip('0')} on {now.strftime('%A, %B %d, %Y')}."
-        }
-
-    # 2. System controls
-    if re.fullmatch(r"(?:turn |volume )?(?:up|increase|raise)(?: the)?(?: volume)?", low) or low in ("volume up", "louder"):
-        return {"action": "system_control", "app": None, "url": None, "query": None, "command": "volume_up", "metric": None, "reply": "Turning volume up."}
-    if re.fullmatch(r"(?:turn |volume )?(?:down|decrease|lower)(?: the)?(?: volume)?", low) or low in ("volume down", "quieter"):
-        return {"action": "system_control", "app": None, "url": None, "query": None, "command": "volume_down", "metric": None, "reply": "Turning volume down."}
-    if low in ("mute", "mute volume", "mute audio", "unmute", "unmute volume", "toggle mute"):
-        return {"action": "system_control", "app": None, "url": None, "query": None, "command": "volume_mute", "metric": None, "reply": "Toggling mute."}
-    if low in ("lock screen", "lock workstation", "lock my pc", "lock computer", "lock pc"):
-        return {"action": "system_control", "app": None, "url": None, "query": None, "command": "lock_workstation", "metric": None, "reply": "Locking your workstation."}
-
-    # 3. Screen inspection
-    if re.fullmatch(r"(?:what(?:'s| is) on (?:my |the )?screen(?: right now)?|look at (?:my |the )?screen|inspect (?:my |the )?screen|describe (?:my |the )?screen)", low):
-        return {"action": "inspect_screen", "app": None, "url": None, "query": None, "command": None, "metric": None, "reply": ""}
-
-    # 4. Webcam photo
-    if re.fullmatch(r"(?:take|snap|capture) (?:a )?(?:photo|picture|pic|selfie)(?: with (?:the )?(?:camera|webcam))?", low):
-        return {"action": "capture_photo", "app": None, "url": None, "query": None, "command": None, "metric": None, "reply": ""}
-
-    # 4.5. Direct informational web lookup ("who is ...", "what is ...", "search about ...")
-    # Avoid routing factual queries to desktop_perception or auxiliary_task
-    m_info = re.fullmatch(r"(?:who is|who was|what is|tell me about|search(?: about| for)?)\s+([a-z0-9 .,'-]{2,55})", low)
-    if m_info and not any(tok in low for tok in ("my screen", "this file", "time", "date", "ram", "battery", "cpu", "gpu", "browser")):
-        q_info = clean.strip()
-        return {"action": "web_lookup", "app": None, "url": None, "query": q_info, "command": None, "metric": None, "reply": ""}
-
-    # 5. Dynamic installed desktop app launch (zero hardcoding — checks live discovered app registry)
-    m = re.fullmatch(r"(?:open|launch|start)\s+([a-z0-9][a-z0-9 ._-]{1,35})", low)
-    if m and not any(tok in low for tok in ("browser", "website", "http", ".com", ".org", ".in", " and ", " then ")):
-        target_app = m.group(1).strip()
-        try:
-            cache = refresh_app_cache()
-            if target_app in cache or any(target_app == k.lower() for k in cache):
-                return {"action": "launch_app", "app": target_app, "url": None, "query": None, "command": None, "metric": None, "reply": f"Opening {target_app.title()} now."}
-        except Exception:
-            pass
-
     return None
 
 
@@ -1325,15 +1288,6 @@ def dispatch_semantic_executive_action(
             _log_router_telemetry(clean, cached_parsed.get("action"), active_model, retried=False, cache_hit=True, status=cached_res.get("status", "success"))
             cached_res["cache_hit"] = True
             return cached_res
-
-    # <5ms deterministic pre-router (skips LLM for unambiguous time/volume/photo/screen/app commands)
-    fast_parsed = _try_deterministic_fast_route(clean)
-    if fast_parsed is not None:
-        fast_res = _execute_parsed_executive_action(fast_parsed, clean, active_model, ollama_url, {})
-        if fast_res is not None:
-            _log_router_telemetry(clean, fast_parsed.get("action"), "pre_router_fastpath", retried=False, cache_hit=False, status=fast_res.get("status", "success"), fallback_used=fast_res.get("fallback_used"))
-            fast_res["fast_path"] = True
-            return fast_res
     param_profile = get_model_parameter_profile(active_model, ollama_url=ollama_url)
     ctx_info = resolve_ollama_num_ctx(active_model, requested_ctx=4096, ollama_url=ollama_url)
     scaff = param_profile["scaffolding"]
@@ -1421,8 +1375,8 @@ def dispatch_semantic_executive_action(
         "Guidelines:\n"
         f"- If user asks what time it is, the date, day, or clock, answer immediately using the Live Real-Time Clock ({now_clock_str}) with action='conversational'. Never say '[insert time]' or guess.\n"
         "- If user asks about RAM, memory, battery, or hardware thermals, set action='hardware_telemetry'. Never put placeholder text or fake numbers in 'reply'.\n"
-        f"- If user asks to visit a website, search visibly, or open/play something on a website or in a browser, ALWAYS set action='open_url' and 'url'{search_url_hint} (never launch_app for websites).\n"
-        "- If user asks for live, current, or real-time internet info to be answered aloud WITHOUT asking to open a browser, set action='web_lookup' and set 'query'.\n"
+        f"- If user asks to visit a website, search visibly, or open/play something on a website or in a browser, ALWAYS set action='open_url' and 'url'{search_url_hint} (never launch_app for websites). If user simply asks to 'open browser' with no website/search, set action='launch_app' and app='browser'.\n"
+        "- If user asks a factual/biographical question (e.g. 'who is ...', 'what is ...', news, weather) to be answered aloud WITHOUT opening a browser, set action='web_lookup' and set 'query' (never desktop_perception).\n"
         "- If user asks a general conceptual explanation, set action='conversational' and answer cleanly in 'reply'.\n"
         "- ONLY set action='launch_app' when opening or playing something on a local desktop application (not a website or browser).\n"
         "- If user asks what is running right now or about open apps, set action='desktop_perception'.\n"

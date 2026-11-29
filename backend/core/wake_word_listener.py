@@ -200,6 +200,34 @@ def _prewarm_executive_llm() -> None:
         pass
 
 
+def _register_dynamic_cuda_dirs() -> None:
+    """Discovers existing CUDA runtime DLL folders (e.g. Ollama's bundled cuda_v12) without extra installs."""
+    if os.name != "nt":
+        return
+    import shutil
+    from pathlib import Path
+    candidates = []
+    ollama_exe = shutil.which("ollama")
+    if ollama_exe:
+        candidates.append(Path(ollama_exe).resolve().parent / "lib" / "ollama" / "cuda_v12")
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        candidates.append(Path(local_app) / "Programs" / "Ollama" / "lib" / "ollama" / "cuda_v12")
+    cuda_path = os.environ.get("CUDA_PATH")
+    if cuda_path:
+        candidates.append(Path(cuda_path) / "bin")
+    for d in candidates:
+        try:
+            if d.is_dir() and (d / "cublas64_12.dll").exists():
+                d_str = str(d)
+                if hasattr(os, "add_dll_directory"):
+                    os.add_dll_directory(d_str)
+                if d_str.lower() not in os.environ.get("PATH", "").lower():
+                    os.environ["PATH"] = d_str + os.pathsep + os.environ.get("PATH", "")
+        except Exception:
+            pass
+
+
 def _resolve_whisper_device_profiles() -> list[tuple[str, str]]:
     """
     Dynamically selects Whisper (device, compute_type) pairs.
@@ -211,6 +239,7 @@ def _resolve_whisper_device_profiles() -> list[tuple[str, str]]:
         return [("cpu", "int8")]
     has_cuda = False
     try:
+        _register_dynamic_cuda_dirs()
         import ctranslate2
         if ctranslate2.get_cuda_device_count() > 0:
             import ctypes
@@ -339,6 +368,7 @@ def transcribe_audio_local_or_cloud(recognizer, audio) -> str:
                     temperature=0.0,
                     vad_filter=False,
                     condition_on_previous_text=False,
+                    compression_ratio_threshold=2.2,
                     no_speech_threshold=0.55,
                     log_prob_threshold=-0.85,
                     hotwords=active_hw,

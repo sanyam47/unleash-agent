@@ -1068,6 +1068,11 @@ def run_agentic_react_loop(
 
     tier_profile = probe_active_compute_tier(model_name=model)
     param_profile = tier_profile.get("param_profile") or {}
+
+    # Adapt harness for compact (<=4B) models when agent_mode is auto:
+    # avoid heavy Frontier update_plan prompts that cause small models to echo prompt tokens
+    if agent_mode not in ("frontier", "builder", "executive") and param_profile.get("param_tier") == "compact":
+        is_frontier_mode = False
     param_scaff = param_profile.get("scaffolding") or {}
     if temperature == 0.35 and "agent_temperature" in param_scaff:
         temperature = float(param_scaff["agent_temperature"])

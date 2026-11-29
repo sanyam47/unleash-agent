@@ -777,27 +777,8 @@ def dispatch_complex_background_task(text: str) -> str:
         global _DUPLEX_STATE
         try:
             from backend.core.agent_engine import run_agentic_react_loop
-            model_name = (os.environ.get("UNLEASH_AGENT_MODEL") or "").strip()
-            if not model_name:
-                # Dynamically select the strongest installed local reasoning model (avoid tiny 1.5B router for ReAct)
-                model_name = "jarvis-qlora:latest"
-                try:
-                    import urllib.request
-                    from backend.core.paths import get_ollama_base_url
-                    with urllib.request.urlopen(f"{get_ollama_base_url()}/api/tags", timeout=2.0) as resp:
-                        tags = json.loads(resp.read().decode("utf-8")).get("models", [])
-                    # Rank non-embedding, non-tiny models by parameter size descending
-                    best_size = 0
-                    for m in tags:
-                        m_name = str(m.get("name") or "")
-                        m_size = int(m.get("size") or 0)
-                        if not m_name or "embed" in m_name.lower() or "moondream" in m_name.lower() or "qlora" in m_name.lower():
-                            continue
-                        if m_size > best_size:
-                            best_size = m_size
-                            model_name = m_name
-                except Exception:
-                    pass
+            cfg_model = str(load_voice_config().get("model") or "").strip()
+            model_name = (os.environ.get("UNLEASH_AGENT_MODEL") or cfg_model or "jarvis-qlora:latest").strip()
             try:
                 from backend.core.privacy_mode import is_frontier_allowed
                 if is_frontier_allowed():

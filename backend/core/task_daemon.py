@@ -18,7 +18,7 @@ import threading
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Callable
 
-TASKS_DIR = Path("backend/data/tasks")
+TASKS_DIR = Path(__file__).resolve().parent.parent / "data" / "tasks"
 TASKS_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = TASKS_DIR / "jarvis_daemon_tasks.db"
 

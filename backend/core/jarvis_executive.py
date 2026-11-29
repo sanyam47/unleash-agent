@@ -148,6 +148,9 @@ def get_native_top_processes(top_n: int = 5) -> List[Dict[str, Any]]:
 VK_VOLUME_MUTE = 0xAD
 VK_VOLUME_DOWN = 0xAE
 VK_VOLUME_UP = 0xAF
+VK_MEDIA_NEXT_TRACK = 0xB0
+VK_MEDIA_PREV_TRACK = 0xB1
+VK_MEDIA_PLAY_PAUSE = 0xB3
 
 # Dynamic OS app registry (StartApps/UWP, Start Menu shortcuts, App Paths)
 from backend.core.app_discovery import find_best_app_match, refresh_app_cache
@@ -586,6 +589,24 @@ def system_control(action: str, value: Optional[str] = None) -> Dict[str, Any]:
             return {"status": "success", "action": "volume_down", "message": f"Decreased volume (-{steps * 2}%)."}
         except Exception as e:
             return {"status": "error", "error": f"Failed to decrease volume: {str(e)}"}
+
+    if act in ("media_play_pause", "play_pause", "pause_media", "resume_media", "pause_video", "play_video"):
+        try:
+            import ctypes
+            ctypes.windll.user32.keybd_event(VK_MEDIA_PLAY_PAUSE, 0, 0, 0)
+            ctypes.windll.user32.keybd_event(VK_MEDIA_PLAY_PAUSE, 0, 2, 0)
+            return {"status": "success", "action": "media_play_pause", "message": "Toggled media playback."}
+        except Exception as e:
+            return {"status": "error", "error": f"Failed to toggle media playback: {str(e)}"}
+
+    if act in ("media_next", "next_track", "next_video"):
+        try:
+            import ctypes
+            ctypes.windll.user32.keybd_event(VK_MEDIA_NEXT_TRACK, 0, 0, 0)
+            ctypes.windll.user32.keybd_event(VK_MEDIA_NEXT_TRACK, 0, 2, 0)
+            return {"status": "success", "action": "media_next", "message": "Skipped to next track."}
+        except Exception as e:
+            return {"status": "error", "error": f"Failed to skip track: {str(e)}"}
 
     # 5. Lock Workstation
     if act in ("lock_workstation", "lock", "lock_pc"):
@@ -1411,7 +1432,7 @@ def dispatch_semantic_executive_action(
         '  "app": string or null (application or process to launch),\n'
         '  "url": string or null (full web URL to open visibly in browser),\n'
         '  "query": string or null (search terms for open_url search or web_lookup),\n'
-        '  "command": string or null (e.g. "volume_up", "volume_down", "volume_mute", "lock_workstation"),\n'
+        '  "command": string or null (e.g. "volume_up", "volume_down", "volume_mute", "media_play_pause", "media_next", "lock_workstation"),\n'
         '  "metric": string or null (e.g. "thermals", "cpu", "battery", "processes"),\n'
         '  "reply": string (A crisp, direct 1-2 sentence response without generic disclaimers)\n'
         "}\n\n"

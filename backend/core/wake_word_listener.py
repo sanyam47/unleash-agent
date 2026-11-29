@@ -798,7 +798,7 @@ def dispatch_complex_background_task(text: str) -> str:
                 if res_status == "failed":
                     _update_task_row(task_id, status="failed", current_step="Stopped on error")
                 elif res_status == "awaiting_approval":
-                    _update_task_row(task_id, status="paused", current_step="Awaiting confirmation")
+                    _update_task_row(task_id, status="awaiting_approval", current_step="Awaiting confirmation")
                 else:
                     _update_task_row(task_id, status="completed", progress=100.0, current_step="Complete")
 

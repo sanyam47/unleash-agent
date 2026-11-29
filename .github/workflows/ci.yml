@@ -36,21 +36,33 @@ jobs:
         run: node -c frontend/script_v2.js
 
       - name: Run Deliberative Frontier Agent test suite
+        # Cross-platform: pure Python logic, no Win32 or audio dependencies
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python backend/tests/verify_frontier_agent_loop.py
 
-      - name: Run Cross-Platform Workstation Sensors suite
-        env:
-          PYTHONPATH: ${{ github.workspace }}
-        run: python backend/tests/verify_workstation_sensors.py
-
       - name: Run Phase 2 Closed-Loop Tool & ReAct suite
+        # Cross-platform: tool manifest + ReAct parser + dispatcher (sensors have Linux fallbacks)
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python backend/tests/verify_phase2_closed_loop.py
 
       - name: Run Phase 5 Ambient Watchdog suite
+        # Cross-platform: salutation, polite phrasing, alert debounce (watchdog tick uses psutil fallback on Linux)
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python backend/tests/verify_phase5_ambient_watchdog.py
+
+      # --- Windows-only suites (skipped on Linux CI; run locally) ---
+      # verify_workstation_sensors.py  → Win32 kernel32 / user32 APIs
+      # verify_phase4_duplex_bargein.py → Win32 MCI audio APIs
+      # verify_voice_engine.py          → pyaudio / pyaudiowpatch / WASAPI
+      # verify_gyro_sphere_hud.py       → tkinter display required
+      # These tests exit(0) gracefully when sys.platform != "win32".
+
+      - name: Run Windows-only suites (graceful skip on Linux)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python backend/tests/verify_workstation_sensors.py
+          python backend/tests/verify_phase4_duplex_bargein.py

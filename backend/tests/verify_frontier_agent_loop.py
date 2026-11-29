@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, r"c:\coding\ai-trainer")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from backend.core.agent_tools import (
     resolve_safe_project_path,
@@ -32,12 +32,19 @@ from backend.core.agent_engine import parse_react_output, run_agentic_react_loop
 def test_path_security_and_tools():
     print("=== 1. TESTING UNIVERSAL WORKSTATION TOOLS & PATH SAFETY ===")
 
+    _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent.parent)
+
     # Allowed absolute path
-    safe_p = resolve_safe_project_path("frontier_test", r"c:\coding\ai-trainer\README.md")
+    safe_p = resolve_safe_project_path("frontier_test", str(Path(_PROJECT_ROOT) / "README.md"))
     assert safe_p.name == "README.md"
 
-    # Blocked OS paths
-    for bad in [r"C:\Windows\System32\cmd.exe", r"C:\Program Files\test.txt", r"C:\\", "../../Windows/win.ini"]:
+    # Blocked OS paths (use platform-appropriate protected paths)
+    if sys.platform == "win32":
+        bad_paths = [r"C:\Windows\System32\cmd.exe", r"C:\Program Files\test.txt", r"C:\\", "../../Windows/win.ini"]
+    else:
+        bad_paths = ["/etc/passwd", "/usr/bin/python", "/", "../../etc/shadow"]
+
+    for bad in bad_paths:
         blocked = False
         try:
             resolve_safe_project_path("frontier_test", bad)
@@ -46,22 +53,24 @@ def test_path_security_and_tools():
         assert blocked, f"Security failure: path '{bad}' was NOT blocked!"
     print("-> PASS: Protected OS roots & traversal paths blocked.")
 
-    # Numbered line-range read_file
-    r_res = read_project_file("frontier_test", r"c:\coding\ai-trainer\start_studio.bat", start_line=1, end_line=10)
+    # Numbered line-range read_file — use a file we know exists in the project root
+    _start_bat = str(Path(_PROJECT_ROOT) / "start_studio.bat")
+    r_res = read_project_file("frontier_test", _start_bat, start_line=1, end_line=10)
     assert r_res["status"] == "success"
     assert "1: @echo off" in r_res["content"]
     assert r_res["start_line"] == 1 and r_res["end_line"] == 10
     print("-> PASS: Economical numbered read_file(start_line, end_line) verified.")
 
     # list_dir
-    ld_res = list_dir("frontier_test", r"c:\coding\ai-trainer")
+    ld_res = list_dir("frontier_test", _PROJECT_ROOT)
     assert ld_res["status"] == "success"
     names = [e["name"] for e in ld_res["entries"]]
     assert "start_studio.bat" in names and "backend" in names
     print("-> PASS: list_dir verified.")
 
     # search_files
-    sf_res = search_files("frontier_test", "FRONTIER_TOOLS_SCHEMA", dir_path=r"c:\coding\ai-trainer\backend\core")
+    _core_dir = str(Path(_PROJECT_ROOT) / "backend" / "core")
+    sf_res = search_files("frontier_test", "FRONTIER_TOOLS_SCHEMA", dir_path=_core_dir)
     assert sf_res["status"] == "success" and sf_res["match_count"] >= 1
     print(f"-> PASS: search_files located {sf_res['match_count']} match(es).")
 

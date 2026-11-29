@@ -7,6 +7,9 @@ Tests:
 3. Query Latency Benchmark (< 25ms SLA).
 4. REST API Endpoint: GET /api/system/telemetry.
 5. Zero Hardcoding Verification.
+
+NOTE: This suite is Windows-only (uses Win32 kernel APIs). It is skipped automatically
+on non-Windows platforms (Linux CI, macOS) and must be run locally on Windows.
 """
 
 import time
@@ -17,6 +20,10 @@ from pathlib import Path
 
 # Add project root to sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+
+if sys.platform != "win32":
+    print("SKIP: verify_workstation_sensors.py requires Windows (Win32 kernel APIs). Skipping on non-Windows platform.")
+    sys.exit(0)
 
 from backend.core.workstation_sensors import (
     get_live_ram_metrics,

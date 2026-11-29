@@ -2,6 +2,9 @@
 Comprehensive Automated Verification for Phase 4:
 Duplex Hands-Free Voice with Real-Time Barge-In (<15ms audio cutoff).
 Validates Win32 MCI non-blocking player, duplex state machine, and REST endpoints.
+
+NOTE: This suite is Windows-only (uses Win32 MCI audio APIs). It is skipped automatically
+on non-Windows platforms (Linux CI, macOS) and must be run locally on Windows.
 """
 
 import sys
@@ -16,6 +19,10 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+if sys.platform != "win32":
+    print("SKIP: verify_phase4_duplex_bargein.py requires Windows (Win32 MCI audio). Skipping on non-Windows platform.")
+    sys.exit(0)
 
 BASE_URL = "http://127.0.0.1:8001"
 

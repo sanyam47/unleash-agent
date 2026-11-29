@@ -110,6 +110,96 @@ class _MeteredAudioStream:
         return getattr(self._inner, name)
 
 
+_OWW_MODEL = None
+_OWW_LOCK = threading.Lock()
+
+
+def _get_openwakeword_model():
+    """Lazy-loads openWakeWord ONNX acoustic wake-word detector (<20ms gate)."""
+    global _OWW_MODEL
+    if os.environ.get("UNLEASH_OPENWAKEWORD_ENABLED", "1").strip().lower() in ("0", "false", "no"):
+        return None
+    if _OWW_MODEL is not None:
+        return _OWW_MODEL if _OWW_MODEL is not False else None
+    with _OWW_LOCK:
+        if _OWW_MODEL is not None:
+            return _OWW_MODEL if _OWW_MODEL is not False else None
+        try:
+            from openwakeword.model import Model
+            oww_name = (os.environ.get("UNLEASH_OPENWAKEWORD_MODEL") or "hey_jarvis").strip()
+            try:
+                _OWW_MODEL = Model(wakeword_models=[oww_name], inference_framework="onnx")
+            except Exception:
+                import openwakeword
+                openwakeword.utils.download_models([oww_name])
+                _OWW_MODEL = Model(wakeword_models=[oww_name], inference_framework="onnx")
+            print(f"[WakeWord Acoustic]: openWakeWord ({oww_name}, ONNX) loaded.")
+        except Exception as e:
+            print(f"[WakeWord Acoustic]: openWakeWord unavailable ({e}); using Silero+Whisper.")
+            _OWW_MODEL = False
+    return _OWW_MODEL if _OWW_MODEL is not False else None
+
+
+def _openwakeword_acoustic_gate(audio, wake_words: list) -> bool:
+    """
+    Fast (<20ms) acoustic pre-filter before running Whisper.
+    Returns True if Whisper should transcribe this clip; False to skip background chatter.
+    """
+    if not any("jarvis" in str(w).lower() for w in (wake_words or [])):
+        return True  # Custom non-Jarvis wake word configured; let Whisper handle it
+    oww = _get_openwakeword_model()
+    if oww is None:
+        return True
+    try:
+        import numpy as np
+        raw_16k = audio.get_raw_data(convert_rate=16000, convert_width=2)
+        samples = np.frombuffer(raw_16k, dtype=np.int16)
+        if len(samples) < 1280:
+            return True
+        thresh = float(os.environ.get("UNLEASH_OPENWAKEWORD_THRESHOLD", "0.25"))
+        max_score = 0.0
+        oww.reset()
+        for idx in range(0, len(samples) - 1279, 1280):
+            preds = oww.predict(samples[idx:idx + 1280])
+            for score in preds.values():
+                if float(score) > max_score:
+                    max_score = float(score)
+            if max_score >= thresh:
+                return True
+        return False
+    except Exception:
+        return True
+
+
+def _prewarm_local_tts() -> None:
+    """Pre-loads the local Piper ONNX voice model during WARMING_UP so the 1st reply is ~150ms."""
+    try:
+        from backend.core.voice_pilot import _discover_local_piper_model, synthesize_with_piper, AUDIO_CACHE_DIR
+        onnx_name = _discover_local_piper_model()
+        if onnx_name:
+            warm_wav = str((AUDIO_CACHE_DIR / "_warmup.wav").resolve())
+            synthesize_with_piper("Ready.", warm_wav, model_filename=onnx_name)
+            print(f"[WakeWord Warmup]: Pre-warmed local Piper TTS ({onnx_name}).")
+    except Exception:
+        pass
+
+
+def _prewarm_executive_llm() -> None:
+    """Pre-loads the executive router LLM into Ollama VRAM/RAM during WARMING_UP."""
+    try:
+        import requests
+        from backend.core.paths import get_ollama_base_url
+        model_name = (os.environ.get("UNLEASH_EXECUTIVE_MODEL") or "jarvis-qlora:latest").strip()
+        requests.post(
+            f"{get_ollama_base_url()}/api/chat",
+            json={"model": model_name, "messages": [], "keep_alive": "10m"},
+            timeout=15.0,
+        )
+        print(f"[WakeWord Warmup]: Pre-warmed executive model ({model_name}).")
+    except Exception:
+        pass
+
+
 def _resolve_whisper_device_profiles() -> list[tuple[str, str]]:
     """
     Dynamically selects Whisper (device, compute_type) pairs.
@@ -412,8 +502,14 @@ def listen_for_wake_words(
     _DUPLEX_STATE = "WARMING_UP"
     t_whisper = threading.Thread(target=_get_local_whisper_model, daemon=True)
     t_vad = threading.Thread(target=_get_silero_vad_model, daemon=True)
+    t_oww = threading.Thread(target=_get_openwakeword_model, daemon=True)
+    t_llm = threading.Thread(target=_prewarm_executive_llm, daemon=True)
+    t_tts = threading.Thread(target=_prewarm_local_tts, daemon=True)
     t_whisper.start()
     t_vad.start()
+    t_oww.start()
+    t_llm.start()
+    t_tts.start()
     try:
         from backend.core.audio_aec import start_aec_loopback
         start_aec_loopback()
@@ -532,6 +628,10 @@ def listen_for_wake_words(
 
                 if stop_event is not None and stop_event.is_set():
                     break
+
+                # Fast acoustic wake-word gate (<20ms) — skip Whisper on background chatter
+                if not _openwakeword_acoustic_gate(audio, wake_words):
+                    continue
 
                 # Transcribe phrase locally/lightweight
                 try:

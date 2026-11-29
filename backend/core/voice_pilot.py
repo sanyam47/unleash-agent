@@ -421,15 +421,34 @@ def clean_phonetics_for_speech(text: str) -> str:
     return s
 
 
-def synthesize_with_piper(text: str, output_path: str, model_filename: Optional[str] = "jarvis-medium.onnx") -> bool:
-    """Synthesizes speech using local Piper ONNX model without any external piper.exe binary."""
+_PIPER_VOICE_CACHE: Dict[str, Any] = {}
+
+
+def _discover_local_piper_model() -> Optional[str]:
+    """Dynamically discovers the first available .onnx voice model in VOICES_DIR."""
+    try:
+        if VOICES_DIR.exists():
+            for p in sorted(VOICES_DIR.glob("*.onnx")):
+                if p.is_file() and p.stat().st_size > 1000:
+                    return p.name
+    except Exception:
+        pass
+    return None
+
+
+def synthesize_with_piper(text: str, output_path: str, model_filename: Optional[str] = None) -> bool:
+    """Synthesizes speech using cached local Piper ONNX model without external binaries."""
     try:
         import wave
         import piper
 
+        chosen_name = model_filename or _discover_local_piper_model() or ""
+        if not chosen_name:
+            return False
+
         model_candidates = [
-            VOICES_DIR / (model_filename or "jarvis-medium.onnx"),
-            Path.home() / "Downloads" / (model_filename or "jarvis-medium.onnx")
+            VOICES_DIR / chosen_name,
+            Path.home() / "Downloads" / chosen_name
         ]
         target_model = None
         for cand in model_candidates:
@@ -438,14 +457,18 @@ def synthesize_with_piper(text: str, output_path: str, model_filename: Optional[
                 break
 
         if not target_model:
-            print(f"[Voice Pilot] Piper model '{model_filename}' not found in voices dir or Downloads.")
+            print(f"[Voice Pilot] Piper model '{chosen_name}' not found in voices dir or Downloads.")
             return False
 
-        config_path = str(target_model) + ".json"
-        if not os.path.exists(config_path):
-            config_path = str(target_model.with_suffix(".onnx.json"))
+        cache_key = str(target_model.resolve())
+        voice = _PIPER_VOICE_CACHE.get(cache_key)
+        if voice is None:
+            config_path = str(target_model) + ".json"
+            if not os.path.exists(config_path):
+                config_path = str(target_model.with_suffix(".onnx.json"))
+            voice = piper.PiperVoice.load(str(target_model), config_path=config_path if os.path.exists(config_path) else None)
+            _PIPER_VOICE_CACHE[cache_key] = voice
 
-        voice = piper.PiperVoice.load(str(target_model), config_path=config_path if os.path.exists(config_path) else None)
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
         with wave.open(output_path, "wb") as wf:
             voice.synthesize_wav(text, wf)
@@ -509,16 +532,20 @@ def synthesize_speech(
             "format": "wav"
         }
 
-    # Case 0: Target voice is a custom Piper ONNX model or requested locally
-    if target_voice and (str(target_voice).endswith(".onnx") or "jarvis-medium" in str(target_voice)):
-        piper_ok = synthesize_with_piper(clean_text, out_wav, model_filename=str(target_voice))
+    # Case 0: Local-first Piper ONNX if explicitly requested OR dynamically discovered in VOICES_DIR
+    prefer_local_tts = os.environ.get("UNLEASH_PREFER_LOCAL_TTS", "1").strip().lower() in ("1", "true", "yes")
+    local_onnx = _discover_local_piper_model() if prefer_local_tts else None
+    if (target_voice and str(target_voice).endswith(".onnx")) or local_onnx:
+        chosen_onnx = str(target_voice) if (target_voice and str(target_voice).endswith(".onnx")) else local_onnx
+        piper_ok = synthesize_with_piper(clean_text, out_wav, model_filename=chosen_onnx)
         if piper_ok:
             return {
                 "success": True,
                 "audio_path": out_wav,
                 "mode": active_mode,
-                "voice": f"Piper ONNX ({target_voice})",
-                "format": "wav"
+                "voice": f"Piper ONNX ({chosen_onnx})",
+                "format": "wav",
+                "offline": True
             }
 
     # Case 1: Internet voice is explicitly None / Null / Offline-only or Fallback is Piper ONNX

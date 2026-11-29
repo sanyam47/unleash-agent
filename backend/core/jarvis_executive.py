@@ -1058,8 +1058,50 @@ def _log_router_telemetry(
     )
 
 
+def _resolve_neural_preferred_browser() -> Optional[str]:
+    """Queries the Neural Memory Graph (memory_pilot) for the user's preferred_browser entity."""
+    try:
+        from backend.core.memory_pilot import get_db_connection
+        with get_db_connection() as conn:
+            row = conn.execute(
+                "SELECT e.name FROM relations r "
+                "JOIN entities e ON r.target_id = e.id "
+                "WHERE r.relation = 'preferred_browser' AND r.is_active = 1 "
+                "ORDER BY r.confidence DESC LIMIT 1"
+            ).fetchone()
+            if row and row["name"]:
+                return str(row["name"]).strip()
+    except Exception:
+        pass
+    return None
+
+
 def _launch_default_os_browser(url: Optional[str] = None) -> bool:
-    """Dynamically resolves the user's default OS browser from Windows Registry and launches it."""
+    """
+    Launches the user's preferred browser from the Neural Memory Graph first,
+    falling back dynamically to the Windows Registry default browser (UserChoice).
+    """
+    # Tier 1: Neural Graph preference (e.g. Brave) resolved via dynamic app cache
+    pref_name = _resolve_neural_preferred_browser()
+    if pref_name:
+        try:
+            cache = refresh_app_cache()
+            matched = find_best_app_match(pref_name.lower(), cache)
+            meta = matched[1] if matched else cache.get(pref_name.lower())
+            exe_path = meta.get("exe") if isinstance(meta, dict) else None
+            if exe_path and os.path.exists(exe_path):
+                cmd = [exe_path, url] if url else [exe_path]
+                c_flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS) if os.name == "nt" else 0
+                subprocess.Popen(cmd, creationflags=c_flags)
+                return True
+            if not url:
+                res = launch_app(pref_name)
+                if res.get("status") == "success":
+                    return True
+        except Exception:
+            pass
+
+    # Tier 2: Dynamic OS default browser from Windows Registry
     if os.name == "nt":
         try:
             import winreg
@@ -1075,7 +1117,8 @@ def _launch_default_os_browser(url: Optional[str] = None) -> bool:
             exe_path = parts[0].strip('"') if parts else ""
             if exe_path and os.path.exists(exe_path):
                 cmd = [exe_path, url] if url else [exe_path]
-                subprocess.Popen(cmd)
+                c_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+                subprocess.Popen(cmd, creationflags=c_flags)
                 return True
         except Exception:
             pass

@@ -120,7 +120,8 @@ def _get_local_whisper_model():
             return _WHISPER_MODEL
         try:
             from faster_whisper import WhisperModel
-            preferred = os.environ.get("UNLEASH_WHISPER_MODEL", "small").strip() or "small"
+            default_whisper = "small" if (os.cpu_count() or 4) >= 8 else "base"
+            preferred = os.environ.get("UNLEASH_WHISPER_MODEL", default_whisper).strip() or default_whisper
             candidates = [preferred] if preferred == "tiny" else [preferred, "base", "tiny"]
             cpu_threads = min(4, max(1, os.cpu_count() or 2))
 
@@ -187,6 +188,12 @@ def transcribe_audio_local_or_cloud(recognizer, audio) -> str:
             samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
             if len(samples) > 1200:
                 samples = samples - float(np.mean(samples))
+                # Cancel laptop speaker playback (YouTube/music/TTS) via WASAPI loopback AEC if active
+                try:
+                    from backend.core.audio_aec import cancel_speaker_echo
+                    samples = cancel_speaker_echo(samples, sample_rate=16000)
+                except Exception:
+                    pass
                 # Reject ambient room hum/noise cleanly via bundled Silero VAD before running Whisper
                 if not has_human_speech(samples):
                     return ""
@@ -195,7 +202,7 @@ def transcribe_audio_local_or_cloud(recognizer, audio) -> str:
                 segments, _ = model.transcribe(
                     samples,
                     language="en",
-                    beam_size=2,
+                    beam_size=1,
                     temperature=0.0,
                     vad_filter=False,
                     condition_on_previous_text=False,
@@ -370,15 +377,23 @@ def listen_for_wake_words(
         print("[WakeWord]: speech_recognition not installed. Wake-word listener disabled.")
         return
 
-    # Pre-warm local Whisper & Silero VAD cleanly while opening mic so first trigger has zero cold delay
-    threading.Thread(target=_get_local_whisper_model, daemon=True).start()
-    threading.Thread(target=_get_silero_vad_model, daemon=True).start()
+    # Signal WARMING_UP while Whisper, Silero VAD, and mic calibration initialize
+    _DUPLEX_STATE = "WARMING_UP"
+    t_whisper = threading.Thread(target=_get_local_whisper_model, daemon=True)
+    t_vad = threading.Thread(target=_get_silero_vad_model, daemon=True)
+    t_whisper.start()
+    t_vad.start()
+    try:
+        from backend.core.audio_aec import start_aec_loopback
+        start_aec_loopback()
+    except Exception:
+        pass
 
     recognizer = sr.Recognizer()
     recognizer.energy_threshold = 160
     recognizer.dynamic_energy_threshold = True
-    recognizer.pause_threshold = 0.72
-    recognizer.non_speaking_duration = 0.45
+    recognizer.pause_threshold = 0.85
+    recognizer.non_speaking_duration = 0.5
 
     try:
         mic = sr.Microphone()
@@ -389,7 +404,7 @@ def listen_for_wake_words(
     wake_words = load_wake_words()
     print(f"[WakeWord]: Native OS Background Listener Online. Active Wake Words: {wake_words}")
     _IS_LISTENING = True
-    _DUPLEX_STATE = "LISTENING"
+    _DUPLEX_STATE = "WARMING_UP"
 
     try:
         with mic as source:
@@ -401,6 +416,9 @@ def listen_for_wake_words(
                 print(f"[WakeWord]: Mic calibrated (energy_threshold={recognizer.energy_threshold:.1f})")
             except Exception:
                 pass
+            t_whisper.join(timeout=15.0)
+            t_vad.join(timeout=10.0)
+            _DUPLEX_STATE = "LISTENING"
 
             while stop_event is None or not stop_event.is_set():
                 # ================================================================
@@ -474,7 +492,7 @@ def listen_for_wake_words(
                 recognizer.energy_threshold = min(360.0, max(165.0, float(recognizer.energy_threshold)))
                 _DUPLEX_STATE = "LISTENING"
                 try:
-                    audio = recognizer.listen(source, timeout=2.5, phrase_time_limit=4.5)
+                    audio = recognizer.listen(source, timeout=2.5, phrase_time_limit=20.0)
                 except sr.WaitTimeoutError:
                     continue
                 except Exception:
@@ -515,6 +533,11 @@ def listen_for_wake_words(
         _IS_LISTENING = False
         _DUPLEX_STATE = "IDLE"
         _MIC_ENERGY = 0.0
+        try:
+            from backend.core.audio_aec import stop_aec_loopback
+            stop_aec_loopback()
+        except Exception:
+            pass
         print("[WakeWord]: Background Listener stopped.")
 
 
@@ -675,7 +698,7 @@ def handle_wake_activation(initial_command: str, recognizer, source):
     _DUPLEX_STATE = "LISTENING"
     try:
         print("[WakeWord]: Awaiting your directive...")
-        cmd_audio = recognizer.listen(source, timeout=5.0, phrase_time_limit=8.0)
+        cmd_audio = recognizer.listen(source, timeout=6.0, phrase_time_limit=20.0)
         cmd_text = transcribe_audio_local_or_cloud(recognizer, cmd_audio)
         print(f"[WakeWord Directive Captured]: '{cmd_text}'")
         if cmd_text:

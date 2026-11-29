@@ -247,14 +247,17 @@ class GyroSphereRenderer:
         lens_core = np.exp(-(lens_d ** 2) * 1.45)
         lens_hot = np.exp(-(lens_d ** 2) * 5.0)
 
-        if state.mode == "SPEAKING":
+        if state.mode == "WARMING_UP":
+            core_power = 0.0
+        elif state.mode == "SPEAKING":
             core_power = 1.08 + pop * 0.45
         elif state.mic_active or state.mode == "LISTENING":
             core_power = 0.82 + 0.18 * math.sin(self._phase * 2.2) + 0.65 * self._mic_smooth
         else:
             # Constant steady light when not listening (and not speaking)
             core_power = 0.72 if (state.mode == "THINKING" or state.active_tasks_count > 0) else 0.40
-        core_power = max(0.2, min(1.5, core_power))
+        if state.mode != "WARMING_UP":
+            core_power = max(0.2, min(1.5, core_power))
 
         sph_r = np.where(inside, sph_r * (1.0 - lens_core * 0.68) + (ar * lens_core + 255.0 * lens_hot * 0.88) * core_power, 0.0)
         sph_g = np.where(inside, sph_g * (1.0 - lens_core * 0.68) + (ag * lens_core + 255.0 * lens_hot * 0.90) * core_power, 0.0)

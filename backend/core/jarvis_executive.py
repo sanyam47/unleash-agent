@@ -1078,6 +1078,20 @@ def _execute_parsed_executive_action(
                 "reply": reply or f"Opening {disp} now.",
                 "result": res,
             }
+        # If user asked for a browser/website or model already supplied a URL, fall back to open_url
+        fb_url = (parsed.get("url") or "").strip()
+        if fb_url.startswith(("http://", "https://")) or ("browser" in clean.lower() and (fb_url or parsed.get("query"))):
+            import urllib.parse
+            import webbrowser
+            q_text = (parsed.get("query") or "").strip()
+            target_url = fb_url if fb_url.startswith(("http://", "https://")) else f"https://www.google.com/search?q={urllib.parse.quote_plus(q_text or app_target)}"
+            webbrowser.open(target_url)
+            return {
+                "status": "success",
+                "action": "open_url",
+                "reply": reply or "Opening that in your browser now.",
+                "url": target_url,
+            }
         return {
             "status": "error",
             "action": "launch_app",
@@ -1303,10 +1317,10 @@ def dispatch_semantic_executive_action(
         "Guidelines:\n"
         f"- If user asks what time it is, the date, day, or clock, answer immediately using the Live Real-Time Clock ({now_clock_str}) with action='conversational'. Never say '[insert time]' or guess.\n"
         "- If user asks about RAM, memory, battery, or hardware thermals, set action='hardware_telemetry'. Never put placeholder text or fake numbers in 'reply'.\n"
-        f"- If user asks to visit a website OR wants to open/search something visibly on Google, YouTube, or in a browser, set action='open_url' and 'url'{search_url_hint}.\n"
+        f"- If user asks to visit a website, search visibly, or open/play something on a website or in a browser, ALWAYS set action='open_url' and 'url'{search_url_hint} (never launch_app for websites).\n"
         "- If user asks for live, current, or real-time internet info to be answered aloud WITHOUT asking to open a browser, set action='web_lookup' and set 'query'.\n"
         "- If user asks a general conceptual explanation, set action='conversational' and answer cleanly in 'reply'.\n"
-        "- If user asks to open, launch, or play something on an installed application (e.g. 'play song on spotify'), set action='launch_app' and 'app'.\n"
+        "- ONLY set action='launch_app' when opening or playing something on a local desktop application (not a website or browser).\n"
         "- If user asks what is running right now or about open apps, set action='desktop_perception'.\n"
         "- If user asks to look at the screen or inspect what is displayed, set action='inspect_screen'.\n"
         "- ONLY set action='auxiliary_task' for genuine multi-step workflows such as coding, file/document/PDF processing across folders, reading/sending emails, or autonomous background research/analysis.\n"
@@ -1339,6 +1353,7 @@ def dispatch_semantic_executive_action(
                 "messages": msgs,
                 "format": _EXECUTIVE_RESPONSE_JSON_SCHEMA,
                 "stream": False,
+                "keep_alive": "10m",
                 "options": {
                     "temperature": float(scaff.get("executive_temperature", 0.1)),
                     "num_predict": int(scaff.get("executive_num_predict", 220)),

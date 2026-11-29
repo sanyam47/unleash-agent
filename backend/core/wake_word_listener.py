@@ -115,9 +115,9 @@ _OWW_LOCK = threading.Lock()
 
 
 def _get_openwakeword_model():
-    """Lazy-loads openWakeWord ONNX acoustic wake-word detector (<20ms gate)."""
+    """Lazy-loads openWakeWord ONNX acoustic wake-word detector (opt-in via UNLEASH_OPENWAKEWORD_ENABLED=1)."""
     global _OWW_MODEL
-    if os.environ.get("UNLEASH_OPENWAKEWORD_ENABLED", "1").strip().lower() in ("0", "false", "no"):
+    if os.environ.get("UNLEASH_OPENWAKEWORD_ENABLED", "0").strip().lower() not in ("1", "true", "yes"):
         return None
     if _OWW_MODEL is not None:
         return _OWW_MODEL if _OWW_MODEL is not False else None

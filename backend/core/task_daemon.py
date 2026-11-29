@@ -187,7 +187,7 @@ def _daemon_worker_loop(task_id: str, steps: List[str], project_name: str):
             _CANCEL_FLAGS.pop(task_id, None)
 
 
-def spawn_daemon_task(title: str, description: str = "", steps: Optional[List[str]] = None, project_name: str = "default_project") -> Dict[str, Any]:
+def spawn_daemon_task(title: str, description: str = "", steps: Optional[List[str]] = None, project_name: str = "default_project", simulate: bool = True) -> Dict[str, Any]:
     """
     Spawns an asynchronous background worker task and returns immediately.
     """
@@ -216,12 +216,15 @@ def spawn_daemon_task(title: str, description: str = "", steps: Optional[List[st
     pause_evt = threading.Event()
     pause_evt.set()  # Unpaused initially
 
-    with _LOCK:
-        _PAUSE_EVENTS[task_id] = pause_evt
-        _CANCEL_FLAGS[task_id] = False
-        t = threading.Thread(target=_daemon_worker_loop, args=(task_id, steps, project_name), daemon=True)
-        _ACTIVE_THREADS[task_id] = t
-        t.start()
+    if simulate:
+        with _LOCK:
+            _PAUSE_EVENTS[task_id] = pause_evt
+            _CANCEL_FLAGS[task_id] = False
+            t = threading.Thread(target=_daemon_worker_loop, args=(task_id, steps, project_name), daemon=True)
+            _ACTIVE_THREADS[task_id] = t
+            t.start()
+    else:
+        _update_task_row(task_id, status="running", current_step="Executing agentic workflow")
 
     return {
         "status": "success",

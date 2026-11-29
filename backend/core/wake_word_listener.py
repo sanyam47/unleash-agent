@@ -120,8 +120,8 @@ def _get_local_whisper_model():
             return _WHISPER_MODEL
         try:
             from faster_whisper import WhisperModel
-            preferred = os.environ.get("UNLEASH_WHISPER_MODEL", "base").strip() or "base"
-            candidates = [preferred] if preferred == "tiny" else [preferred, "tiny"]
+            preferred = os.environ.get("UNLEASH_WHISPER_MODEL", "small").strip() or "small"
+            candidates = [preferred] if preferred == "tiny" else [preferred, "base", "tiny"]
             cpu_threads = min(4, max(1, os.cpu_count() or 2))
 
             for model_name in candidates:
@@ -160,9 +160,9 @@ def _condition_pcm_for_whisper(samples):
     # Remove microphone DC bias
     samples = samples - float(np.mean(samples))
     # Soft noise-floor gate to attenuate steady fan/room hum before Whisper
-    noise_mask = np.abs(samples) < 0.008
+    noise_mask = np.abs(samples) < 0.004
     if np.any(noise_mask):
-        samples = np.where(noise_mask, samples * 0.25, samples)
+        samples = np.where(noise_mask, samples * 0.35, samples)
     # Gently normalize quiet laptop mic gain without clipping
     peak = float(np.max(np.abs(samples)))
     if 0.005 < peak < 0.75:
@@ -191,16 +191,17 @@ def transcribe_audio_local_or_cloud(recognizer, audio) -> str:
                 if not has_human_speech(samples):
                     return ""
                 samples = _condition_pcm_for_whisper(samples)
+                active_hw = ", ".join(sorted({w.split()[-1] for w in load_wake_words() if w.strip()})) or None
                 segments, _ = model.transcribe(
                     samples,
                     language="en",
-                    beam_size=1,
+                    beam_size=2,
                     temperature=0.0,
                     vad_filter=False,
                     condition_on_previous_text=False,
                     no_speech_threshold=0.55,
                     log_prob_threshold=-0.85,
-                    hotwords="Jarvis",
+                    hotwords=active_hw,
                 )
                 text = " ".join(
                     seg.text.strip()
@@ -328,6 +329,9 @@ def match_wake_word(transcribed_text: str, wake_words: Optional[list] = None) ->
     return None, ""
 
 
+_BARGE_IN_STOP_KEYWORDS = ("stop", "quiet", "shut up", "pause", "never mind", "cancel", "hold on", "silence", "wait")
+
+
 def is_valid_barge_in_text(transcribed_text: str, wake_words: Optional[list] = None) -> tuple[bool, str]:
     """
     Guards against acoustic speaker self-echo cutting off Jarvis's own voice:
@@ -340,8 +344,7 @@ def is_valid_barge_in_text(transcribed_text: str, wake_words: Optional[list] = N
     if not clean:
         return False, ""
 
-    stop_keywords = ("stop", "quiet", "shut up", "pause", "never mind", "cancel", "hold on", "silence", "wait")
-    for kw in stop_keywords:
+    for kw in _BARGE_IN_STOP_KEYWORDS:
         if clean == kw or clean.startswith(kw + " "):
             return True, clean
 
@@ -427,8 +430,7 @@ def listen_for_wake_words(
                             _DUPLEX_STATE = "LISTENING"
                             print(f"[Duplex Barge-In Activated]: Detected verified interruption '{interrupted_text}' ({cutoff_ms:.2f}ms cutoff). Audio halted.")
 
-                            stop_keywords = ["stop", "quiet", "shut up", "pause", "never mind", "cancel", "hold on", "silence", "wait"]
-                            is_pure_stop = any(directive == kw or directive.startswith(kw + " ") for kw in stop_keywords)
+                            is_pure_stop = any(directive == kw or directive.startswith(kw + " ") for kw in _BARGE_IN_STOP_KEYWORDS)
                             if is_pure_stop or not directive:
                                 print(f"[Duplex Barge-In]: User requested silence ('{interrupted_text}'). Standing by.")
                                 _DUPLEX_STATE = "LISTENING"
@@ -565,6 +567,7 @@ def dispatch_complex_background_task(text: str) -> str:
             title=text[:72],
             description=text,
             steps=["Planning directive", "Executing agentic workflow", "Summarizing result"],
+            simulate=False,
         )
         task_id = t_rec.get("task_id") if isinstance(t_rec, dict) else None
     except Exception:
@@ -586,11 +589,26 @@ def dispatch_complex_background_task(text: str) -> str:
 
             res = run_agentic_react_loop(model=model_name, user_prompt=text, max_steps=12)
             summary = ""
+            res_status = "success"
             if isinstance(res, dict):
                 summary = (res.get("reply") or res.get("final_answer") or "").strip()
+                if res.get("status") == "error" or res.get("error"):
+                    res_status = "failed"
+                elif res.get("confirmation_required") or "approval" in summary.lower() or "action required" in summary.lower():
+                    res_status = "awaiting_approval"
+
             if task_id and _update_task_row is not None:
-                _update_task_row(task_id, status="completed", progress=100.0, current_step="Complete")
-            if summary:
+                if res_status == "failed":
+                    _update_task_row(task_id, status="failed", current_step="Stopped on error")
+                elif res_status == "awaiting_approval":
+                    _update_task_row(task_id, status="paused", current_step="Awaiting confirmation")
+                else:
+                    _update_task_row(task_id, status="completed", progress=100.0, current_step="Complete")
+
+            if res_status == "awaiting_approval":
+                _DUPLEX_STATE = "SPEAKING"
+                speak_aloud("I need your confirmation or missing details before I can run that action.")
+            elif summary:
                 short_summary = summary[:240].replace("`", "")
                 _DUPLEX_STATE = "SPEAKING"
                 speak_aloud(short_summary)

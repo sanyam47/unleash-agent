@@ -717,6 +717,40 @@ class JarvisFloatingHUD:
         else:
             self.show()
 
+    def _open_studio_with_autostart(self) -> None:
+        """Ensure backend is listening on BACKEND_URL before opening Studio in browser."""
+        import socket
+        import subprocess
+        from urllib.parse import urlparse
+        parsed = urlparse(BACKEND_URL)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 8001
+
+        def _port_open() -> bool:
+            try:
+                with socket.create_connection((host, port), timeout=0.35):
+                    return True
+            except Exception:
+                return False
+
+        if not _port_open():
+            try:
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                subprocess.Popen(
+                    [sys.executable, "-m", "uvicorn", "backend.api.main:app", "--port", str(port)],
+                    cwd=str(ROOT_DIR),
+                    creationflags=flags,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                for _ in range(25):
+                    if _port_open():
+                        break
+                    time.sleep(0.2)
+            except Exception:
+                pass
+        webbrowser.open(BACKEND_URL)
+
     def _show_context_menu(self):
         if not self._hwnd:
             return
@@ -744,7 +778,7 @@ class JarvisFloatingHUD:
         elif cmd == MENU_BARGE_IN:
             self.bridge.trigger_barge_in_async()
         elif cmd == MENU_OPEN_STUDIO:
-            webbrowser.open(BACKEND_URL)
+            threading.Thread(target=self._open_studio_with_autostart, daemon=True).start()
         elif cmd == MENU_HIDE:
             self.hide()
         elif cmd == MENU_QUIT:

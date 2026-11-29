@@ -149,70 +149,10 @@ VK_VOLUME_MUTE = 0xAD
 VK_VOLUME_DOWN = 0xAE
 VK_VOLUME_UP = 0xAF
 
-# Universal Windows App & Protocol Routing Map
-APPLICATION_PROTOCOL_MAP: Dict[str, Dict[str, Any]] = {
-    # Communication & Social
-    "whatsapp": {
-        "protocol": "whatsapp:",
-        "fallback_url": "https://web.whatsapp.com",
-        "display_name": "WhatsApp"
-    },
-    "telegram": {
-        "protocol": "tg:",
-        "fallback_url": "https://web.telegram.org",
-        "display_name": "Telegram"
-    },
-    "discord": {
-        "protocol": "discord:",
-        "fallback_url": "https://discord.com/app",
-        "display_name": "Discord"
-    },
-    "slack": {
-        "protocol": "slack:",
-        "fallback_url": "https://app.slack.com",
-        "display_name": "Slack"
-    },
-    "spotify": {
-        "protocol": "spotify:",
-        "fallback_url": "https://open.spotify.com",
-        "display_name": "Spotify"
-    },
-    "teams": {
-        "protocol": "msteams:",
-        "fallback_url": "https://teams.microsoft.com",
-        "display_name": "Microsoft Teams"
-    },
-
-    # Developer Tools & Terminals
-    "terminal": {
-        "exe": "wt.exe",
-        "fallback_exe": "powershell.exe",
-        "display_name": "Windows Terminal"
-    },
-    "wt": {
-        "exe": "wt.exe",
-        "fallback_exe": "powershell.exe",
-        "display_name": "Windows Terminal"
-    },
-    "powershell": {
-        "exe": "powershell.exe",
-        "display_name": "PowerShell"
-    }
-}
-
-# Merge with dynamic OS app registry (StartApps/UWP, Start Menu shortcuts, App Paths)
+# Dynamic OS app registry (StartApps/UWP, Start Menu shortcuts, App Paths)
 from backend.core.app_discovery import find_best_app_match, refresh_app_cache
 _DYNAMIC_APP_REGISTRY = refresh_app_cache()
-
-# Prioritize real installed Windows apps while preserving protocol/web fallback hints
-for app_name, meta in _DYNAMIC_APP_REGISTRY.items():
-    if app_name not in APPLICATION_PROTOCOL_MAP:
-        APPLICATION_PROTOCOL_MAP[app_name] = meta
-    elif meta.get("source") in ("startapps", "start_menu", "registry"):
-        existing = APPLICATION_PROTOCOL_MAP[app_name]
-        # Keep fallback_url if already mapped, attach discovered app_id/shortcut/exe
-        merged = {**existing, **meta}
-        APPLICATION_PROTOCOL_MAP[app_name] = merged
+APPLICATION_PROTOCOL_MAP: Dict[str, Dict[str, Any]] = dict(_DYNAMIC_APP_REGISTRY)
 
 
 
@@ -1066,7 +1006,7 @@ _EXECUTIVE_RESPONSE_JSON_SCHEMA: Dict[str, Any] = {
         "metric": {"type": ["string", "null"]},
         "reply": {"type": "string"},
     },
-    "required": ["action", "reply"],
+    "required": ["action", "app", "url", "query", "command", "metric", "reply"],
 }
 
 _FAST_COMMAND_CACHE: Dict[str, Dict[str, Any]] = {}
@@ -1366,7 +1306,7 @@ def dispatch_semantic_executive_action(
         f"- If user asks to visit a website OR wants to open/search something visibly on Google, YouTube, or in a browser, set action='open_url' and 'url'{search_url_hint}.\n"
         "- If user asks for live, current, or real-time internet info to be answered aloud WITHOUT asking to open a browser, set action='web_lookup' and set 'query'.\n"
         "- If user asks a general conceptual explanation, set action='conversational' and answer cleanly in 'reply'.\n"
-        "- If user asks to open or launch an installed application, set action='launch_app' and 'app'.\n"
+        "- If user asks to open, launch, or play something on an installed application (e.g. 'play song on spotify'), set action='launch_app' and 'app'.\n"
         "- If user asks what is running right now or about open apps, set action='desktop_perception'.\n"
         "- If user asks to look at the screen or inspect what is displayed, set action='inspect_screen'.\n"
         "- ONLY set action='auxiliary_task' for genuine multi-step workflows such as coding, file/document/PDF processing across folders, reading/sending emails, or autonomous background research/analysis.\n"

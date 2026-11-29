@@ -700,9 +700,11 @@ def speak_pipelined_async(
 
 
 def _sanitize_for_tts(text: str) -> str:
-    """Strip code blocks, raw file paths, and backslashes so TTS never reads them literally."""
+    """Strip code blocks, ReAct traces, JSON blobs, file paths, and backslashes before TTS."""
     import re
-    cleaned = re.sub(r"```[\s\S]*?```", " code snippet ", text or "")
+    cleaned = re.sub(r"```[\s\S]*?```", " ", text or "")
+    cleaned = re.sub(r"\{[^{}]*\}", " ", cleaned)
+    cleaned = re.sub(r"\b(Thought|Action Input|Action|Observation|Final Answer)\s*:", "", cleaned, flags=re.I)
     cleaned = re.sub(r"[A-Za-z]:\\[^\s'\"]+", "that file", cleaned)
     cleaned = cleaned.replace("\\", " ").replace("`", "").replace("*", "")
     cleaned = re.sub(r"\s+", " ", cleaned).strip()

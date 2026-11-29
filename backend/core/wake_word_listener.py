@@ -35,6 +35,7 @@ _LAST_BARGE_IN: Optional[Dict[str, Any]] = None
 _BARGE_IN_COUNT = 0
 _MIC_ENERGY = 0.0
 _WHISPER_MODEL = None
+_WHISPER_DEVICE = "cpu"
 _WHISPER_LOCK = threading.Lock()
 _VAD_MODEL = None
 _VAD_LOCK = threading.Lock()
@@ -256,7 +257,7 @@ def _resolve_whisper_device_profiles() -> list[tuple[str, str]]:
 
 def _get_local_whisper_model():
     """Lazy-loads offline Whisper model dynamically on GPU (if available) or CPU INT8."""
-    global _WHISPER_MODEL
+    global _WHISPER_MODEL, _WHISPER_DEVICE
     if _WHISPER_MODEL is not None:
         return _WHISPER_MODEL
     with _WHISPER_LOCK:
@@ -287,6 +288,7 @@ def _get_local_whisper_model():
                             segs, _ = cand_model.transcribe(np.zeros(1600, dtype=np.float32), beam_size=1)
                             list(segs)
                         _WHISPER_MODEL = cand_model
+                        _WHISPER_DEVICE = dev
                         print(f"[WakeWord STT]: Local cached faster-whisper ({model_name}, {ctype} {dev.upper()}) loaded.")
                         break
                     except Exception as e:
@@ -361,10 +363,11 @@ def transcribe_audio_local_or_cloud(recognizer, audio) -> str:
                     return ""
                 samples = _condition_pcm_for_whisper(samples)
                 active_hw = ", ".join(sorted({w.split()[-1] for w in load_wake_words() if w.strip()})) or None
+                beam_sz = int(os.environ.get("UNLEASH_WHISPER_BEAM_SIZE") or ("3" if _WHISPER_DEVICE == "cuda" else "1"))
                 segments, _ = model.transcribe(
                     samples,
                     language="en",
-                    beam_size=1,
+                    beam_size=beam_sz,
                     temperature=0.0,
                     vad_filter=False,
                     condition_on_previous_text=False,
@@ -774,7 +777,27 @@ def dispatch_complex_background_task(text: str) -> str:
         global _DUPLEX_STATE
         try:
             from backend.core.agent_engine import run_agentic_react_loop
-            model_name = "jarvis-qlora:latest"
+            model_name = (os.environ.get("UNLEASH_AGENT_MODEL") or "").strip()
+            if not model_name:
+                # Dynamically select the strongest installed local reasoning model (avoid tiny 1.5B router for ReAct)
+                model_name = "jarvis-qlora:latest"
+                try:
+                    import urllib.request
+                    from backend.core.paths import get_ollama_base_url
+                    with urllib.request.urlopen(f"{get_ollama_base_url()}/api/tags", timeout=2.0) as resp:
+                        tags = json.loads(resp.read().decode("utf-8")).get("models", [])
+                    # Rank non-embedding, non-tiny models by parameter size descending
+                    best_size = 0
+                    for m in tags:
+                        m_name = str(m.get("name") or "")
+                        m_size = int(m.get("size") or 0)
+                        if not m_name or "embed" in m_name.lower() or "moondream" in m_name.lower() or "qlora" in m_name.lower():
+                            continue
+                        if m_size > best_size:
+                            best_size = m_size
+                            model_name = m_name
+                except Exception:
+                    pass
             try:
                 from backend.core.privacy_mode import is_frontier_allowed
                 if is_frontier_allowed():

@@ -699,6 +699,16 @@ def speak_pipelined_async(
     threading.Thread(target=_worker, daemon=True).start()
 
 
+def _sanitize_for_tts(text: str) -> str:
+    """Strip code blocks, raw file paths, and backslashes so TTS never reads them literally."""
+    import re
+    cleaned = re.sub(r"```[\s\S]*?```", " code snippet ", text or "")
+    cleaned = re.sub(r"[A-Za-z]:\\[^\s'\"]+", "that file", cleaned)
+    cleaned = cleaned.replace("\\", " ").replace("`", "").replace("*", "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or "Done."
+
+
 def speak_aloud(
     text: str,
     mode: Optional[str] = None,
@@ -707,6 +717,7 @@ def speak_aloud(
     model: Optional[str] = None
 ) -> Dict[str, Any]:
     """Synthesizes speech and immediately plays it through the user's speakers."""
+    text = _sanitize_for_tts(text)
     synth = synthesize_speech(text, mode=mode, voice=voice, fallback_voice=fallback_voice, model=model)
     if not synth.get("success"):
         return synth

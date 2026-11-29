@@ -975,6 +975,7 @@ def _execute_fast_web_lookup(
     from backend.core.agent_tools import search_web_docs
     web_res = search_web_docs(query=query)
     raw_items = web_res.get("results") or [] if isinstance(web_res, dict) else []
+    _log_outbound_search(query, "ok" if raw_items else "empty")
     snippets: List[str] = []
     for item in raw_items[:3]:
         snip = str(item.get("snippet") or item.get("title") or "").strip()
@@ -1047,6 +1048,204 @@ def _execute_fast_web_lookup(
     }
 
 
+_EXECUTIVE_RESPONSE_JSON_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": [
+                "launch_app", "open_url", "web_lookup", "system_control",
+                "hardware_telemetry", "desktop_perception", "inspect_screen",
+                "auxiliary_task", "conversational",
+            ],
+        },
+        "app": {"type": ["string", "null"]},
+        "url": {"type": ["string", "null"]},
+        "query": {"type": ["string", "null"]},
+        "command": {"type": ["string", "null"]},
+        "metric": {"type": ["string", "null"]},
+        "reply": {"type": "string"},
+    },
+    "required": ["action", "reply"],
+}
+
+_FAST_COMMAND_CACHE: Dict[str, Dict[str, Any]] = {}
+_CACHEABLE_FAST_ACTIONS = {"launch_app", "open_url", "system_control", "hardware_telemetry"}
+_CONTEXT_SENSITIVE_PHRASES = {"yes", "no", "it", "that", "this", "close it", "check it", "inspect it", "terminate it"}
+
+
+def _normalize_cmd_key(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", "", (text or "").lower())).strip()
+
+
+def _append_jsonl_audit(filename: str, record: Dict[str, Any]) -> None:
+    try:
+        from pathlib import Path
+        from backend.core.paths import BASE_DIR
+        log_path = Path(BASE_DIR) / "backend" / "data" / filename
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), **record}
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _log_outbound_search(query: str, status: str) -> None:
+    _append_jsonl_audit("outbound_search_audit.jsonl", {"query": query[:240], "status": status})
+
+
+def _log_router_telemetry(
+    prompt: str,
+    action: Optional[str],
+    model: str,
+    retried: bool = False,
+    cache_hit: bool = False,
+    status: str = "success",
+) -> None:
+    _append_jsonl_audit(
+        "router_telemetry.jsonl",
+        {
+            "action": action or "none",
+            "model": model,
+            "retried": retried,
+            "cache_hit": cache_hit,
+            "status": status,
+            "prompt_preview": (prompt or "")[:120],
+        },
+    )
+
+
+def _execute_parsed_executive_action(
+    parsed: Dict[str, Any],
+    clean: str,
+    active_model: str,
+    ollama_url: str,
+    scaff: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Shared execution path for both fresh LLM parses and fast-path cache hits."""
+    action = parsed.get("action")
+    reply = parsed.get("reply")
+
+    if action == "launch_app" and parsed.get("app"):
+        app_target = parsed.get("app").strip()
+        res = launch_app(app_target)
+        if res.get("status") == "success":
+            disp = res.get("app") or app_target.title()
+            return {
+                "status": "success",
+                "action": "launch_app",
+                "reply": reply or f"Opening {disp} now.",
+                "result": res,
+            }
+        return {
+            "status": "error",
+            "action": "launch_app",
+            "reply": f"I couldn't find '{app_target}' installed on this PC.",
+            "result": res,
+        }
+
+    elif action == "open_url" and (parsed.get("url") or parsed.get("query")):
+        import urllib.parse
+        import webbrowser
+        target_url = (parsed.get("url") or "").strip()
+        query_text = (parsed.get("query") or "").strip()
+        if query_text and (not target_url or target_url.rstrip("/") in ("https://www.google.com", "http://www.google.com", "google.com", "www.google.com")):
+            target_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query_text)}"
+        elif target_url and not target_url.startswith(("http://", "https://")):
+            target_url = f"https://{target_url}"
+        webbrowser.open(target_url)
+        return {
+            "status": "success",
+            "action": "open_url",
+            "reply": reply or "Opening that in your browser now.",
+            "url": target_url,
+        }
+
+    elif action == "web_lookup":
+        lookup_q = (parsed.get("query") or clean).strip()
+        return _execute_fast_web_lookup(lookup_q, active_model, ollama_url, scaff)
+
+    elif action == "system_control":
+        cmd = (parsed.get("command") or "").strip().lower()
+        if cmd:
+            ctrl_res = system_control(cmd)
+            return {
+                "status": "success",
+                "reply": reply or "Adjusting system controls.",
+                "action": "system_control",
+                "command": cmd,
+                "details": ctrl_res,
+            }
+
+    elif action == "hardware_telemetry":
+        telemetry_res = get_system_telemetry()
+        ram_info = telemetry_res.get("ram", {})
+        ram_pct = ram_info.get("used_percent", 0)
+        ram_used = ram_info.get("used_gb", 0)
+        ram_total = ram_info.get("total_gb", 0)
+        top_proc = telemetry_res.get("top_processes", [{}])[0]
+        top_str = f" Top consumer is {top_proc.get('name', 'unknown')} at {int(top_proc.get('memory_mb', 0))} MB." if top_proc else ""
+        dynamic_reply = f"System RAM utilization is at {ram_pct}% ({ram_used}/{ram_total} GB).{top_str}"
+        return {
+            "status": "success",
+            "reply": dynamic_reply if (not reply or "insert" in reply.lower() or "%" in reply) else reply,
+            "action": "hardware_telemetry",
+            "telemetry": telemetry_res,
+        }
+
+    elif action == "desktop_perception":
+        from backend.core.desktop_perception import get_ambient_desktop_context
+        p_ctx = get_ambient_desktop_context()
+        top_proc = p_ctx.get("top_ram_consumer", {}).get("name", "unknown")
+        clean_top = top_proc.replace("_", " ")
+        default_reply = f"Your active environment includes {', '.join(p_ctx.get('dev_stack', []))}. Top memory consumer is {clean_top}."
+        return {
+            "status": "success",
+            "reply": reply or default_reply,
+            "action": "desktop_perception",
+            "perception": p_ctx,
+        }
+
+    elif action == "inspect_screen":
+        from backend.core.visual_inspector import inspect_screen_on_demand
+        insp_res = inspect_screen_on_demand(prompt=clean)
+        return {
+            "status": "success",
+            "reply": reply or insp_res.get("reply", "Screen inspection complete."),
+            "action": "inspect_screen",
+            "details": insp_res,
+        }
+
+    elif action == "auxiliary_task":
+        try:
+            from backend.core.wake_word_listener import dispatch_complex_background_task
+            bg_reply = dispatch_complex_background_task(clean)
+            return {
+                "status": "success",
+                "reply": reply or bg_reply,
+                "action": "auxiliary_task",
+            }
+        except Exception:
+            task_title = (parsed.get("app") or parsed.get("command") or clean).strip()
+            from backend.core.task_daemon import spawn_daemon_task
+            t = spawn_daemon_task(title=task_title, description=clean)
+            return {
+                "status": "success",
+                "reply": reply or f"Auxiliary task dispatched for '{task_title}'. Tracking in the background.",
+                "action": "auxiliary_task",
+                "task_id": t.get("task_id"),
+            }
+
+    elif action == "conversational" and reply:
+        return {
+            "status": "success",
+            "reply": reply,
+            "action": "conversational",
+        }
+    return None
+
+
 def dispatch_semantic_executive_action(
     prompt: str,
     history: Optional[List[Dict[str, str]]] = None,
@@ -1067,6 +1266,16 @@ def dispatch_semantic_executive_action(
 
     ollama_url = get_ollama_base_url()
     active_model = model or "jarvis-qlora:latest"
+
+    # Fast-path command cache for repeated deterministic OS/browser/telemetry commands
+    cmd_key = _normalize_cmd_key(clean)
+    if cmd_key and cmd_key not in _CONTEXT_SENSITIVE_PHRASES and cmd_key in _FAST_COMMAND_CACHE:
+        cached_parsed = _FAST_COMMAND_CACHE[cmd_key]
+        cached_res = _execute_parsed_executive_action(cached_parsed, clean, active_model, ollama_url, {})
+        if cached_res is not None:
+            _log_router_telemetry(clean, cached_parsed.get("action"), active_model, retried=False, cache_hit=True, status=cached_res.get("status", "success"))
+            cached_res["cache_hit"] = True
+            return cached_res
     param_profile = get_model_parameter_profile(active_model, ollama_url=ollama_url)
     ctx_info = resolve_ollama_num_ctx(active_model, requested_ctx=4096, ollama_url=ollama_url)
     scaff = param_profile["scaffolding"]
@@ -1188,7 +1397,7 @@ def dispatch_semantic_executive_action(
             data=json.dumps({
                 "model": active_model,
                 "messages": msgs,
-                "format": "json",
+                "format": _EXECUTIVE_RESPONSE_JSON_SCHEMA,
                 "stream": False,
                 "options": {
                     "temperature": float(scaff.get("executive_temperature", 0.1)),
@@ -1205,134 +1414,39 @@ def dispatch_semantic_executive_action(
     try:
         content = _invoke_router_llm(messages)
         parsed = _extract_json_object(content)
+        did_retry = False
         if parsed is None and scaff.get("json_repair_and_retry", True):
+            did_retry = True
             retry_msgs = messages + [
                 {"role": "assistant", "content": content},
                 {"role": "user", "content": "Return ONLY a valid JSON object matching the schema. No markdown, no extra text."},
             ]
             parsed = _extract_json_object(_invoke_router_llm(retry_msgs))
         if parsed is None:
+            _log_router_telemetry(clean, None, active_model, retried=did_retry, cache_hit=False, status="parse_failed")
             return None
 
-        action = parsed.get("action")
-        reply = parsed.get("reply")
-
-        if action == "launch_app" and parsed.get("app"):
-            app_target = parsed.get("app").strip()
-            res = launch_app(app_target)
-            if res.get("status") == "success":
-                disp = res.get("app") or app_target.title()
-                return {
-                    "status": "success",
-                    "action": "launch_app",
-                    "reply": reply or f"Opening {disp} now.",
-                    "result": res
-                }
-            return {
-                "status": "error",
-                "action": "launch_app",
-                "reply": f"I couldn't find '{app_target}' installed on this PC.",
-                "result": res
-            }
-
-        elif action == "open_url" and (parsed.get("url") or parsed.get("query")):
-            import urllib.parse
-            import webbrowser
-            target_url = (parsed.get("url") or "").strip()
-            query_text = (parsed.get("query") or "").strip()
-            if query_text and (not target_url or target_url.rstrip("/") in ("https://www.google.com", "http://www.google.com", "google.com", "www.google.com")):
-                target_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query_text)}"
-            elif target_url and not target_url.startswith(("http://", "https://")):
-                target_url = f"https://{target_url}"
-            webbrowser.open(target_url)
-            return {
-                "status": "success",
-                "action": "open_url",
-                "reply": reply or "Opening that in your browser now.",
-                "url": target_url
-            }
-
-        elif action == "web_lookup":
-            lookup_q = (parsed.get("query") or clean).strip()
-            return _execute_fast_web_lookup(lookup_q, active_model, ollama_url, scaff)
-
-        elif action == "system_control":
-            cmd = (parsed.get("command") or "").strip().lower()
-            if cmd:
-                ctrl_res = system_control(cmd)
-                return {
-                    "status": "success",
-                    "reply": reply or "Adjusting system controls.",
-                    "action": "system_control",
-                    "command": cmd,
-                    "details": ctrl_res
-                }
-
-        elif action == "hardware_telemetry":
-            telemetry_res = get_system_telemetry()
-            ram_info = telemetry_res.get("ram", {})
-            ram_pct = ram_info.get("used_percent", 0)
-            ram_used = ram_info.get("used_gb", 0)
-            ram_total = ram_info.get("total_gb", 0)
-            top_proc = telemetry_res.get("top_processes", [{}])[0]
-            top_str = f" Top consumer is {top_proc.get('name', 'unknown')} at {int(top_proc.get('memory_mb', 0))} MB." if top_proc else ""
-            dynamic_reply = f"System RAM utilization is at {ram_pct}% ({ram_used}/{ram_total} GB).{top_str}"
-            return {
-                "status": "success",
-                "reply": dynamic_reply if (not reply or "insert" in reply.lower() or "%" in reply) else reply,
-                "action": "hardware_telemetry",
-                "telemetry": telemetry_res
-            }
-
-        elif action == "desktop_perception":
-            from backend.core.desktop_perception import get_ambient_desktop_context
-            p_ctx = get_ambient_desktop_context()
-            top_proc = p_ctx.get('top_ram_consumer', {}).get('name', 'unknown')
-            clean_top = top_proc.replace("_", " ")
-            default_reply = f"Your active environment includes {', '.join(p_ctx.get('dev_stack', []))}. Top memory consumer is {clean_top}."
-            return {
-                "status": "success",
-                "reply": reply or default_reply,
-                "action": "desktop_perception",
-                "perception": p_ctx
-            }
-
-        elif action == "inspect_screen":
-            from backend.core.visual_inspector import inspect_screen_on_demand
-            insp_res = inspect_screen_on_demand(prompt=clean)
-            return {
-                "status": "success",
-                "reply": reply or insp_res.get("reply", "Screen inspection complete."),
-                "action": "inspect_screen",
-                "details": insp_res
-            }
-
-        elif action == "auxiliary_task":
-            try:
-                from backend.core.wake_word_listener import dispatch_complex_background_task
-                bg_reply = dispatch_complex_background_task(clean)
-                return {
-                    "status": "success",
-                    "reply": reply or bg_reply,
-                    "action": "auxiliary_task",
-                }
-            except Exception:
-                task_title = (parsed.get("app") or parsed.get("command") or clean).strip()
-                from backend.core.task_daemon import spawn_daemon_task
-                t = spawn_daemon_task(title=task_title, description=clean)
-                return {
-                    "status": "success",
-                    "reply": reply or f"Auxiliary task dispatched for '{task_title}'. Tracking in the background.",
-                    "action": "auxiliary_task",
-                    "task_id": t.get("task_id")
-                }
-
-        elif action == "conversational" and reply:
-            return {
-                "status": "success",
-                "reply": reply,
-                "action": "conversational"
-            }
+        exec_res = _execute_parsed_executive_action(parsed, clean, active_model, ollama_url, scaff)
+        if exec_res is not None:
+            action = parsed.get("action")
+            _log_router_telemetry(
+                clean,
+                action,
+                active_model,
+                retried=did_retry,
+                cache_hit=False,
+                status=exec_res.get("status", "success"),
+            )
+            if (
+                exec_res.get("status") == "success"
+                and action in _CACHEABLE_FAST_ACTIONS
+                and cmd_key
+                and cmd_key not in _CONTEXT_SENSITIVE_PHRASES
+            ):
+                if len(_FAST_COMMAND_CACHE) >= 128:
+                    _FAST_COMMAND_CACHE.pop(next(iter(_FAST_COMMAND_CACHE)))
+                _FAST_COMMAND_CACHE[cmd_key] = dict(parsed)
+            return exec_res
 
     except Exception as e:
         print(f"[Semantic Dispatcher Notice]: {e}")

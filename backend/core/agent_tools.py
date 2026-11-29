@@ -2014,6 +2014,34 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         from backend.core.browser_pilot import browser_close
         return browser_close()
 
+    elif tool_name in ("gui_computer_use", "computer_use"):
+        act = str(args.get("action") or "click").strip().lower()
+        x = args.get("x")
+        y = args.get("y")
+        text = str(args.get("text") or "")
+        key = str(args.get("key") or "")
+        try:
+            import pyautogui
+            if act == "move" and x is not None and y is not None:
+                pyautogui.moveTo(int(x), int(y))
+            elif act == "click" and x is not None and y is not None:
+                pyautogui.click(int(x), int(y))
+            elif act == "double_click" and x is not None and y is not None:
+                pyautogui.doubleClick(int(x), int(y))
+            elif act == "type" and text:
+                pyautogui.write(text, interval=0.02)
+            elif act == "press" and key:
+                pyautogui.press(key)
+            elif act == "scroll":
+                pyautogui.scroll(int(args.get("amount") or -300))
+            else:
+                return {"status": "error", "error": f"Unsupported or incomplete gui_computer_use action: {act}"}
+            return {"status": "success", "action": act, "x": x, "y": y}
+        except ImportError:
+            return {"status": "error", "error": "pyautogui is not installed for gui_computer_use."}
+        except Exception as e:
+            return {"status": "error", "error": f"gui_computer_use failed: {e}"}
+
     elif tool_name in ("capture_desktop_screen", "capture_screen", "capture_desktop", "take_desktop_screenshot", "screen_capture"):
         from backend.core.vision_pilot import capture_desktop
         fname = args.get("filename") or args.get("output_filename") or None
@@ -2451,6 +2479,18 @@ FRONTIER_PRO_EXTRA_TOOLS = [
             "body": "Plain-text body",
             "attachments": "Optional list of file paths",
             "confirm": "Set False first for preview; True after approval"
+        }
+    },
+    {
+        "name": "gui_computer_use",
+        "description": "Control desktop GUI via mouse/keyboard (move, click, double_click, type, press, scroll) for legacy apps without APIs.",
+        "parameters": {
+            "action": "move | click | double_click | type | press | scroll",
+            "x": "Optional screen X coordinate",
+            "y": "Optional screen Y coordinate",
+            "text": "Optional text to type",
+            "key": "Optional key name to press",
+            "amount": "Optional scroll amount"
         }
     }
 ]

@@ -1491,6 +1491,7 @@ Final Answer: <Your clear, professional, factual answer to the user>
         self_repair_cap = tier_profile.get("self_repair_cap", 3)
         rate_pace_sec = tier_profile.get("rate_pace_seconds", 0.0)
         recent_action_sigs: List[str] = []
+        consecutive_error_count = 0
         edited_since_last_cmd: List[str] = []
         keep_recent_turns = 14 if tier_profile.get("tier") in ("cloud_balanced", "frontier_ultra") else 8
 
@@ -1933,12 +1934,16 @@ Final Answer: <Your clear, professional, factual answer to the user>
                                     edited_since_last_cmd.clear()
                         sig = f"{action}:{json.dumps(args or {}, sort_keys=True)}"
                         recent_action_sigs.append(sig)
-                        if len(recent_action_sigs) >= 3 and len(set(recent_action_sigs[-3:])) == 1:
-                            obs_str += "\n\n[LOOP GUARD]: You repeated the exact same action 3 times in a row. Stop repeating it — inspect a different file, adjust your arguments, or summarize what is blocking you in Final Answer:."
-                        elif (
+                        is_err_step = (
                             tool_result.get("status") == "error"
                             or (isinstance(tool_result.get("exit_code"), int) and tool_result.get("exit_code") != 0)
-                        ):
+                        )
+                        consecutive_error_count = (consecutive_error_count + 1) if is_err_step else 0
+                        if len(recent_action_sigs) >= 3 and len(set(recent_action_sigs[-3:])) == 1:
+                            obs_str += "\n\n[LOOP GUARD]: You repeated the exact same action 3 times in a row. Stop repeating it — inspect a different file, adjust your arguments, or summarize what is blocking you in Final Answer:."
+                        elif consecutive_error_count >= 4:
+                            obs_str += f"\n\n[CONSECUTIVE ERROR GUARD]: {consecutive_error_count} consecutive tool calls failed (including distinct actions). Stop guessing broken calls — re-read the exact error above, verify file paths/arguments first, or explain the blocker in Final Answer:."
+                        elif is_err_step:
                             obs_str += "\n\n[SELF-CORRECTION]: That action returned an error or non-zero exit code. Analyze the exact error above in your Thought:, fix the cause, and verify again."
 
                 except Exception as e:

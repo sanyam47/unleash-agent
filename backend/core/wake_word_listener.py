@@ -159,6 +159,10 @@ def _condition_pcm_for_whisper(samples):
         return samples
     # Remove microphone DC bias
     samples = samples - float(np.mean(samples))
+    # Soft noise-floor gate to attenuate steady fan/room hum before Whisper
+    noise_mask = np.abs(samples) < 0.008
+    if np.any(noise_mask):
+        samples = np.where(noise_mask, samples * 0.25, samples)
     # Gently normalize quiet laptop mic gain without clipping
     peak = float(np.max(np.abs(samples)))
     if 0.005 < peak < 0.75:
@@ -190,7 +194,7 @@ def transcribe_audio_local_or_cloud(recognizer, audio) -> str:
                 segments, _ = model.transcribe(
                     samples,
                     language="en",
-                    beam_size=3,
+                    beam_size=1,
                     temperature=0.0,
                     vad_filter=False,
                     condition_on_previous_text=False,
@@ -468,7 +472,7 @@ def listen_for_wake_words(
                 recognizer.energy_threshold = min(360.0, max(165.0, float(recognizer.energy_threshold)))
                 _DUPLEX_STATE = "LISTENING"
                 try:
-                    audio = recognizer.listen(source, timeout=2.5, phrase_time_limit=6.0)
+                    audio = recognizer.listen(source, timeout=2.5, phrase_time_limit=4.5)
                 except sr.WaitTimeoutError:
                     continue
                 except Exception:

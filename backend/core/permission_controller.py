@@ -19,6 +19,42 @@ SENSITIVE_FILES_PATTERN = {
 }
 
 
+def _expand_destructive_shell_targets(cmd: str, project_name: str, limit: int = 12) -> List[str]:
+    """Best-effort pre-flight expansion of directory/glob targets for destructive shell commands."""
+    import glob as _glob
+    import shlex
+    if not cmd:
+        return []
+    low = cmd.lower()
+    if not any(tok in low for tok in ("rm ", "del ", "rmdir ", "remove-item", "unlink ")):
+        return []
+    try:
+        tokens = shlex.split(cmd, posix=False)
+    except Exception:
+        tokens = cmd.split()
+
+    base_dir = DATA_DIR / "projects" / project_name
+    matched: List[str] = []
+    for tok in tokens[1:]:
+        clean_tok = tok.strip("\"'")
+        if not clean_tok or clean_tok.startswith(("-", "/")):
+            continue
+        p = Path(clean_tok)
+        if not p.is_absolute() and base_dir.exists():
+            p = base_dir / clean_tok
+        if any(ch in str(p) for ch in ("*", "?", "[")):
+            for g in _glob.glob(str(p))[:limit]:
+                matched.append(Path(g).name)
+        elif p.is_dir():
+            for child in list(p.iterdir())[:limit]:
+                matched.append(child.name + ("/" if child.is_dir() else ""))
+        elif p.exists():
+            matched.append(p.name)
+        if len(matched) >= limit:
+            break
+    return matched[:limit]
+
+
 class LocalPermissionController:
     """
     Antigravity Risk-Tiered Human-in-the-Loop (HITL) Permissions Controller:
@@ -452,6 +488,13 @@ class LocalPermissionController:
             action_title = "Modify Encrypted Credential Vault"
             reason = f"Updates encrypted credentials in vault ({target})."
 
+        elif tool_name in ("gui_computer_use", "computer_use"):
+            act = str(tool_args.get("action") or "click")
+            is_sensitive = True
+            risk_level = "high"
+            action_title = f"GUI Computer Use ({act})"
+            reason = f"Simulates desktop mouse/keyboard input ({act}) on the host OS."
+
         elif tool_name in ("read_emails", "check_emails", "fetch_emails", "find_files", "read_document", "read_pdf"):
             target = str(tool_args.get("file_path") or tool_args.get("dir_path") or tool_args.get("folder") or tool_args.get("query") or "")[:80]
             is_sensitive = False
@@ -469,12 +512,16 @@ class LocalPermissionController:
                 is_sensitive = True
                 risk_level = "critical"
                 action_title = "⚠️ Blocked Host Command"
-                reason = f"Host command matches restricted destructive pattern: '{cmd[:60]}'."
+                preview = _expand_destructive_shell_targets(cmd, project_name)
+                preview_note = f" Affected targets: {', '.join(preview)}." if preview else ""
+                reason = f"Host command matches restricted destructive pattern: '{cmd[:60]}'.{preview_note}"
             else:
                 is_sensitive = True
                 risk_level = "high"
                 action_title = "Execute Host Command"
-                reason = f"Runs command directly on Windows host: '{cmd[:60]}'."
+                preview = _expand_destructive_shell_targets(cmd, project_name)
+                preview_note = f" Affected targets: {', '.join(preview)}." if preview else ""
+                reason = f"Runs command directly on Windows host: '{cmd[:60]}'.{preview_note}"
 
         # =====================================================================
         # E. READ-ONLY INSPECTION TOOLS

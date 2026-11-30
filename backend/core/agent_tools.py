@@ -174,6 +174,18 @@ def _validate_safe_os_path(p: Path) -> Optional[Path]:
     for dis in disallowed:
         if str_p == dis or str_p.startswith(dis + '\\') or str_p.startswith(dis + '/'):
             return None
+
+    # Block POSIX/Linux/macOS root and protected OS directories
+    posix_p = str(p).lower().replace('\\', '/').strip()
+    if posix_p == "/":
+        return None
+    posix_disallowed = (
+        "/etc", "/usr", "/bin", "/sbin", "/boot", "/sys",
+        "/proc", "/dev", "/lib", "/lib64", "/root", "/system", "/library"
+    )
+    for dis in posix_disallowed:
+        if posix_p == dis or posix_p.startswith(dis + "/"):
+            return None
     return p
 
 MAX_READ_BYTES = 64 * 1024  # 64 KB safety limit for reading files
@@ -1582,6 +1594,28 @@ AGENT_TOOLS_SCHEMA = [
         }
     },
     {
+        "name": "gui_computer_use",
+        "description": "Visually locate and click UI elements by description (click_target, double_click_target) or control mouse/keyboard (move, click, double_click, type, press, scroll).",
+        "parameters": {
+            "action": "click_target | double_click_target | move | click | double_click | type | press | scroll",
+            "text": "Visual target description for click_target (e.g. 'first video thumbnail', 'Search bar') or text to type",
+            "x": "Optional screen X coordinate",
+            "y": "Optional screen Y coordinate",
+            "key": "Optional key name to press",
+            "amount": "Optional scroll amount"
+        }
+    },
+    {
+        "name": "prepare_desktop_message",
+        "description": "Preview-first Human-in-the-Loop workflow for any desktop messaging app: opens/focuses the app, searches the contact, and types the message draft WITHOUT pressing Enter until the user confirms.",
+        "parameters": {
+            "app_name": "Desktop messaging application name (e.g. 'WhatsApp', 'Telegram', 'Slack', 'Discord')",
+            "recipient": "Contact or chat name to search in the app",
+            "message": "Message text to draft in the chat box",
+            "search_hotkey": "Optional search/switcher hotkey (defaults to 'ctrl+f'; use 'ctrl+k' for quick-switcher apps)"
+        }
+    },
+    {
         "name": "desktop_move",
         "description": "Move the mouse cursor to absolute desktop coordinates (x, y).",
         "parameters": {
@@ -1764,6 +1798,73 @@ AGENT_TOOLS_SCHEMA = [
         }
     }
 ]
+
+
+def _attach_active_window_verification(res: Dict[str, Any]) -> Dict[str, Any]:
+    """Attaches current foreground window metadata after UI mutations to prevent blind drift."""
+    if not isinstance(res, dict):
+        return res
+    try:
+        from backend.core.workstation_sensors import get_live_active_window
+        win = get_live_active_window()
+        if isinstance(win, dict):
+            res["verified_active_window"] = {
+                "title": win.get("title", ""),
+                "process": win.get("process", ""),
+            }
+    except Exception:
+        pass
+    return res
+
+
+def _prepare_desktop_message_hil(app_name: str, recipient: str, message: str, search_hotkey: str = "ctrl+f") -> Dict[str, Any]:
+    """
+    Generic preview-first messaging HIL workflow: focuses any desktop chat app,
+    selects the searched contact, types the draft WITHOUT pressing Enter, and
+    returns confirmation metadata for Voice HIL resume.
+    """
+    clean_app = str(app_name or "").strip()
+    clean_rec = str(recipient or "").strip()
+    clean_msg = str(message or "").strip()
+    if not clean_app or not clean_rec or not clean_msg:
+        return {"status": "error", "error": "app_name, recipient, and message are all required."}
+    try:
+        from backend.core.jarvis_executive import launch_app
+        from backend.core.vision_pilot import focus_window
+        from backend.core.gui_pilot import desktop_hotkey, desktop_type
+
+        focus_res = focus_window(clean_app)
+        if not focus_res.get("success"):
+            launch_app(clean_app)
+            time.sleep(1.8)
+            focus_res = focus_window(clean_app)
+        if not focus_res.get("success"):
+            return {"status": "error", "error": f"Could not open or focus '{clean_app}' window."}
+
+        time.sleep(0.35)
+        desktop_hotkey(str(search_hotkey or "ctrl+f").strip().lower())
+        time.sleep(0.25)
+        desktop_hotkey("ctrl+a")
+        desktop_type(clean_rec, press_enter=False)
+        time.sleep(0.8)
+        desktop_hotkey("down")
+        time.sleep(0.15)
+        desktop_hotkey("enter")
+        time.sleep(0.35)
+        desktop_type(clean_msg, press_enter=False)
+
+        out = {
+            "status": "awaiting_confirmation",
+            "confirmation_required": True,
+            "pending_action": "desktop_message_send_enter",
+            "target_app": clean_app,
+            "recipient": clean_rec,
+            "message": clean_msg,
+            "reply": f"I selected {clean_rec} in {clean_app} and typed '{clean_msg}' without sending. Should I send it?",
+        }
+        return _attach_active_window_verification(out)
+    except Exception as e:
+        return {"status": "error", "error": f"Desktop message HIL prepare failed: {e}"}
 
 
 def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
@@ -2032,7 +2133,7 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
                     pyautogui.doubleClick(int(x), int(y))
                 else:
                     pyautogui.click(int(x), int(y))
-                return {"status": "success", "action": act, "target": text, "x": x, "y": y, "engine": loc.get("engine")}
+                return _attach_active_window_verification({"status": "success", "action": act, "target": text, "x": x, "y": y, "engine": loc.get("engine")})
             elif act == "move" and x is not None and y is not None:
                 pyautogui.moveTo(int(x), int(y))
             elif act == "click" and x is not None and y is not None:
@@ -2047,7 +2148,7 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
                 pyautogui.scroll(int(args.get("amount") or -300))
             else:
                 return {"status": "error", "error": f"Unsupported or incomplete gui_computer_use action: {act}"}
-            return {"status": "success", "action": act, "x": x, "y": y}
+            return _attach_active_window_verification({"status": "success", "action": act, "x": x, "y": y})
         except ImportError:
             return {"status": "error", "error": "pyautogui is not installed for gui_computer_use."}
         except Exception as e:
@@ -2075,14 +2176,26 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
     elif tool_name in ("focus_window", "activate_window", "switch_to_window", "bring_window_to_front"):
         from backend.core.vision_pilot import focus_window
         target = args.get("title") or args.get("target") or args.get("window_title") or args.get("pid") or ""
-        return focus_window(str(target))
+        return _attach_active_window_verification(focus_window(str(target)))
+
+    elif tool_name in ("prepare_desktop_message", "draft_desktop_message", "prepare_message"):
+        return _prepare_desktop_message_hil(
+            app_name=str(args.get("app_name") or args.get("app") or ""),
+            recipient=str(args.get("recipient") or args.get("to") or args.get("contact") or ""),
+            message=str(args.get("message") or args.get("text") or ""),
+            search_hotkey=str(args.get("search_hotkey") or "ctrl+f"),
+        )
 
     elif tool_name in ("analyze_screen_vision", "screen_vision", "inspect_screen", "analyze_screen", "read_screen"):
         from backend.core.vision_pilot import analyze_screen_vision
+        from backend.core.prompt_injection_guard import wrap_untrusted_content
         img_path = args.get("image_path") or args.get("path") or None
         prompt_val = args.get("prompt") or args.get("question") or None
         region = args.get("region") or None
-        return analyze_screen_vision(image_path=str(img_path) if img_path else None, prompt=str(prompt_val) if prompt_val else None, region=region)
+        res = analyze_screen_vision(image_path=str(img_path) if img_path else None, prompt=str(prompt_val) if prompt_val else None, region=region)
+        if isinstance(res, dict) and res.get("analysis"):
+            res["analysis"] = wrap_untrusted_content(str(res["analysis"]), source="screen_vision")
+        return res
 
     elif tool_name in ("desktop_click", "mouse_click", "click_desktop"):
         from backend.core.gui_pilot import desktop_click
@@ -2090,18 +2203,18 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         y = args.get("y")
         btn = args.get("button", "left")
         clicks = int(args.get("clicks") or 1)
-        return desktop_click(x=int(x) if x is not None else None, y=int(y) if y is not None else None, button=str(btn), clicks=clicks)
+        return _attach_active_window_verification(desktop_click(x=int(x) if x is not None else None, y=int(y) if y is not None else None, button=str(btn), clicks=clicks))
 
     elif tool_name in ("desktop_type", "keyboard_type", "type_desktop"):
         from backend.core.gui_pilot import desktop_type
         txt = args.get("text") or args.get("content") or ""
         p_enter = bool(args.get("press_enter", False))
-        return desktop_type(str(txt), press_enter=p_enter)
+        return _attach_active_window_verification(desktop_type(str(txt), press_enter=p_enter))
 
     elif tool_name in ("desktop_hotkey", "press_hotkey", "send_hotkey", "keyboard_shortcut"):
         from backend.core.gui_pilot import desktop_hotkey
         k = args.get("keys") or args.get("hotkey") or args.get("shortcut") or ""
-        return desktop_hotkey(str(k))
+        return _attach_active_window_verification(desktop_hotkey(str(k)))
 
     elif tool_name in ("desktop_move", "mouse_move", "move_cursor"):
         from backend.core.gui_pilot import desktop_move

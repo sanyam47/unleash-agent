@@ -37,6 +37,116 @@ _MIC_ENERGY = 0.0
 _WHISPER_MODEL = None
 _WHISPER_DEVICE = "cpu"
 _WHISPER_LOCK = threading.Lock()
+_FOLLOWUP_LISTEN_UNTIL = 0.0
+_PENDING_VOICE_APPROVAL: Optional[Dict[str, Any]] = None
+_APPROVAL_LOCK = threading.Lock()
+
+
+def _open_voice_followup_window(seconds: Optional[float] = None, wait_for_tts: bool = True) -> None:
+    """Opens a short wake-word-free listen window after Jarvis finishes speaking a question or HIL prompt."""
+    global _FOLLOWUP_LISTEN_UNTIL
+    if wait_for_tts:
+        deadline = time.monotonic() + 8.0
+        while is_speaking() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    dur = float(seconds if seconds is not None else os.environ.get("UNLEASH_VOICE_FOLLOWUP_SEC", "10.0"))
+    _FOLLOWUP_LISTEN_UNTIL = time.monotonic() + max(2.0, dur)
+
+
+def _handle_pending_voice_approval(raw_text: str) -> Optional[str]:
+    """Resolves a pending voice HIL confirmation ('yes'/'cancel') without starting a new query."""
+    global _PENDING_VOICE_APPROVAL, _FOLLOWUP_LISTEN_UNTIL
+    low = (raw_text or "").lower().strip(" .!?")
+    if not low:
+        return None
+    with _APPROVAL_LOCK:
+        pending = _PENDING_VOICE_APPROVAL
+        if not pending or (time.time() - float(pending.get("ts", 0))) > 90.0:
+            _PENDING_VOICE_APPROVAL = None
+            return None
+
+    affirmatives = {"yes", "yeah", "yep", "sure", "confirm", "send", "send it", "go ahead", "do it", "ok", "okay", "approve", "yes send it", "yes please"}
+    negatives = {"no", "nope", "cancel", "stop", "dont", "don't", "abort", "nevermind", "never mind", "no cancel"}
+    is_yes = low in affirmatives or any(low.startswith(w + " ") for w in ("yes", "confirm", "send", "approve"))
+    is_no = low in negatives or any(low.startswith(w + " ") for w in ("no", "cancel", "don't", "dont", "abort"))
+    if not (is_yes or is_no):
+        return None
+
+    with _APPROVAL_LOCK:
+        pending = _PENDING_VOICE_APPROVAL
+        _PENDING_VOICE_APPROVAL = None
+    _FOLLOWUP_LISTEN_UNTIL = 0.0
+
+    t_id = pending.get("task_id")
+    p_action = pending.get("pending_action")
+    target_app = str((pending.get("payload") or {}).get("target_app") or "").strip()
+
+    if is_no:
+        if p_action == "desktop_message_send_enter" and target_app:
+            try:
+                from backend.core.vision_pilot import focus_window
+                from backend.core.gui_pilot import desktop_hotkey
+                if focus_window(target_app).get("success"):
+                    desktop_hotkey("ctrl+a")
+                    desktop_hotkey("backspace")
+            except Exception:
+                pass
+        if t_id:
+            try:
+                from backend.core.task_daemon import _update_task_row
+                _update_task_row(t_id, status="cancelled", current_step="Cancelled by user via voice")
+            except Exception:
+                pass
+        return "Cancelled."
+
+    # Confirmed (is_yes)
+    if p_action == "desktop_message_send_enter" and target_app:
+        try:
+            from backend.core.vision_pilot import focus_window
+            from backend.core.gui_pilot import desktop_hotkey
+            focus_window(target_app)
+            time.sleep(0.2)
+            desktop_hotkey("enter")
+            if t_id:
+                from backend.core.task_daemon import _update_task_row
+                _update_task_row(t_id, status="completed", progress=100.0, current_step="Sent after confirmation")
+            return f"Sent on {target_app}."
+        except Exception as e:
+            return f"Couldn't press send in {target_app}: {e}"
+
+    if t_id:
+        try:
+            from backend.core.task_daemon import _update_task_row
+            _update_task_row(t_id, status="running", current_step="Approved via voice; resuming")
+        except Exception:
+            pass
+    orig_prompt = str(pending.get("prompt") or "").strip()
+    if orig_prompt:
+        def _resume_approved():
+            try:
+                from backend.core.agent_engine import run_agentic_react_loop
+                from backend.core.permission_controller import LocalPermissionController
+                from backend.core.voice_pilot import speak_aloud
+                orig_mode = LocalPermissionController.get_mode("default_project")
+                LocalPermissionController.set_mode("default_project", "turbo")
+                try:
+                    res = run_agentic_react_loop(
+                        model=str(pending.get("model") or "jarvis-qlora:latest"),
+                        user_prompt=orig_prompt,
+                        max_steps=12,
+                    )
+                finally:
+                    LocalPermissionController.set_mode("default_project", orig_mode)
+                ans = (res.get("reply") or res.get("final_answer") or "Done.").strip()[:220] if isinstance(res, dict) else "Done."
+                if t_id:
+                    from backend.core.task_daemon import _update_task_row
+                    _update_task_row(t_id, status="completed", progress=100.0, current_step="Complete")
+                speak_aloud(ans)
+            except Exception as e:
+                print(f"[Voice HIL Resume Error]: {e}")
+        threading.Thread(target=_resume_approved, daemon=True, name="JarvisHILResume").start()
+        return "Confirmed. Completing that now."
+    return "Confirmed."
 _VAD_MODEL = None
 _VAD_LOCK = threading.Lock()
 
@@ -608,6 +718,15 @@ def listen_for_wake_words(
                         barge_audio = recognizer.listen(source, timeout=0.6, phrase_time_limit=2.5)
                         interrupted_text = transcribe_audio_local_or_cloud(recognizer, barge_audio)
 
+                        if _PENDING_VOICE_APPROVAL is not None:
+                            hil_reply = _handle_pending_voice_approval(interrupted_text)
+                            if hil_reply is not None:
+                                stop_speaking()
+                                _DUPLEX_STATE = "SPEAKING"
+                                speak_aloud(hil_reply)
+                                _DUPLEX_STATE = "LISTENING"
+                                continue
+
                         should_cut, directive = is_valid_barge_in_text(interrupted_text, wake_words)
                         if should_cut:
                             cutoff_ms = stop_speaking()
@@ -685,6 +804,26 @@ def listen_for_wake_words(
                         continue
 
                     print(f"[WakeWord Heard]: '{text}'")
+
+                    # Active voice follow-up / HIL confirmation window (no wake word required)
+                    if time.monotonic() < _FOLLOWUP_LISTEN_UNTIL:
+                        hil_reply = _handle_pending_voice_approval(text)
+                        if hil_reply is not None:
+                            print(f"[Voice HIL]: '{hil_reply}'")
+                            _DUPLEX_STATE = "SPEAKING"
+                            speak_aloud(hil_reply)
+                            _DUPLEX_STATE = "LISTENING"
+                            continue
+                        matched_word, command_part = match_wake_word(text, wake_words)
+                        followup_cmd = command_part if matched_word else text
+                        if followup_cmd:
+                            print(f"[Voice Follow-Up Direct]: '{followup_cmd}'")
+                            if on_wake_callback:
+                                on_wake_callback(followup_cmd)
+                            else:
+                                handle_wake_activation(followup_cmd, recognizer, source)
+                            _DUPLEX_STATE = "LISTENING"
+                            continue
 
                     matched_word, command_part = match_wake_word(text, wake_words)
                     if matched_word:
@@ -807,8 +946,20 @@ def dispatch_complex_background_task(text: str) -> str:
                     _update_task_row(task_id, status="completed", progress=100.0, current_step="Complete")
 
             if res_status == "awaiting_approval":
+                with _APPROVAL_LOCK:
+                    global _PENDING_VOICE_APPROVAL
+                    _PENDING_VOICE_APPROVAL = {
+                        "task_id": task_id,
+                        "prompt": text,
+                        "model": model_name,
+                        "pending_action": res.get("pending_action") if isinstance(res, dict) else None,
+                        "payload": res.get("pending_payload") if isinstance(res, dict) else None,
+                        "ts": time.time(),
+                    }
+                ask_msg = summary if (summary and len(summary) <= 220) else "I need your confirmation before completing that action. Should I go ahead?"
                 _DUPLEX_STATE = "SPEAKING"
-                speak_aloud("I need your confirmation or missing details before I can run that action.")
+                speak_aloud(ask_msg)
+                _open_voice_followup_window()
             elif summary:
                 low_sum = summary.lower()
                 if "reached step limit" in low_sum or "do not call any tool" in low_sum:
@@ -860,6 +1011,8 @@ def handle_wake_activation(initial_command: str, recognizer, source):
         try:
             print(f"[WakeWord Replying]: '{reply[:120]}'")
             speak_aloud(reply)
+            if str(reply or "").strip().endswith("?"):
+                _open_voice_followup_window()
         finally:
             _DUPLEX_STATE = "IDLE"
 

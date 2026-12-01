@@ -53,7 +53,7 @@ JARVIS_EXECUTIVE_TOOLS = {
 
 
 
-def format_frontier_system_prompt(base_system: str, project_name: str, skills_prompt: Optional[str] = None, workspace_dir: Optional[str] = None, pro_tools: bool = False) -> str:
+def format_frontier_system_prompt(base_system: str, project_name: str, skills_prompt: Optional[str] = None, workspace_dir: Optional[str] = None, pro_tools: bool = False, allow_parallel_reads: bool = False) -> str:
     """
     Deliberative Frontier Agent Prompt:
     Guides local models (8B-70B) to work methodically and slowly — plan first via update_plan,
@@ -68,6 +68,16 @@ def format_frontier_system_prompt(base_system: str, project_name: str, skills_pr
     tools_text = "\n".join(tools_formatted)
 
     ws_info = workspace_dir or sanitize_project_name(project_name)
+    batch_rule = (
+        "3. BATCH READS OR ONE STEP: When inspecting multiple files, you may output up to 5 read-only `Action:` calls in one turn (`read_file`, `list_dir`, `search_files`, `find_files`, `read_document`, `check_async_jobs`) to run in parallel. NEVER batch edits, shell commands, or subagents with other actions."
+        if allow_parallel_reads
+        else "3. ONE STEP AT A TIME: Do NOT rush to write an entire solution in one turn. Output one clear `Thought:` and ONE `Action:` per turn, then pause so the system executes it and gives you the real `Observation:`."
+    )
+    strict_rule = (
+        "CRITICAL: Emit either ONE Action pair, or multiple read-only Action lines in one turn, and STOP immediately. NEVER write \"Observation:\" yourself — the system will execute them and return the real Observation(s)."
+        if allow_parallel_reads
+        else "CRITICAL: Output ONLY ONE Thought + Action pair and STOP immediately. NEVER write \"Observation:\" yourself — the system will execute your Action and send you the real Observation."
+    )
 
     instructions = f"""You are Unleash-Agent, a methodical, deliberative autonomous workstation & engineering agent.
 Your current workspace is: '{ws_info}'. You can also inspect and operate on safe absolute Windows paths (e.g. C:\\coding\\..., ~\\Desktop\\...) requested by the user.
@@ -78,8 +88,8 @@ Available Tools:
 === DELIBERATIVE FRONTIER WORKFLOW (WORK SLOWLY & METHODICALLY) ===
 1. PLAN FIRST: For any multi-step task, your first Action should be `update_plan` with a concise, ordered checklist of steps (e.g. 2 to 8 steps depending on complexity), marking the first step `"in_progress"`. Update the plan as you finish steps.
 2. INSPECT BEFORE ACTING: Never guess what is in a file or folder. Call `list_dir`, `search_files`, or `read_file` (use `start_line`/`end_line` for large files) before editing or answering.
-3. ONE STEP AT A TIME: Do NOT rush to write an entire solution in one turn. Output one clear `Thought:` and ONE `Action:` per turn, then pause so the system executes it and gives you the real `Observation:`.
-4. SURGICAL EDITS & VERIFICATION: Prefer `edit_file` over overwriting whole files. Whenever you modify code or scripts, run a check/test via `run_command` to verify exit_code 0 before marking the task done.
+{batch_rule}
+4. SURICAL EDITS & VERIFICATION: Prefer `edit_file` over overwriting whole files. Whenever you modify code or scripts, run a check/test via `run_command` to verify exit_code 0 before marking the task done.
 5. SELF-CORRECTION: If any tool or command returns an error (`"status": "error"` or non-zero `exit_code`), read the traceback carefully in `Thought:`, diagnose why it failed, fix it, and re-test.
 6. HONEST FINAL ANSWER: Only state file paths, outputs, and test results you directly observed in tool outputs. Never invent results. Once you have observed everything needed to answer the user's request, STOP calling tools and output `Final Answer:` immediately — do NOT inspect unrelated local workspace files.
 
@@ -87,7 +97,7 @@ Available Tools:
 Thought: <clear reasoning about what to inspect, plan, change, or verify next>
 Action: tool_name({{"param": "value"}})
 
-CRITICAL: Output ONLY ONE Thought + Action pair and STOP immediately. NEVER write "Observation:" yourself — the system will execute your Action and send you the real Observation.
+{strict_rule}
 
 When all steps in your plan are verified and `"done"`, conclude with:
 Thought: <confirmation of observed verification results>
@@ -378,6 +388,58 @@ def extract_balanced_json_object(text: str, start_pos: int = 0) -> Tuple[Optiona
 
 
 
+
+
+_PARALLEL_SAFE_READ_TOOLS = {
+    "read_file", "read_project_file", "view_file",
+    "list_dir", "list_directory", "ls", "dir",
+    "search_files", "grep_search", "grep", "find_in_files",
+    "find_files", "read_document", "get_workstation_telemetry",
+    "check_background_tasks", "check_async_jobs",
+    "recall_memory", "search_web_docs",
+}
+
+
+def parse_react_batch(text: Optional[str], max_batch: int = 5) -> Tuple[Optional[str], List[Tuple[str, Dict[str, Any]]], Optional[str]]:
+    """
+    Extracts multiple safe read-only Action calls when an LLM batches inspections in a single turn.
+    Returns (thought, actions_list, final_answer) ONLY if >=2 parallel-safe read actions exist;
+    otherwise returns (None, [], None) so the caller falls back cleanly to single-action parse_react_output.
+    """
+    if not text:
+        return None, [], None
+    matches = list(re.finditer(r"Action\s*:\s*([a-zA-Z0-9_]+)", text, re.IGNORECASE))
+    if len(matches) < 2:
+        return None, [], None
+
+    raw_actions: List[Tuple[str, Dict[str, Any]]] = []
+    for m in matches[:max_batch + 1]:
+        name = m.group(1).strip()
+        args_dict, _ = extract_balanced_json_object(text, m.end())
+        if args_dict is None:
+            args_dict = {}
+        raw_actions.append((name, args_dict))
+
+    # Allow optional leading update_plan + >=2 safe reads, or >=2 pure safe reads
+    plan_steps = None
+    read_actions: List[Tuple[str, Dict[str, Any]]] = []
+    for name, a_dict in raw_actions:
+        if name in ("update_plan", "update_steps", "set_plan") and isinstance(a_dict.get("steps"), list):
+            plan_steps = a_dict["steps"]
+            continue
+        if name not in _PARALLEL_SAFE_READ_TOOLS:
+            return None, [], None
+        read_actions.append((name, a_dict))
+
+    if len(read_actions) < 2:
+        return None, [], None
+
+    if plan_steps and read_actions:
+        read_actions[0][1]["__inline_plan_steps"] = plan_steps
+
+    thought_m = re.search(r"Thought\s*:\s*([\s\S]+?)(?=Action|$)", text, re.IGNORECASE)
+    thought = thought_m.group(1).strip() if thought_m else f"Batching {len(read_actions)} read operations"
+    return thought, read_actions[:max_batch], None
 
 
 def parse_react_output(text: Optional[str], allow_code_harvest: bool = True) -> Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]], Optional[str]]:
@@ -1005,7 +1067,9 @@ def run_agentic_react_loop(
     max_steps: int = DEFAULT_MAX_STEPS,
     chat_history: Optional[List[Dict[str, Any]]] = None,
     resume_checkpoint: Optional[Dict[str, Any]] = None,
-    agent_mode: Optional[str] = None
+    agent_mode: Optional[str] = None,
+    token_saver: bool = False,
+    _subagent_depth: int = 0,
 ) -> Dict[str, Any]:
 
     """
@@ -1248,12 +1312,14 @@ Final Answer: <clear 1-2 sentence spoken response>"""
             system_prompt += f"\n\n=== PERSONA ===\n{base_system_prompt.strip()}"
     elif is_frontier_mode:
         use_pro_tools = tier_profile.get("tier") in ("cloud_balanced", "frontier_ultra")
+        allow_parallel_reads = (not token_saver) and (param_profile.get("param_tier") != "compact")
         system_prompt = format_frontier_system_prompt(
             base_system_prompt,
             clean_proj,
             skills_prompt,
             workspace_dir=str(proj_dir),
-            pro_tools=use_pro_tools
+            pro_tools=use_pro_tools,
+            allow_parallel_reads=allow_parallel_reads,
         )
         if existing_files:
             from backend.core.symbol_extractor import get_workspace_tree
@@ -1430,6 +1496,7 @@ Final Answer: <clear 1-2 sentence spoken response>"""
     files_written_this_run: List[str] = []
 
     start_step = 1
+    restored_edited: List[str] = []
     if resume_checkpoint:
         if resume_checkpoint.get("goals"):
             goals = resume_checkpoint["goals"]
@@ -1439,15 +1506,20 @@ Final Answer: <clear 1-2 sentence spoken response>"""
             files_written_this_run = list(resume_checkpoint["files_written"])
         if resume_checkpoint.get("steps"):
             steps = list(resume_checkpoint["steps"])
+        if resume_checkpoint.get("edited_since_last_cmd"):
+            restored_edited = list(resume_checkpoint["edited_since_last_cmd"])
         start_step = int(resume_checkpoint.get("step", 0)) + 1
 
-        from backend.core.execution_controller import AgentExecutionController
-        messages = AgentExecutionController.compress_context_for_relay(
-            user_prompt=user_prompt,
-            messages=resume_checkpoint.get("messages", messages),
-            goals=goals,
-            existing_files=existing_files or created_files
-        )
+        if resume_checkpoint.get("preserve_messages") and resume_checkpoint.get("messages"):
+            messages = list(resume_checkpoint["messages"])
+        else:
+            from backend.core.execution_controller import AgentExecutionController
+            messages = AgentExecutionController.compress_context_for_relay(
+                user_prompt=user_prompt,
+                messages=resume_checkpoint.get("messages", messages),
+                goals=goals,
+                existing_files=existing_files or created_files
+            )
 
 
 
@@ -1491,7 +1563,11 @@ Final Answer: <clear 1-2 sentence spoken response>"""
 
         "project_name": clean_proj,
 
-        "model": model
+        "model": active_model if 'active_model' in locals() else model,
+
+        "token_saver": bool(token_saver),
+
+        "_subagent_depth": int(_subagent_depth),
 
     }
 
@@ -1513,10 +1589,35 @@ Final Answer: <clear 1-2 sentence spoken response>"""
         rate_pace_sec = tier_profile.get("rate_pace_seconds", 0.0)
         recent_action_sigs: List[str] = []
         consecutive_error_count = 0
-        edited_since_last_cmd: List[str] = []
+        edited_since_last_cmd: List[str] = list(restored_edited)
         keep_recent_turns = 14 if tier_profile.get("tier") in ("cloud_balanced", "frontier_ultra") else 8
 
-        for step_num in range(start_step, max_steps + 1):
+        is_compact_tier = (param_profile.get("param_tier") == "compact")
+        allow_parallel_reads = is_frontier_mode and (not token_saver) and (not is_compact_tier)
+        if token_saver or is_jarvis_action:
+            hard_step_ceiling = max_steps
+        elif is_compact_tier:
+            hard_step_ceiling = min(20, max_steps + 3)
+        else:
+            hard_step_ceiling = min(60, max_steps + 16)
+
+        verification_prompts_sent = 0
+        last_error_sig: Optional[str] = None
+        same_error_streak = 0
+        made_forward_progress = False
+
+        def _maybe_extend_step_budget(reason: str, increment: int = 4) -> bool:
+            nonlocal max_steps, made_forward_progress
+            if token_saver or same_error_streak >= 2 or max_steps >= hard_step_ceiling:
+                return False
+            max_steps = min(hard_step_ceiling, max_steps + max(1, increment))
+            made_forward_progress = False
+            print(f"[HARNESS STEP EXTEND]: {reason} -> max_steps={max_steps}/{hard_step_ceiling}")
+            return True
+
+        step_num = start_step - 1
+        while step_num < max_steps:
+            step_num += 1
             if is_frontier_mode:
                 messages = compact_frontier_messages(messages, context_window, steps, clean_proj, keep_recent_messages=keep_recent_turns)
             # Check execution controls: Cancellation
@@ -1754,6 +1855,66 @@ Final Answer: <clear 1-2 sentence spoken response>"""
 
 
 
+            batch_thought, batch_actions, _ = (
+                parse_react_batch(content) if allow_parallel_reads else (None, [], None)
+            )
+            if batch_actions:
+                from concurrent.futures import ThreadPoolExecutor
+                step_record["thought"] = batch_thought or "Batching parallel read operations..."
+                step_record["action"] = "batch_read"
+                step_record["args"] = {"actions": [{"action": a, "args": ag} for a, ag in batch_actions]}
+
+                # Apply inline plan steps if paired with update_plan
+                if batch_actions[0][1].get("__inline_plan_steps"):
+                    inline_steps = batch_actions[0][1].pop("__inline_plan_steps")
+                    try:
+                        from backend.core.agent_tools import update_plan as _apply_inline_plan
+                        _apply_inline_plan(clean_proj, inline_steps)
+                    except Exception:
+                        pass
+
+                set_project_progress(
+                    clean_proj,
+                    phase="analyzing",
+                    headline=f"Running {len(batch_actions)} reads in parallel...",
+                    detail=", ".join(a for a, _ in batch_actions[:4]),
+                    step=step_num,
+                )
+
+                def _run_batch_item(item):
+                    b_act, b_args = item
+                    try:
+                        return b_act, b_args, dispatch_tool(b_act, b_args or {}, context)
+                    except Exception as ex:
+                        return b_act, b_args, {"status": "error", "error": str(ex)}
+
+                with ThreadPoolExecutor(max_workers=min(5, len(batch_actions))) as pool:
+                    batch_results = list(pool.map(_run_batch_item, batch_actions))
+
+                batch_obs_list = []
+                batch_ok = False
+                for b_act, b_args, b_res in batch_results:
+                    if isinstance(b_res, dict) and b_res.get("status") != "error":
+                        batch_ok = True
+                    batch_obs_list.append({"action": b_act, "args": b_args, "observation": b_res})
+
+                if batch_ok:
+                    made_forward_progress = True
+                    same_error_streak = 0
+
+                step_record["observation"] = batch_obs_list
+                step_record["status"] = "success" if batch_ok else "error"
+                steps.append(step_record)
+
+                assistant_lines = [f"Thought: {step_record['thought']}"]
+                for b_act, b_args in batch_actions:
+                    assistant_lines.append(f"Action: {b_act}({json.dumps(b_args or {})})")
+                messages.append({"role": "assistant", "content": "\n".join(assistant_lines)})
+                messages.append({"role": "user", "content": f"```json\n{json.dumps(batch_obs_list, indent=2)}\n```"})
+                if step_num >= max_steps and (made_forward_progress or edited_since_last_cmd):
+                    _maybe_extend_step_budget("Parallel batch inspection completed", increment=4)
+                continue
+
             thought, action, args, final_ans = parse_react_output(content, allow_code_harvest=(not is_frontier_mode))
 
             step_record["thought"] = thought or "Analyzing task requirements..."
@@ -1925,6 +2086,41 @@ Final Answer: <clear 1-2 sentence spoken response>"""
 
 
 
+                    if isinstance(tool_result, dict) and tool_result.get("park_turn"):
+                        chk_data = {
+                            "step": step_num,
+                            "project_name": clean_proj,
+                            "model": context.get("model", model),
+                            "user_prompt": user_prompt,
+                            "messages": messages + [
+                                {"role": "assistant", "content": f"Thought: {step_record['thought']}\nAction: {action}({json.dumps(args or {})})"},
+                                {"role": "user", "content": f"```json\n{json.dumps(tool_result, indent=2)}\n```"},
+                            ],
+                            "goals": goals,
+                            "created_files": created_files,
+                            "files_written": files_written_this_run,
+                            "steps": steps + [step_record],
+                            "edited_since_last_cmd": list(edited_since_last_cmd),
+                            "context_window": context_window,
+                            "temperature": temperature,
+                            "token_saver": bool(token_saver),
+                            "preserve_messages": True,
+                        }
+                        AgentExecutionController.save_checkpoint(clean_proj, chk_data)
+                        AgentExecutionController.set_state(clean_proj, "waiting_async", f"Waiting on async job {tool_result.get('job_id', '')}")
+                        set_project_progress(clean_proj, phase="waiting_async", headline="Waiting on background task / timer...", detail=str(tool_result.get("job_id", "")), step=step_num)
+                        return {
+                            "reply": f"Parked safely on async job `{tool_result.get('job_id', 'async')}`. I will automatically resume once it completes.",
+                            "agentic": True,
+                            "status": "waiting_async",
+                            "job_id": tool_result.get("job_id"),
+                            "project_name": clean_proj,
+                            "created_files": created_files,
+                            "steps": steps + [step_record],
+                            "telemetry": {"tokens_per_second": 0, "eval_tokens": total_eval_tokens, "eval_duration_sec": round(total_time_sec, 2), "step_count": len(steps) + 1},
+                            "checkpoint_saved": True,
+                        }
+
                     if tool_result.get("status") == "awaiting_confirmation" or tool_result.get("confirmation_required"):
                         return {
                             "status": "awaiting_confirmation",
@@ -1962,21 +2158,41 @@ Final Answer: <clear 1-2 sentence spoken response>"""
 
 
                     obs_str = json.dumps(tool_result, indent=2)
-                    if is_frontier_mode:
+                    if not is_jarvis_action and not token_saver:
                         if tool_result.get("status") == "success":
                             if action in ("edit_file", "edit_project_file", "patch_project_file", "write_file", "write_project_file", "append_project_file"):
                                 ef = str((args or {}).get("file_path") or (args or {}).get("path") or (args or {}).get("filename") or "")
-                                if ef.lower().endswith((".py", ".js", ".ts", ".jsx", ".tsx", ".json", ".bat", ".sh")) and ef not in edited_since_last_cmd:
+                                if ef.lower().endswith((".py", ".js", ".ts", ".jsx", ".tsx", ".json", ".bat", ".sh", ".html", ".css", ".sql")) and ef not in edited_since_last_cmd:
                                     edited_since_last_cmd.append(ef)
+                                made_forward_progress = True
                             elif action in ("run_command", "run_shell", "powershell", "shell", "run_host_cli", "run_terminal_command", "run_in_sandbox"):
                                 if not isinstance(tool_result.get("exit_code"), int) or tool_result.get("exit_code") == 0:
                                     edited_since_last_cmd.clear()
+                                    made_forward_progress = True
+                            elif action in ("read_file", "read_project_file", "view_file", "search_files", "list_dir", "find_files", "read_document"):
+                                made_forward_progress = True
+
+                    is_err_step = (
+                        tool_result.get("status") == "error"
+                        or (isinstance(tool_result.get("exit_code"), int) and tool_result.get("exit_code") != 0)
+                    )
+                    if is_err_step:
+                        raw_err = str(tool_result.get("error") or tool_result.get("stderr") or tool_result.get("stdout") or "error").strip()[:160]
+                        curr_err_sig = f"{action}:{raw_err}"
+                        if curr_err_sig == last_error_sig:
+                            same_error_streak += 1
+                        else:
+                            if last_error_sig is not None:
+                                made_forward_progress = True  # Error changed -> still diagnosing forward
+                            same_error_streak = 1
+                            last_error_sig = curr_err_sig
+                    else:
+                        same_error_streak = 0
+                        last_error_sig = None
+
+                    if is_frontier_mode:
                         sig = f"{action}:{json.dumps(args or {}, sort_keys=True)}"
                         recent_action_sigs.append(sig)
-                        is_err_step = (
-                            tool_result.get("status") == "error"
-                            or (isinstance(tool_result.get("exit_code"), int) and tool_result.get("exit_code") != 0)
-                        )
                         consecutive_error_count = (consecutive_error_count + 1) if is_err_step else 0
                         if len(recent_action_sigs) >= 3 and len(set(recent_action_sigs[-3:])) == 1:
                             obs_str += "\n\n[LOOP GUARD]: You repeated the exact same action 3 times in a row. Stop repeating it — inspect a different file, adjust your arguments, or summarize what is blocking you in Final Answer:."
@@ -1984,6 +2200,9 @@ Final Answer: <clear 1-2 sentence spoken response>"""
                             obs_str += f"\n\n[CONSECUTIVE ERROR GUARD]: {consecutive_error_count} consecutive tool calls failed (including distinct actions). Stop guessing broken calls — re-read the exact error above, verify file paths/arguments first, or explain the blocker in Final Answer:."
                         elif is_err_step:
                             obs_str += "\n\n[SELF-CORRECTION]: That action returned an error or non-zero exit code. Analyze the exact error above in your Thought:, fix the cause, and verify again."
+
+                    if step_num >= max_steps and (made_forward_progress or edited_since_last_cmd):
+                        _maybe_extend_step_budget("Forward progress / unverified edits pending", increment=4)
 
                 except Exception as e:
 
@@ -2069,16 +2288,21 @@ Final Answer: <clear 1-2 sentence spoken response>"""
                     steps.append(step_record)
                     final_reply = final_ans
                     break
+                max_verify_prompts = 1 if is_compact_tier else 2
+                if is_frontier_mode or (not is_build_request):
+                    if edited_since_last_cmd and (not token_saver) and verification_prompts_sent < max_verify_prompts:
+                        if step_num >= max_steps:
+                            _maybe_extend_step_budget("Post-edit verification gate", increment=2)
+                        if step_num < max_steps:
+                            verification_prompts_sent += 1
+                            unverified_list = ", ".join(edited_since_last_cmd)
+                            step_record["status"] = "re-prompted"
+                            step_record["observation"] = f"Verification gate triggered for unverified edits: {unverified_list}"
+                            steps.append(step_record)
+                            messages.append({"role": "assistant", "content": content})
+                            messages.append({"role": "user", "content": f"Observation: VERIFICATION GATE: You modified [{unverified_list}] without a passing `run_command` check afterward. Run a syntax check or test suite via `run_command` and confirm exit_code == 0 before giving your Final Answer:."})
+                            continue
                 if is_frontier_mode:
-                    if edited_since_last_cmd and step_num < max_steps:
-                        unverified_list = ", ".join(edited_since_last_cmd)
-                        edited_since_last_cmd.clear()  # Prompt once so model doesn't loop if no test exists
-                        step_record["status"] = "re-prompted"
-                        step_record["observation"] = f"Verification gate triggered for unverified edits: {unverified_list}"
-                        steps.append(step_record)
-                        messages.append({"role": "assistant", "content": content})
-                        messages.append({"role": "user", "content": f"Observation: VERIFICATION GATE: You modified [{unverified_list}] after your last command check. Run a quick verification command via `run_command` (e.g. syntax check or test suite) to confirm it passes before giving your Final Answer:."})
-                        continue
                     from backend.core.agent_progress import set_project_progress
                     set_project_progress(clean_proj, phase="completed", headline="Task Complete", detail="Deliberative execution verified", step=step_num+1)
                     step_record["status"] = "completed"

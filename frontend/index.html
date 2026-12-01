@@ -1680,6 +1680,11 @@
                                         <span>Agentic: <strong id="agenticStatusLabel" style="color: var(--text-primary);">ON</strong></span>
                                     </button>
 
+                                    <!-- Token Saver Toggle Pill -->
+                                    <button type="button" id="btnTokenSaverToggle" onclick="toggleTokenSaverMode()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; color: var(--text-secondary); border-color: var(--border-subtle); background: var(--bg-surface-elevated);" title="OFF (Deep Harness): parallel reads, progress-aware step extension &amp; post-edit verification gate. ON (Token Saver): lean single-step loop to minimize Cloud tokens.">
+                                        <span>Token Saver: <strong id="tokenSaverStatusLabel" style="color: #10b981;">OFF</strong></span>
+                                    </button>
+
                                     <!-- Mount Host Repository Pill -->
                                     <button type="button" id="btnMountWorkspacePill" onclick="promptMountWorkspace()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; color: var(--text-secondary); border-color: var(--border-subtle); background: var(--bg-surface-elevated);" title="Mount local repository">
                                         <span id="mountWorkspaceLabel">Mount Repo</span>

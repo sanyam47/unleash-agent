@@ -1,5 +1,33 @@
 const API_BASE = window.location.origin;
 
+try {
+    window.tokenSaverEnabled = localStorage.getItem('unleash_token_saver') === 'true';
+} catch (e) {
+    window.tokenSaverEnabled = false;
+}
+
+function syncTokenSaverPillUI() {
+    const btn = document.getElementById('btnTokenSaverToggle');
+    const lbl = document.getElementById('tokenSaverStatusLabel');
+    const on = Boolean(window.tokenSaverEnabled);
+    if (lbl) {
+        lbl.textContent = on ? 'ON' : 'OFF';
+        lbl.style.color = on ? '#f59e0b' : '#10b981';
+    }
+    if (btn) {
+        btn.style.borderColor = on ? 'rgba(245, 158, 11, 0.45)' : 'var(--border-subtle)';
+        btn.style.background = on ? 'rgba(245, 158, 11, 0.1)' : 'var(--bg-surface-elevated)';
+    }
+}
+
+function toggleTokenSaverMode() {
+    window.tokenSaverEnabled = !Boolean(window.tokenSaverEnabled);
+    try { localStorage.setItem('unleash_token_saver', window.tokenSaverEnabled ? 'true' : 'false'); } catch (e) {}
+    syncTokenSaverPillUI();
+}
+
+document.addEventListener('DOMContentLoaded', syncTokenSaverPillUI);
+
 function switchAppTab(tabId) {
     console.log("Switching to tab:", tabId);
     const forgeSections = ['train-section', 'lab-section', 'llm-section', 'synth-section'];
@@ -4581,6 +4609,7 @@ window.sendChatArenaMessage = async function() {
                     agentic: isAgentic,
                     use_swarm: window.swarmModeEnabled === true,
                     use_research: window.researchModeEnabled === true,
+                    token_saver: window.tokenSaverEnabled === true,
                     workspace_path: window.activeMountedWorkspacePath || undefined,
                     project_name: window.activeMountedProjectName || projectName,
                     speak_reply: isChatSpeech,
@@ -8239,6 +8268,7 @@ window.confirmEnableAgenticAndRetry = async function(btn) {
                 use_rag: window.cyberRAGEnabled !== false,
                 skill_ids: activeSkillIds,
                 agentic: true,
+                token_saver: window.tokenSaverEnabled === true,
                 project_name: projectName,
                 speak_reply: isChatSpeech,
                 is_voice: wasVoicePrompt

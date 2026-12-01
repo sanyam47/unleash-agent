@@ -54,6 +54,23 @@ def init_daemon_db():
                 completed_at TIMESTAMP
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS async_resume_jobs (
+                job_id TEXT PRIMARY KEY,
+                project_name TEXT NOT NULL,
+                job_type TEXT NOT NULL,
+                command TEXT DEFAULT '',
+                cwd TEXT DEFAULT '',
+                resume_prompt TEXT DEFAULT '',
+                model TEXT DEFAULT '',
+                status TEXT NOT NULL,
+                exit_code INTEGER,
+                output_tail TEXT DEFAULT '',
+                trigger_at REAL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
         conn.commit()
 
 
@@ -622,6 +639,50 @@ def proactive_watchdog_tick() -> Dict[str, Any]:
     }
 
 
+_ASYNC_JOB_THREADS: Dict[str, threading.Thread] = {}
+
+
+def cleanup_orphaned_tasks_on_boot() -> Dict[str, int]:
+    """Marks any daemon_tasks or async_resume_jobs left in running/waiting state from a dead process as 'interrupted'."""
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    cleaned_daemon = 0
+    cleaned_async = 0
+    try:
+        with _LOCK:
+            with get_db_connection() as conn:
+                rows = conn.execute(
+                    "SELECT task_id FROM daemon_tasks WHERE status IN ('running', 'queued')"
+                ).fetchall()
+                stale_ids = [
+                    r["task_id"] for r in rows
+                    if not (_ACTIVE_THREADS.get(r["task_id"]) and _ACTIVE_THREADS[r["task_id"]].is_alive())
+                ]
+                for tid in stale_ids:
+                    conn.execute(
+                        "UPDATE daemon_tasks SET status = 'interrupted', current_step = 'Interrupted by server restart', updated_at = ? WHERE task_id = ?",
+                        (now, tid),
+                    )
+                    cleaned_daemon += 1
+
+                a_rows = conn.execute(
+                    "SELECT job_id FROM async_resume_jobs WHERE status IN ('running', 'waiting_timer', 'queued')"
+                ).fetchall()
+                stale_jobs = [
+                    r["job_id"] for r in a_rows
+                    if not (_ASYNC_JOB_THREADS.get(r["job_id"]) and _ASYNC_JOB_THREADS[r["job_id"]].is_alive())
+                ]
+                for jid in stale_jobs:
+                    conn.execute(
+                        "UPDATE async_resume_jobs SET status = 'interrupted', output_tail = COALESCE(output_tail, '') || '\n[Interrupted by server restart]', updated_at = ? WHERE job_id = ?",
+                        (now, jid),
+                    )
+                    cleaned_async += 1
+                conn.commit()
+    except Exception as e:
+        print(f"[Task Daemon Boot Cleanup Warning]: {e}")
+    return {"interrupted_daemon_tasks": cleaned_daemon, "interrupted_async_jobs": cleaned_async}
+
+
 def _seed_completed_tasks_on_startup():
     """Populates _ALERTED_TASK_COMPLETIONS with past completed tasks so old runs never trigger false alarms on restart."""
     try:
@@ -634,8 +695,173 @@ def _seed_completed_tasks_on_startup():
         pass
 
 
-# Seed past completed tasks on module import so startup is always clean
+# Clean orphaned jobs & seed past completed tasks on module import so startup is always clean
+cleanup_orphaned_tasks_on_boot()
 _seed_completed_tasks_on_startup()
+
+
+def _trigger_async_checkpoint_resume(job_id: str, project_name: str, summary_obs: str) -> None:
+    """Resumes a parked ReAct checkpoint cleanly via AgentExecutionController when an async job completes."""
+    try:
+        from backend.core.execution_controller import AgentExecutionController
+        chk = AgentExecutionController.get_checkpoint(project_name)
+        if not chk or not chk.get("model"):
+            return
+        msgs = list(chk.get("messages") or [])
+        msgs.append({"role": "user", "content": f"Observation: [ASYNC WAKEUP job={job_id}]\n{summary_obs}"})
+        chk["messages"] = msgs
+
+        from backend.core.agent_engine import run_agentic_react_loop
+        res = run_agentic_react_loop(
+            model=chk["model"],
+            user_prompt=chk.get("user_prompt", ""),
+            project_name=project_name,
+            context_window=int(chk.get("context_window") or 8192),
+            temperature=float(chk.get("temperature") or 0.35),
+            resume_checkpoint=chk,
+            token_saver=bool(chk.get("token_saver", False)),
+        )
+        reply = (res.get("reply") or "")[:300]
+        _emit_proactive_alert(
+            f"async_resume_{job_id}",
+            f"Async job {job_id} completed and agent resumed: {reply}",
+            category="task_completed",
+            urgency="normal",
+            cooldown_sec=5.0,
+            speak=False,
+        )
+    except Exception as e:
+        print(f"[Async Resume Error ({job_id})]: {e}")
+
+
+def schedule_resume_job(
+    project_name: str,
+    delay_seconds: float,
+    resume_prompt: str,
+    model: str = "",
+    auto_resume: bool = True,
+) -> Dict[str, Any]:
+    """Schedules a non-blocking timer persisted in SQLite that wakes up / resumes the agent checkpoint."""
+    safe_delay = max(0.05, min(float(delay_seconds or 10.0), 3600.0))
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    now_iso = now_dt.isoformat()
+    job_id = f"timer_{int(time.time() * 1000)}_{threading.get_ident() % 10000}"
+    trigger_at = time.time() + safe_delay
+
+    with _LOCK:
+        with get_db_connection() as conn:
+            conn.execute(
+                """INSERT INTO async_resume_jobs
+                (job_id, project_name, job_type, command, cwd, resume_prompt, model, status, output_tail, trigger_at, created_at, updated_at)
+                VALUES (?, ?, 'timer', '', '', ?, ?, 'waiting_timer', ?, ?, ?, ?)""",
+                (job_id, project_name, resume_prompt, model, f"Scheduled wakeup in {safe_delay:.1f}s", trigger_at, now_iso, now_iso),
+            )
+            conn.commit()
+
+    def _timer_worker():
+        try:
+            time.sleep(safe_delay)
+            done_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            with get_db_connection() as conn:
+                row = conn.execute("SELECT status FROM async_resume_jobs WHERE job_id = ?", (job_id,)).fetchone()
+                if not row or row["status"] in ("cancelled", "interrupted"):
+                    return
+                conn.execute(
+                    "UPDATE async_resume_jobs SET status = 'completed', exit_code = 0, output_tail = ?, updated_at = ? WHERE job_id = ?",
+                    (f"Timer fired after {safe_delay:.1f}s: {resume_prompt}", done_iso, job_id),
+                )
+                conn.commit()
+            if auto_resume:
+                _trigger_async_checkpoint_resume(job_id, project_name, f"Scheduled timer ({safe_delay:.1f}s) elapsed. Instruction: {resume_prompt}")
+        finally:
+            _ASYNC_JOB_THREADS.pop(job_id, None)
+
+    t = threading.Thread(target=_timer_worker, daemon=True, name=f"AsyncTimer-{job_id}")
+    _ASYNC_JOB_THREADS[job_id] = t
+    t.start()
+    return {"status": "waiting_timer", "job_id": job_id, "delay_seconds": safe_delay, "resume_prompt": resume_prompt}
+
+
+def run_background_command_job(
+    command: str,
+    cwd: str,
+    project_name: str,
+    model: str = "",
+    auto_resume: bool = True,
+) -> Dict[str, Any]:
+    """Starts a shell command asynchronously, persists telemetry in SQLite, and optionally resumes agent checkpoint."""
+    import subprocess
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    job_id = f"cmd_{int(time.time() * 1000)}_{threading.get_ident() % 10000}"
+
+    with _LOCK:
+        with get_db_connection() as conn:
+            conn.execute(
+                """INSERT INTO async_resume_jobs
+                (job_id, project_name, job_type, command, cwd, resume_prompt, model, status, output_tail, trigger_at, created_at, updated_at)
+                VALUES (?, ?, 'command', ?, ?, '', ?, 'running', 'Running in background...', NULL, ?, ?)""",
+                (job_id, project_name, command, cwd, model, now_iso, now_iso),
+            )
+            conn.commit()
+
+    def _cmd_worker():
+        try:
+            proc = subprocess.run(
+                command,
+                shell=True,
+                cwd=cwd or None,
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-2000:]
+            status_val = "completed" if proc.returncode == 0 else "failed"
+            done_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            with get_db_connection() as conn:
+                conn.execute(
+                    "UPDATE async_resume_jobs SET status = ?, exit_code = ?, output_tail = ?, updated_at = ? WHERE job_id = ?",
+                    (status_val, proc.returncode, combined, done_iso, job_id),
+                )
+                conn.commit()
+            if auto_resume:
+                _trigger_async_checkpoint_resume(
+                    job_id,
+                    project_name,
+                    f"Background command `{command}` finished with exit_code={proc.returncode}.\nOutput tail:\n{combined[:1000]}",
+                )
+        except Exception as exc:
+            err_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            with get_db_connection() as conn:
+                conn.execute(
+                    "UPDATE async_resume_jobs SET status = 'failed', exit_code = -1, output_tail = ?, updated_at = ? WHERE job_id = ?",
+                    (str(exc), err_iso, job_id),
+                )
+                conn.commit()
+        finally:
+            _ASYNC_JOB_THREADS.pop(job_id, None)
+
+    t = threading.Thread(target=_cmd_worker, daemon=True, name=f"AsyncCmd-{job_id}")
+    _ASYNC_JOB_THREADS[job_id] = t
+    t.start()
+    return {"status": "running", "job_id": job_id, "command": command, "cwd": cwd}
+
+
+def check_async_jobs(project_name: Optional[str] = None, job_id: Optional[str] = None) -> Dict[str, Any]:
+    """Queries persistent async timers and background command jobs cleanly."""
+    with get_db_connection() as conn:
+        if job_id:
+            row = conn.execute("SELECT * FROM async_resume_jobs WHERE job_id = ?", (job_id,)).fetchone()
+            return {"status": "success", "job": dict(row) if row else None}
+        if project_name:
+            rows = conn.execute(
+                "SELECT * FROM async_resume_jobs WHERE project_name = ? ORDER BY created_at DESC LIMIT 15",
+                (project_name,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM async_resume_jobs ORDER BY created_at DESC LIMIT 15"
+            ).fetchall()
+        return {"status": "success", "jobs": [dict(r) for r in rows]}
 
 
 def start_proactive_watchdog_loop(interval_sec: int = 120):

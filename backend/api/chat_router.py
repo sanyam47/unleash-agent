@@ -108,6 +108,7 @@ class ChatRequest(BaseModel):
     workspace_path: Optional[str] = Field(default=None, description="Optional existing host repository directory to mount directly")
     use_swarm: bool = Field(default=False, description="Enable Dynamic Multi-Agent Swarm (Builder ➔ Verifier Relay)")
     use_research: bool = Field(default=False, description="Enable 4-agent Verified Research & Citation pipeline")
+    token_saver: bool = Field(default=False, description="Run lean single-step ReAct loop to minimize tokens; when False, enables parallel reads, progress step extension, and post-edit verification gate")
     skip_agentic_prompt: bool = Field(default=False, description="Skip agentic confirmation proposal and continue in pure text")
     speak_reply: bool = Field(default=False, description="Whether to speak text chat responses aloud")
     is_voice: bool = Field(default=False, description="Flag indicating if the prompt was transcribed from hands-free voice or wake-word")
@@ -926,7 +927,8 @@ def send_chat_message(req: ChatRequest):
                     skills_prompt=skills_prompt_str,
                     temperature=req.temperature or 0.4,
                     context_window=req.context_window or 8192,
-                    chat_history=recent_history
+                    chat_history=recent_history,
+                    token_saver=bool(req.token_saver),
                 )
 
             agent_reply = agent_res["reply"]
@@ -955,6 +957,9 @@ def send_chat_message(req: ChatRequest):
             return {
                 "reply": sanitize_executive_response(agent_reply),
                 "agentic": True,
+                "status": agent_res.get("status", "completed"),
+                "job_id": agent_res.get("job_id"),
+                "token_saver": bool(req.token_saver),
                 "project_name": agent_res.get("project_name", "project_default"),
                 "created_files": agent_res.get("created_files", []),
                 "steps": agent_res.get("steps", []),

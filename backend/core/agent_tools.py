@@ -2382,6 +2382,123 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
             imap_port=args.get("imap_port"),
         )
 
+    elif tool_name in ("schedule_resume", "wait_and_resume"):
+        from backend.core.task_daemon import schedule_resume_job
+        delay_sec = float(args.get("seconds") or args.get("delay_seconds") or 10.0)
+        resume_prompt = str(args.get("prompt") or args.get("resume_prompt") or args.get("reason") or "Check progress and continue.")
+        res = schedule_resume_job(
+            project_name=sanitize_project_name(project_name),
+            delay_seconds=delay_sec,
+            resume_prompt=resume_prompt,
+            model=str(context.get("model") or ""),
+            auto_resume=bool(args.get("auto_resume", True)),
+        )
+        res["park_turn"] = bool(args.get("park_turn", True))
+        return res
+
+    elif tool_name in ("run_background_command", "run_async_command"):
+        cmd = str(args.get("command") or args.get("cmd") or "").strip()
+        if not cmd:
+            return {"status": "error", "error": "Missing 'command' argument for run_background_command"}
+        cwd = args.get("cwd") or args.get("dir") or None
+        if not cwd:
+            proj_dir = get_project_dir(sanitize_project_name(project_name))
+            if proj_dir.exists():
+                cwd = str(proj_dir)
+        else:
+            cwd = str(resolve_safe_project_path(project_name, str(cwd)))
+        from backend.core.sandbox import evaluate_command_impact
+        impact = evaluate_command_impact(cmd)
+        if impact.get("blocked") or impact.get("requires_confirmation") or str(impact.get("risk", "")).upper() in ("HIGH", "CRITICAL"):
+            reason = impact.get("reason") or impact.get("warning") or "High-risk command"
+            return {
+                "status": "error",
+                "error": f"SECURITY BLOCK: Blocked unsafe background command ({reason})",
+            }
+        from backend.core.task_daemon import run_background_command_job
+        res = run_background_command_job(
+            command=cmd,
+            cwd=cwd or ".",
+            project_name=sanitize_project_name(project_name),
+            model=str(context.get("model") or ""),
+            auto_resume=bool(args.get("auto_resume", True)),
+        )
+        res["park_turn"] = bool(args.get("park_turn", False))
+        return res
+
+    elif tool_name in ("check_async_jobs", "async_jobs_status"):
+        from backend.core.task_daemon import check_async_jobs
+        j_id = args.get("job_id")
+        return check_async_jobs(
+            project_name=None if j_id else sanitize_project_name(project_name),
+            job_id=str(j_id) if j_id else None,
+        )
+
+    elif tool_name in ("run_subagent_tasks", "fanout_subagents"):
+        raw_tasks = args.get("tasks") or args.get("subtasks") or []
+        if isinstance(raw_tasks, str):
+            raw_tasks = [t.strip() for t in raw_tasks.splitlines() if t.strip()]
+        if not isinstance(raw_tasks, list) or not raw_tasks:
+            return {"status": "error", "error": "Provide a non-empty list of 'tasks' for run_subagent_tasks."}
+        depth = int(context.get("_subagent_depth") or 0)
+        if depth >= 1:
+            return {"status": "error", "error": "Nested subagent recursion is blocked (max depth=1)."}
+
+        from backend.core.adaptive_tier import probe_active_compute_tier
+        from backend.core.agent_engine import run_agentic_react_loop
+        active_model = str(args.get("model") or context.get("model") or "qwen2.5-coder:7b")
+        tier = probe_active_compute_tier(model_name=active_model)
+        can_parallel = bool(tier.get("is_cloud")) or float(tier.get("vram_free_gb") or tier.get("vram_gb") or 0.0) >= 12.0
+        req_parallel = args.get("parallel")
+        use_parallel = bool(req_parallel) if req_parallel is not None else can_parallel
+        # Never allow parallel local GPU execution if VRAM < 12GB
+        if not can_parallel:
+            use_parallel = False
+
+        scoped_tasks = [str(t).strip() for t in raw_tasks[:4] if str(t).strip()]
+        clean_p = sanitize_project_name(project_name)
+        ws_dir = str(get_project_dir(clean_p))
+        sub_max_steps = max(4, min(int(args.get("max_steps") or 8), 12))
+
+        def _exec_sub(idx_task):
+            idx, sub_prompt = idx_task
+            scoped_prompt = f"[SUBAGENT #{idx + 1} | WORKSPACE: {ws_dir}]\n{sub_prompt}"
+            sub_res = run_agentic_react_loop(
+                model=active_model,
+                user_prompt=scoped_prompt,
+                project_name=clean_p,
+                max_steps=sub_max_steps,
+                agent_mode="frontier",
+                token_saver=bool(context.get("token_saver", False)),
+                _subagent_depth=depth + 1,
+            )
+            return {
+                "task_index": idx + 1,
+                "prompt": sub_prompt[:140],
+                "status": sub_res.get("status"),
+                "reply": (sub_res.get("reply") or "")[:1200],
+                "steps_used": len(sub_res.get("steps") or []),
+            }
+
+        results = []
+        if use_parallel and len(scoped_tasks) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(4, len(scoped_tasks))) as pool:
+                results = list(pool.map(_exec_sub, enumerate(scoped_tasks)))
+            exec_mode = "parallel"
+        else:
+            for pair in enumerate(scoped_tasks):
+                results.append(_exec_sub(pair))
+            exec_mode = "sequential_vram_safe"
+
+        return {
+            "status": "success",
+            "execution_mode": exec_mode,
+            "hardware_parallel_capable": can_parallel,
+            "vram_free_gb": tier.get("vram_free_gb"),
+            "results": results,
+        }
+
     else:
         # Check dynamic MCP (Model Context Protocol) tools
         try:
@@ -2628,6 +2745,39 @@ FRONTIER_PRO_EXTRA_TOOLS = [
         "parameters": {
             "filename": "Optional output filename",
             "camera_index": "Optional camera index (defaults to UNLEASH_CAMERA_INDEX or 0)"
+        }
+    },
+    {
+        "name": "schedule_resume",
+        "description": "Schedule a persistent non-blocking timer that pauses the turn safely and automatically resumes the agent when elapsed.",
+        "parameters": {
+            "seconds": "Delay in seconds before resuming",
+            "prompt": "Instruction or check to perform on wakeup",
+            "park_turn": "Optional boolean (default true to park turn cleanly)"
+        }
+    },
+    {
+        "name": "run_background_command",
+        "description": "Run a long terminal/build command asynchronously in the background (persisted in SQLite), optionally auto-resuming the agent when done.",
+        "parameters": {
+            "command": "Shell command to run in background",
+            "cwd": "Optional working directory",
+            "park_turn": "Optional boolean (true to wait async; false to keep polling with check_async_jobs)"
+        }
+    },
+    {
+        "name": "check_async_jobs",
+        "description": "Inspect running or completed background commands and scheduled resume timers.",
+        "parameters": {
+            "job_id": "Optional specific job_id to inspect"
+        }
+    },
+    {
+        "name": "run_subagent_tasks",
+        "description": "Delegate independent sub-tasks to scoped helper subagents. Runs in parallel automatically on Cloud / >=12GB VRAM, and sequentially on smaller local GPUs.",
+        "parameters": {
+            "tasks": "Array of sub-task prompts (max 4)",
+            "max_steps": "Optional max steps per subagent (default 8)"
         }
     }
 ]

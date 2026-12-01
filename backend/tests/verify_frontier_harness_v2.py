@@ -1,0 +1,365 @@
+"""
+Adversarial & End-to-End Verification Suite for Frontier Harness V2 Upgrades:
+1. Parallel batch read execution + mutation/compact/token_saver safety blocks
+2. Progress-aware step budget extension vs. identical-error deadlock stop & token_saver=True cap
+3. Mandatory post-edit verification gate (blocks premature Final Answer until exit_code == 0)
+4. Persistent async background command + schedule_resume auto-wakeup + boot orphan cleanup + command blocklist
+5. Hardware-aware subagent fan-out (parallel on Cloud/VRAM>=12GB, sequential on 6GB GPU, depth<=1)
+6. FastAPI ChatRequest token_saver forwarding & Token Saver UI pill wiring
+"""
+
+import json
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+import unittest.mock as mock
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+
+def test_1_parallel_batch_reads_and_safety():
+    print("=== [1] Testing Parallel Batch Tool Parsing & Execution ===")
+    from backend.core.agent_engine import parse_react_batch, run_agentic_react_loop
+
+    # 1a. Reject mutating batch or mixed batch
+    _, bad_batch, _ = parse_react_batch(
+        'Thought: inspect and edit\n'
+        'Action: read_file({"file_path": "a.py"})\n'
+        'Action: edit_file({"file_path": "a.py", "target": "x", "replacement": "y"})'
+    )
+    assert bad_batch == [], "Batching must reject mutating tools like edit_file!"
+
+    _, bad_shell, _ = parse_react_batch(
+        'Thought: read and run\n'
+        'Action: read_file({"file_path": "a.py"})\n'
+        'Action: run_command({"command": "pytest"})'
+    )
+    assert bad_shell == [], "Batching must reject run_command!"
+
+    # 1b. Accept update_plan + >=2 safe reads
+    th, ok_batch, _ = parse_react_batch(
+        'Thought: inspect both files in parallel\n'
+        'Action: update_plan({"steps": [{"title": "Inspect", "status": "in_progress"}]})\n'
+        'Action: read_file({"file_path": "alpha.txt"})\n'
+        'Action: read_file({"file_path": "beta.txt"})'
+    )
+    assert len(ok_batch) == 2 and ok_batch[0][0] == "read_file" and "__inline_plan_steps" in ok_batch[0][1]
+
+    # 1c. Live E2E concurrent read batch inside run_agentic_react_loop
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        (td_path / "alpha.txt").write_text("ALPHA_SECRET_42", encoding="utf-8")
+        (td_path / "beta.txt").write_text("BETA_SECRET_99", encoding="utf-8")
+
+        turns = [
+            (
+                'Thought: Read both files concurrently.\n'
+                f'Action: read_file({{"file_path": "{(td_path / "alpha.txt").as_posix()}"}})\n'
+                f'Action: read_file({{"file_path": "{(td_path / "beta.txt").as_posix()}"}})'
+            ),
+            'Thought: Both files read in 1 turn.\nFinal Answer: Found ALPHA_SECRET_42 and BETA_SECRET_99.',
+        ]
+        idx = {"i": 0}
+        def fake_chat(model, messages, **kwargs):
+            out = turns[min(idx["i"], len(turns) - 1)]
+            idx["i"] += 1
+            return {"content": out, "eval_count": 40, "duration_sec": 0.05}
+
+        with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_chat):
+            res = run_agentic_react_loop(
+                model="qwen2.5-coder:7b",
+                user_prompt=f"Inspect alpha.txt and beta.txt in {td}",
+                project_name="batch_test_ws",
+                agent_mode="frontier",
+                token_saver=False,
+            )
+            assert res["status"] == "completed"
+            assert res["steps"][0]["action"] == "batch_read"
+            obs_dump = json.dumps(res["steps"][0]["observation"])
+            assert "ALPHA_SECRET_42" in obs_dump and "BETA_SECRET_99" in obs_dump
+
+            # Verify token_saver=True disables batch execution cleanly
+            idx["i"] = 0
+            turns_ts = [turns[0], 'Thought: stop\nFinal Answer: Done single.']
+            def fake_chat_ts(model, messages, **kwargs):
+                out = turns_ts[min(idx["i"], len(turns_ts) - 1)]
+                idx["i"] += 1
+                return {"content": out, "eval_count": 20, "duration_sec": 0.05}
+
+            with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_chat_ts):
+                res_ts = run_agentic_react_loop(
+                    model="qwen2.5-coder:7b",
+                    user_prompt=f"Inspect {td}",
+                    project_name="batch_test_ws_ts",
+                    agent_mode="frontier",
+                    token_saver=True,
+                )
+                assert res_ts["steps"][0]["action"] == "read_file", f"token_saver=True should run single action, got {res_ts['steps'][0]['action']}"
+    print("-> PASS: Parallel batch reads, mutation rejection, and token_saver gate verified.")
+
+
+def test_2_progress_extender_and_deadlock_stop():
+    print("\n=== [2] Testing Progress-Aware Step Extender vs. Deadlock Halt ===")
+    from backend.core.agent_engine import run_agentic_react_loop
+
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / "mod.py"
+        f.write_text("x = 1\n", encoding="utf-8")
+
+        # 2a. Progressing task starts with max_steps=2 and needs 4 turns -> auto-extends!
+        scripted = [
+            f'Thought: Read file.\nAction: read_file({json.dumps({"file_path": f.as_posix()})})',
+            f'Thought: Edit file.\nAction: edit_file({json.dumps({"file_path": f.as_posix(), "target": "x = 1", "replacement": "x = 2"})})',
+            f'Thought: Run python check.\nAction: run_command({json.dumps({"command": f"python -m py_compile {f.as_posix()}"})})',
+            'Thought: Passed.\nFinal Answer: Updated to 2 and verified.',
+        ]
+        idx = {"i": 0}
+        def fake_progress_chat(model, messages, **kwargs):
+            out = scripted[min(idx["i"], len(scripted) - 1)]
+            idx["i"] += 1
+            return {"content": out, "eval_count": 30, "duration_sec": 0.02}
+
+        with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_progress_chat):
+            res = run_agentic_react_loop(
+                model="qwen2.5-coder:7b",
+                user_prompt=f"Update {f} to x=2 and verify",
+                project_name="extend_test_ws",
+                max_steps=2,
+                agent_mode="frontier",
+                token_saver=False,
+            )
+            assert res["status"] == "completed" and "Updated to 2" in res["reply"]
+            assert len(res["steps"]) == 4, f"Expected step extension to run 4 turns, got {len(res['steps'])}"
+
+            # 2b. With token_saver=True and max_steps=2, extension MUST NOT happen
+            idx["i"] = 0
+            res_ts = run_agentic_react_loop(
+                model="qwen2.5-coder:7b",
+                user_prompt=f"Update {f} to x=2",
+                project_name="extend_test_ws_ts",
+                max_steps=2,
+                agent_mode="frontier",
+                token_saver=True,
+            )
+            assert len(res_ts["steps"]) == 2, f"token_saver=True must cap strictly at 2 steps, got {len(res_ts['steps'])}"
+
+        # 2c. Repeated identical failing error 2x hits deadlock guard and does NOT extend past max_steps=2
+        deadlock_calls = {"i": 0}
+        def fake_deadlock_chat(model, messages, **kwargs):
+            deadlock_calls["i"] += 1
+            return {"content": 'Thought: retry\nAction: read_file({"file_path": "definitely_missing_xyz_999.py"})', "eval_count": 15, "duration_sec": 0.01}
+
+        with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_deadlock_chat):
+            res_dl = run_agentic_react_loop(
+                model="qwen2.5-coder:7b",
+                user_prompt="Read missing file",
+                project_name="deadlock_test_ws",
+                max_steps=2,
+                agent_mode="frontier",
+                token_saver=False,
+            )
+            assert len(res_dl["steps"]) == 2, f"Deadlock repeating same error twice must stop at max_steps=2, got {len(res_dl['steps'])}"
+    print("-> PASS: Forward progress extended max_steps cleanly; deadlock and token_saver capped cleanly.")
+
+
+def test_3_post_edit_verification_gate():
+    print("\n=== [3] Testing Mandatory Post-Edit Verification Gate ===")
+    from backend.core.agent_engine import run_agentic_react_loop
+
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        pyf = td_path / "ok.py"
+        pyf.write_text("val = 1\n", encoding="utf-8")
+        (td_path / "test_ok.py").write_text(
+            "import unittest\nimport ok\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_v(self):\n"
+            "        self.assertEqual(ok.val, 2)\n",
+            encoding="utf-8"
+        )
+        test_cmd = f"python -m unittest discover -s {td_path.as_posix()}"
+
+        turns = [
+            f'Thought: Edit val to 99.\nAction: edit_file({json.dumps({"file_path": pyf.as_posix(), "target": "val = 1", "replacement": "val = 99"})})',
+            'Thought: Done editing.\nFinal Answer: Edited val.',  # Intercepted by Verification Gate #1!
+            f'Thought: Run unit test (fails because val=99).\nAction: run_command({json.dumps({"command": test_cmd})})',
+            'Thought: Try skipping despite test failure.\nFinal Answer: All done.',  # Still unverified -> Gate #2!
+            f'Thought: Fix val to 2.\nAction: edit_file({json.dumps({"file_path": pyf.as_posix(), "target": "val = 99", "replacement": "val = 2"})})',
+            f'Thought: Re-run unit test now.\nAction: run_command({json.dumps({"command": test_cmd})})',
+            'Thought: Unit test passed cleanly.\nFinal Answer: Verified unittest exit_code 0!',
+        ]
+        idx = {"i": 0}
+        def fake_gate_chat(model, messages, **kwargs):
+            out = turns[min(idx["i"], len(turns) - 1)]
+            idx["i"] += 1
+            return {"content": out, "eval_count": 25, "duration_sec": 0.02}
+
+        from backend.core.permission_controller import LocalPermissionController
+        with mock.patch.object(LocalPermissionController, "get_mode", return_value="turbo"), \
+             mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_gate_chat):
+            res = run_agentic_react_loop(
+                model="qwen2.5-coder:7b",
+                user_prompt=f"Edit {pyf} so {test_cmd} passes",
+                project_name="verify_gate_ws",
+                agent_mode="frontier",
+                token_saver=False,
+            )
+            assert "Verified unittest exit_code 0!" in res["reply"], f"Expected verification gate to enforce passing check, got: {res['reply']}"
+            re_prompts = [s for s in res["steps"] if s.get("status") == "re-prompted"]
+            assert len(re_prompts) == 2, f"Expected 2 verification gate interceptions, got {len(re_prompts)}"
+    print("-> PASS: Verification gate blocked premature Final Answer both before checks and after failed exit_code=1.")
+
+
+def test_4_async_wait_resume_and_orphan_cleanup():
+    print("\n=== [4] Testing Async Background Job, schedule_resume Auto-Wakeup & Orphan Cleanup ===")
+    from backend.core import task_daemon as td_mod
+    from backend.core.agent_tools import dispatch_tool
+    from backend.core.agent_engine import run_agentic_react_loop
+    from backend.core.execution_controller import AgentExecutionController
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        tmp_db = Path(td) / "test_daemon.db"
+        with mock.patch.object(td_mod, "DB_PATH", tmp_db):
+            td_mod.init_daemon_db()
+
+            # 4a. Orphan cleanup on stale DB rows without live threads
+            with td_mod.get_db_connection() as conn:
+                conn.execute(
+                    "INSERT INTO daemon_tasks (task_id, title, status) VALUES ('orphan_t1', 'Dead Task', 'running')"
+                )
+                conn.execute(
+                    "INSERT INTO async_resume_jobs (job_id, project_name, job_type, status, created_at, updated_at) "
+                    "VALUES ('orphan_j1', 'p1', 'timer', 'waiting_timer', '2026-01-01', '2026-01-01')"
+                )
+                conn.commit()
+            cleaned = td_mod.cleanup_orphaned_tasks_on_boot()
+            assert cleaned["interrupted_daemon_tasks"] == 1 and cleaned["interrupted_async_jobs"] == 1
+            st_j = td_mod.check_async_jobs(job_id="orphan_j1")["job"]
+            assert st_j["status"] == "interrupted"
+
+            # 4b. Unsafe command rejection in run_background_command
+            bad_cmd = dispatch_tool("run_background_command", {"command": "rm -rf /"}, {"project_name": "async_ws"})
+            assert bad_cmd["status"] == "error" and "blocked" in bad_cmd["error"].lower()
+
+            # 4c. Real background command finishes cleanly in SQLite
+            bg = dispatch_tool(
+                "run_background_command",
+                {"command": "python -c \"print('ASYNC_CMD_OK')\"", "auto_resume": False},
+                {"project_name": "async_ws", "model": "qwen2.5-coder:7b"},
+            )
+            assert bg["status"] == "running" and bg.get("job_id")
+            for _ in range(40):
+                job_info = dispatch_tool("check_async_jobs", {"job_id": bg["job_id"]}, {"project_name": "async_ws"})["job"]
+                if job_info["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.1)
+            assert job_info["status"] == "completed" and "ASYNC_CMD_OK" in (job_info.get("output_tail") or "")
+
+            # 4d. Real schedule_resume parks turn -> saves checkpoint -> auto-resumes via _trigger_async_checkpoint_resume!
+            resumed_ev = threading.Event()
+            captured_resumes = []
+            park_turns = [
+                'Thought: Wait 0.15s then wake up.\nAction: schedule_resume({"seconds": 0.15, "prompt": "Check async wakeup"})',
+                'Thought: Woke up from timer.\nFinal Answer: Async timer resumed and completed!',
+            ]
+            call_n = {"n": 0}
+            def fake_async_chat(model, messages, **kwargs):
+                call_n["n"] += 1
+                if call_n["n"] == 1:
+                    return {"content": park_turns[0], "eval_count": 15, "duration_sec": 0.01}
+                captured_resumes.append(messages[-1]["content"])
+                resumed_ev.set()
+                return {"content": park_turns[1], "eval_count": 20, "duration_sec": 0.01}
+
+            with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_async_chat):
+                park_res = run_agentic_react_loop(
+                    model="qwen2.5-coder:7b",
+                    user_prompt="Schedule a quick resume check",
+                    project_name="async_resume_ws",
+                    agent_mode="frontier",
+                )
+                assert park_res["status"] == "waiting_async" and park_res["checkpoint_saved"] is True
+                assert resumed_ev.wait(timeout=5.0), "Async schedule_resume never triggered checkpoint wakeup!"
+                assert "[ASYNC WAKEUP" in captured_resumes[0]
+            # Wait briefly for worker DB write to settle cleanly before tempdir cleanup
+            time.sleep(0.25)
+    print("-> PASS: Orphan cleanup, blocked unsafe bg command, SQLite async cmd, and timer park/auto-resume verified.")
+
+
+def test_5_hardware_aware_subagent_fanout():
+    print("\n=== [5] Testing Hardware-Aware Subagent Fan-Out (Parallel vs. Sequential 6GB Safety) ===")
+    from backend.core.agent_tools import dispatch_tool
+
+    with mock.patch("backend.core.agent_engine.run_agentic_react_loop") as m_loop:
+        m_loop.return_value = {"status": "completed", "reply": "Subtask ok", "steps": [1]}
+
+        # 5a. Local 6GB RTX 3050 -> MUST force sequential_vram_safe even if parallel=True requested
+        with mock.patch("backend.core.adaptive_tier.probe_active_compute_tier", return_value={"is_cloud": False, "vram_free_gb": 5.5}):
+            r_local = dispatch_tool(
+                "run_subagent_tasks",
+                {"tasks": ["Inspect A", "Inspect B"], "parallel": True},
+                {"project_name": "sub_ws", "model": "qwen2.5-coder:7b"},
+            )
+            assert r_local["status"] == "success"
+            assert r_local["execution_mode"] == "sequential_vram_safe"
+            assert r_local["hardware_parallel_capable"] is False
+
+        # 5b. Cloud / High VRAM -> executes in parallel!
+        with mock.patch("backend.core.adaptive_tier.probe_active_compute_tier", return_value={"is_cloud": True, "vram_free_gb": 48.0}):
+            r_cloud = dispatch_tool(
+                "run_subagent_tasks",
+                {"tasks": ["Inspect A", "Inspect B"]},
+                {"project_name": "sub_ws", "model": "cloud:openai:gpt-4o"},
+            )
+            assert r_cloud["status"] == "success"
+            assert r_cloud["execution_mode"] == "parallel"
+            assert r_cloud["hardware_parallel_capable"] is True
+
+        # 5c. Nested depth >= 1 blocked
+        r_nest = dispatch_tool("run_subagent_tasks", {"tasks": ["Nested"]}, {"project_name": "sub_ws", "_subagent_depth": 1})
+        assert r_nest["status"] == "error" and "recursion" in r_nest["error"].lower()
+    print("-> PASS: Subagent fan-out respects 6GB sequential guard, Cloud parallel mode, and recursion limit.")
+
+
+def test_6_api_and_ui_token_saver_wiring():
+    print("\n=== [6] Testing Chat Arena UI & FastAPI Token Saver Wiring ===")
+    from fastapi.testclient import TestClient
+    from backend.api.main import app
+
+    client = TestClient(app)
+    r_home = client.get("/")
+    assert r_home.status_code == 200
+    assert 'id="btnTokenSaverToggle"' in r_home.text
+    assert 'toggleTokenSaverMode()' in r_home.text
+
+    with mock.patch("backend.core.agent_engine.run_agentic_react_loop") as m_agent:
+        m_agent.return_value = {"status": "completed", "reply": "Done", "project_name": "p1", "created_files": [], "steps": []}
+        res = client.post("/api/chat/send", json={
+            "model": "qwen2.5-coder:7b",
+            "messages": [{"role": "user", "content": "Inspect and fix app.py"}],
+            "agentic": True,
+            "token_saver": True,
+            "project_name": "p1",
+        })
+        assert res.status_code == 200, res.text
+        assert m_agent.call_args.kwargs.get("token_saver") is True
+        assert res.json().get("token_saver") is True
+    print("-> PASS: ChatRequest forwards token_saver=True and UI serves Token Saver toggle cleanly.")
+
+
+def main():
+    test_1_parallel_batch_reads_and_safety()
+    test_2_progress_extender_and_deadlock_stop()
+    test_3_post_edit_verification_gate()
+    test_4_async_wait_resume_and_orphan_cleanup()
+    test_5_hardware_aware_subagent_fanout()
+    test_6_api_and_ui_token_saver_wiring()
+    print("\n=== ALL 6 FRONTIER HARNESS V2 STRESS TESTS PASSED PERFECTLY! ===")
+
+
+if __name__ == "__main__":
+    main()

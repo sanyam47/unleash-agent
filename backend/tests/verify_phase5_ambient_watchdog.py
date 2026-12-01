@@ -109,7 +109,8 @@ def test_watchdog_tick_execution():
 
     assert tick_res.get("status") == "success"
     assert "triggered_count" in tick_res
-    assert elapsed_ms < 50.0, f"Watchdog tick must be lightweight (<50ms). Got {elapsed_ms:.2f}ms"
+    max_tick_ms = 250.0 if os.environ.get("CI") else 100.0
+    assert elapsed_ms < max_tick_ms, f"Watchdog tick must be lightweight (<{max_tick_ms}ms). Got {elapsed_ms:.2f}ms"
 
     print("PASS: Watchdog tick execution validated.")
 

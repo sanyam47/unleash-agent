@@ -484,7 +484,7 @@ def proactive_watchdog_tick() -> Dict[str, Any]:
         bat_cfg_pct = _WATCHDOG_CONFIG.get("battery_threshold_pct", 15)
 
         # 1. GPU Thermal Anomaly Watch (> 82°C)
-        gpu = telemetry.get("gpu", {})
+        gpu = telemetry.get("gpu") or {}
         temp = gpu.get("temperature_c")
         if isinstance(temp, (int, float)) and temp >= gpu_cfg_temp:
             gpu_name = gpu.get("name", "GPU")
@@ -499,7 +499,7 @@ def proactive_watchdog_tick() -> Dict[str, Any]:
             triggered_alerts.append({"type": "gpu_thermal", "temp": temp})
 
         # 2. Battery Depletion Watch (< 15% on battery)
-        bat = telemetry.get("battery", {})
+        bat = telemetry.get("battery") or {}
         level = bat.get("percent")
         is_ac = bat.get("ac", True)
         if not is_ac and isinstance(level, (int, float)) and level <= bat_cfg_pct:
@@ -514,7 +514,7 @@ def proactive_watchdog_tick() -> Dict[str, Any]:
             triggered_alerts.append({"type": "battery_critical", "level": level})
 
         # 3. High RAM Saturation Watch (> 90%)
-        ram = telemetry.get("ram", {})
+        ram = telemetry.get("ram") or {}
         ram_used_pct = ram.get("used_percent", 0)
         if ram_used_pct >= ram_cfg_pct:
             top_procs = telemetry.get("top_processes", [])

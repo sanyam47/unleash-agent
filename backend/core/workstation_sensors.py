@@ -218,13 +218,14 @@ def get_live_gpu_metrics(skip_if_idle: bool = False) -> Optional[Dict[str, Any]]
     global _LAST_GPU_CACHE
     now = time.time()
 
-    # Initial cold-start fetch
-    if _LAST_GPU_CACHE["data"] is None:
+    # Initial cold-start fetch (cache absence too so CPU-only hosts don't re-spawn nvidia-smi every tick)
+    if _LAST_GPU_CACHE["data"] is None and _LAST_GPU_CACHE["time"] == 0.0:
         data = _fetch_gpu_metrics_direct()
+        _LAST_GPU_CACHE["time"] = now
         if data:
-            _LAST_GPU_CACHE["time"] = now
             _LAST_GPU_CACHE["data"] = data
             return data
+        return None
 
     cached = _LAST_GPU_CACHE["data"]
     age = now - _LAST_GPU_CACHE["time"]

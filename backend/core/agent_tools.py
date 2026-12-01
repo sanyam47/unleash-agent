@@ -1595,14 +1595,17 @@ AGENT_TOOLS_SCHEMA = [
     },
     {
         "name": "gui_computer_use",
-        "description": "Visually locate and click UI elements by description (click_target, double_click_target) or control mouse/keyboard (move, click, double_click, type, press, scroll).",
+        "description": "Self-healing desktop GUI control: resolves UI targets via Windows UI Automation first then vision fallback, verifies state change/popups after acting, and caches verified selectors in procedural memory.",
         "parameters": {
-            "action": "click_target | double_click_target | move | click | double_click | type | press | scroll",
-            "text": "Visual target description for click_target (e.g. 'first video thumbnail', 'Search bar') or text to type",
+            "action": "click_target | double_click_target | type_target | right_click | move | click | double_click | type | press | scroll",
+            "target": "Element description to locate via UIA/Vision (e.g. 'Save button', 'Search box')",
+            "text": "Text to type (or fallback target description for click_target)",
             "x": "Optional screen X coordinate",
             "y": "Optional screen Y coordinate",
-            "key": "Optional key name to press",
-            "amount": "Optional scroll amount"
+            "key": "Optional key/hotkey to press (e.g. 'enter', 'ctrl+s')",
+            "window_title": "Optional window title filter for UIA tree lookup",
+            "press_enter": "Optional boolean to press Enter after typing",
+            "amount": "Optional scroll amount (positive=up, negative=down)"
         }
     },
     {
@@ -2131,43 +2134,20 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         return browser_close()
 
     elif tool_name in ("gui_computer_use", "computer_use"):
+        from backend.core.gui_pilot import execute_self_healing_gui_action
         act = str(args.get("action") or "click").strip().lower()
-        x = args.get("x")
-        y = args.get("y")
-        text = str(args.get("text") or "")
-        key = str(args.get("key") or "")
-        try:
-            import pyautogui
-            if act in ("click_target", "double_click_target") and text:
-                from backend.core.visual_inspector import locate_ui_target
-                loc = locate_ui_target(text)
-                if loc.get("status") != "success":
-                    return loc
-                x, y = loc["x"], loc["y"]
-                if act == "double_click_target":
-                    pyautogui.doubleClick(int(x), int(y))
-                else:
-                    pyautogui.click(int(x), int(y))
-                return _attach_active_window_verification({"status": "success", "action": act, "target": text, "x": x, "y": y, "engine": loc.get("engine")})
-            elif act == "move" and x is not None and y is not None:
-                pyautogui.moveTo(int(x), int(y))
-            elif act == "click" and x is not None and y is not None:
-                pyautogui.click(int(x), int(y))
-            elif act == "double_click" and x is not None and y is not None:
-                pyautogui.doubleClick(int(x), int(y))
-            elif act == "type" and text:
-                pyautogui.write(text, interval=0.02)
-            elif act == "press" and key:
-                pyautogui.press(key)
-            elif act == "scroll":
-                pyautogui.scroll(int(args.get("amount") or -300))
-            else:
-                return {"status": "error", "error": f"Unsupported or incomplete gui_computer_use action: {act}"}
-            return _attach_active_window_verification({"status": "success", "action": act, "x": x, "y": y})
-        except ImportError:
-            return {"status": "error", "error": "pyautogui is not installed for gui_computer_use."}
-        except Exception as e:
-            return {"status": "error", "error": f"gui_computer_use failed: {e}"}
+        target_arg = args.get("target")
+        return execute_self_healing_gui_action(
+            action=act,
+            target=str(target_arg) if target_arg else None,
+            text=str(args.get("text") or ""),
+            key=str(args.get("key") or ""),
+            x=int(args["x"]) if args.get("x") is not None else None,
+            y=int(args["y"]) if args.get("y") is not None else None,
+            window_title=str(args["window_title"]) if args.get("window_title") else None,
+            amount=int(args.get("amount")) if args.get("amount") is not None else -3,
+            press_enter=bool(args.get("press_enter", False)),
+        )
 
     elif tool_name in ("capture_desktop_screen", "capture_screen", "capture_desktop", "take_desktop_screenshot", "screen_capture"):
         from backend.core.vision_pilot import capture_desktop
@@ -2629,13 +2609,16 @@ FRONTIER_PRO_EXTRA_TOOLS = [
     },
     {
         "name": "gui_computer_use",
-        "description": "Control desktop GUI via mouse/keyboard (move, click, double_click, click_target, double_click_target, type, press, scroll) for apps/pages without APIs.",
+        "description": "Self-healing desktop GUI control: UIA tree first, vision fallback, before/after state verification & popup detection, plus procedural habit caching.",
         "parameters": {
-            "action": "move | click | double_click | click_target | double_click_target | type | press | scroll",
+            "action": "move | click | double_click | right_click | click_target | double_click_target | type_target | type | press | scroll",
+            "target": "Optional UI element description for click_target/type_target",
             "x": "Optional screen X coordinate",
             "y": "Optional screen Y coordinate",
-            "text": "Optional text to type, or visual target description for click_target (e.g. 'first video thumbnail')",
-            "key": "Optional key name to press",
+            "text": "Optional text to type or target description",
+            "key": "Optional key/hotkey to press",
+            "window_title": "Optional window filter",
+            "press_enter": "Optional boolean to press Enter",
             "amount": "Optional scroll amount"
         }
     },

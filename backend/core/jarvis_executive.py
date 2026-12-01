@@ -1272,7 +1272,7 @@ _COMPACT_SEMANTIC_BACKUP_PROTOS: Dict[str, str] = {
     "recall_memory": "Recall what happened yesterday, 2 days back, earlier sessions, whether we discussed or talked about something before, past bug we fixed, or my saved personal port, config, or notes",
     "web_lookup": "Ask for a general definition, pricing, tutorial, how-to setup guide, explain a technology concept, news, or public knowledge from the internet",
     "open_url": "Open a single website URL, navigate to youtube or google, search a site in browser",
-    "auxiliary_task": "Find a local file or PDF, send or mail an email or message to someone saying I am late, inspect backend server crash logs and patch code, open a site and click a button or problem, multi-step workflow",
+    "auxiliary_task": "Find a local file or PDF, send or mail an email or message to someone saying I am late, inspect backend server crash logs and patch code, click a UI button or type text into an app search bar or input box, multi-step workflow",
     "manage_reminder": "Schedule a new reminder or alarm at a specific time, check upcoming reminders, shut up or mute or cancel an existing reminder because I already submitted or finished it",
     "inspect_screen": "Look at my computer screen right now to inspect visible code, a bug, error, or open window",
     "brainstorm_start": "Start continuous live voice brainstorming or pair-programming collaboration without repeating wake word",
@@ -1958,6 +1958,14 @@ def dispatch_semantic_executive_action(
             summary = get_current_habit_summary()
             if summary:
                 user_habit_context = f"Learned User Profile & Habits: {summary}\n"
+        except Exception:
+            pass
+        try:
+            from backend.core.memory_pilot import list_long_horizon_goals
+            goals = list_long_horizon_goals(status="active", limit=3)
+            if goals:
+                g_bits = [f"{g['title']}" + (f" (due {g['deadline_at'][:10]})" if g.get("deadline_at") else "") for g in goals]
+                user_habit_context += f"Active User Goals/Deadlines: {'; '.join(g_bits)}\n"
         except Exception:
             pass
 

@@ -157,6 +157,23 @@ def init_memory_db():
             )
         """)
 
+        # 9. Long-Horizon Goals & Cross-Domain Threads
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS long_horizon_goals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT UNIQUE COLLATE NOCASE NOT NULL,
+                goal_type TEXT DEFAULT 'commitment',
+                status TEXT DEFAULT 'active',
+                linked_topics_json TEXT DEFAULT '[]',
+                deadline_at TEXT,
+                confidence REAL DEFAULT 0.75,
+                last_progress_at TEXT,
+                last_suggested_at TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
         # Schema migrations for existing databases
         for col_def in [
             ("raw_memories", "embedding TEXT"),
@@ -1316,6 +1333,29 @@ def run_sleep_cycle_consolidation() -> Dict[str, Any]:
             habits_synthesized += 1
             actions_taken.append(f"Synthesized procedural habit 'daily_commute' from memory #{best_commute['id']}")
 
+        # Step 3b: Exponential Time-Decay on Procedural Habits (forget stale habits cleanly)
+        import math
+        now_dt = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+        baseline_keys = {"primary_browser", "code_editor", "persona"}
+        h_rows = cursor.execute("SELECT id, habit_key, strength, updated_at FROM procedural_habits").fetchall()
+        for hr in h_rows:
+            if hr["habit_key"] in baseline_keys:
+                continue
+            try:
+                upd_dt = datetime.datetime.fromisoformat(str(hr["updated_at"] or now).replace("Z", "+00:00"))
+                if upd_dt.tzinfo is not None:
+                    upd_dt = upd_dt.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+                age_days = max(0.0, (now_dt - upd_dt).total_seconds() / 86400.0)
+                if age_days >= 1.0:
+                    decayed = float(hr["strength"] or 1.0) * math.exp(-age_days / 21.0)
+                    if decayed < 0.15:
+                        cursor.execute("DELETE FROM procedural_habits WHERE id = ?", (hr["id"],))
+                        actions_taken.append(f"Pruned stale procedural habit '{hr['habit_key']}' (decayed={decayed:.2f})")
+                    elif abs(decayed - float(hr["strength"] or 1.0)) >= 0.02:
+                        cursor.execute("UPDATE procedural_habits SET strength = ? WHERE id = ?", (round(decayed, 4), hr["id"]))
+            except Exception:
+                pass
+
         # Step 4: Record Consolidation Log
         summary = "; ".join(actions_taken) if actions_taken else "Memory graph fully consolidated and aligned. No redundancies."
         cursor.execute("""
@@ -1861,7 +1901,7 @@ def delete_memory(item_type: str, item_id: int) -> Dict[str, Any]:
 def clear_all_memories() -> Dict[str, Any]:
     """Wipes all cognitive memories and re-seeds baseline."""
     with get_db_connection() as conn:
-        for t in ["entities", "relations", "episodic_events", "procedural_habits", "raw_memories", "memories_fts", "consolidation_logs", "scheduled_reminders"]:
+        for t in ["entities", "relations", "episodic_events", "procedural_habits", "raw_memories", "memories_fts", "consolidation_logs", "scheduled_reminders", "long_horizon_goals"]:
             try:
                 conn.execute(f"DELETE FROM {t}")
             except Exception:
@@ -1954,6 +1994,19 @@ def schedule_reminder(
             )
             r_id = int(cur.lastrowid)
         conn.commit()
+
+    if int(importance or 5) >= 6:
+        try:
+            topics = [w for w in re.findall(r"[a-zA-Z0-9]{3,}", f"{clean_title} {context_summary}") if w.lower() not in {"the", "and", "for", "with", "this", "that", "from", "deadline", "submission", "reminder"}][:8]
+            upsert_long_horizon_goal(
+                title=clean_title,
+                goal_type=str(source or "commitment"),
+                deadline_at=norm_event_at,
+                linked_topics=topics,
+                confidence=min(0.95, 0.55 + int(importance or 5) * 0.04),
+            )
+        except Exception:
+            pass
 
     return {
         "status": "success",
@@ -2053,14 +2106,180 @@ def dismiss_reminder(query_or_id: Any) -> Dict[str, Any]:
                     matched_ids.append((r["id"], r["title"]))
             for rid, title in matched_ids:
                 conn.execute("UPDATE scheduled_reminders SET dismissed = 1, updated_at = ? WHERE id = ?", (now_utc, rid))
+                conn.execute("UPDATE long_horizon_goals SET status = 'dismissed', updated_at = ? WHERE LOWER(title) = LOWER(?)", (now_utc, title))
                 dismissed_titles.append(title)
         conn.commit()
+
+    if dismissed_titles:
+        try:
+            from backend.core.habit_miner import record_behavior_feedback
+            for d_title in dismissed_titles:
+                record_behavior_feedback(d_title, delta=-0.35, source="reminder_dismiss")
+        except Exception:
+            pass
 
     return {
         "status": "success" if dismissed_titles else "not_found",
         "dismissed_count": len(dismissed_titles),
         "dismissed_titles": dismissed_titles,
     }
+
+
+def upsert_long_horizon_goal(
+    title: str,
+    goal_type: str = "commitment",
+    deadline_at: Optional[str] = None,
+    linked_topics: Optional[List[str]] = None,
+    status: str = "active",
+    confidence: float = 0.75,
+) -> Dict[str, Any]:
+    """Creates or updates a multi-day / long-horizon goal or project commitment."""
+    clean_title = str(title or "").strip()
+    if not clean_title:
+        return {"status": "error", "error": "Goal title cannot be empty."}
+    now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0).isoformat()
+    norm_dl = _to_utc_naive_iso(deadline_at) if deadline_at else None
+    topics_list = sorted({str(t).strip().lower() for t in (linked_topics or []) if str(t).strip()})
+    topics_json = json.dumps(topics_list[:12], ensure_ascii=False)
+
+    with get_db_connection() as conn:
+        existing = conn.execute("SELECT id, linked_topics_json FROM long_horizon_goals WHERE LOWER(title) = LOWER(?)", (clean_title,)).fetchone()
+        if existing:
+            try:
+                old_t = json.loads(existing["linked_topics_json"] or "[]")
+                merged = sorted(set(old_t) | set(topics_list))[:12]
+            except Exception:
+                merged = topics_list[:12]
+            conn.execute(
+                """
+                UPDATE long_horizon_goals
+                SET goal_type = COALESCE(?, goal_type),
+                    status = ?,
+                    linked_topics_json = ?,
+                    deadline_at = COALESCE(?, deadline_at),
+                    confidence = MAX(confidence, ?),
+                    last_progress_at = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (goal_type, status, json.dumps(merged, ensure_ascii=False), norm_dl, float(confidence), now_utc, now_utc, existing["id"]),
+            )
+            gid = int(existing["id"])
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO long_horizon_goals
+                (title, goal_type, status, linked_topics_json, deadline_at, confidence, last_progress_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (clean_title, goal_type, status, topics_json, norm_dl, float(confidence), now_utc, now_utc, now_utc),
+            )
+            gid = int(cur.lastrowid)
+        conn.commit()
+    return {"status": "success", "id": gid, "title": clean_title, "deadline_at": norm_dl, "topics": topics_list}
+
+
+def list_long_horizon_goals(status: str = "active", limit: int = 10) -> List[Dict[str, Any]]:
+    """Returns tracked long-horizon goals ordered by deadline / recency."""
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM long_horizon_goals WHERE status = ? ORDER BY COALESCE(deadline_at, updated_at) ASC LIMIT ?",
+            (status, int(limit or 10)),
+        ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["linked_topics"] = json.loads(d.get("linked_topics_json") or "[]")
+        except Exception:
+            d["linked_topics"] = []
+        out.append(d)
+    return out
+
+
+def mark_goal_suggested(goal_id: int) -> None:
+    """Records when Jarvis proactively surfaced an advisory for this goal (cooldown guard)."""
+    now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0).isoformat()
+    with get_db_connection() as conn:
+        conn.execute(
+            "UPDATE long_horizon_goals SET last_suggested_at = ?, updated_at = ? WHERE id = ?",
+            (now_utc, now_utc, int(goal_id)),
+        )
+        conn.commit()
+
+
+def stitch_cross_domain_goal_signals(cooldown_hours: float = 6.0) -> List[Dict[str, Any]]:
+    """
+    Cross-domain companion engine: links active long-horizon goals / upcoming deadlines
+    with recent unresolved failures or episodes in memory_pilot, filtering out
+    topics whose reinforcement affinity dropped below 0.45 or are within cooldown.
+    """
+    goals = list_long_horizon_goals(status="active", limit=10)
+    if not goals:
+        return []
+
+    now_dt = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    cutoff_7d = (now_dt - datetime.timedelta(days=7)).replace(microsecond=0).isoformat()
+    with get_db_connection() as conn:
+        recent_eps = conn.execute(
+            "SELECT id, event_summary, details, tags, timestamp FROM episodic_events WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT 25",
+            (cutoff_7d,),
+        ).fetchall()
+
+    issue_cues = ("error", "fail", "failing", "crash", "bug", "oom", "timeout", "broken", "exception")
+    issue_eps = [
+        dict(ep) for ep in recent_eps
+        if any(c in f"{ep['event_summary']} {ep['details'] or ''} {ep['tags'] or ''}".lower() for c in issue_cues)
+    ]
+
+    try:
+        from backend.core.habit_miner import get_topic_affinity
+    except Exception:
+        def get_topic_affinity(_topic: str) -> float:
+            return 1.0
+
+    advisories: List[Dict[str, Any]] = []
+    for g in goals:
+        # Respect user negative feedback weights (muted topics < 0.45)
+        aff = get_topic_affinity(g["title"])
+        if aff < 0.45:
+            continue
+
+        # Respect cooldown since last proactive suggestion
+        last_sug = g.get("last_suggested_at")
+        if last_sug:
+            try:
+                ls_dt = datetime.datetime.fromisoformat(str(last_sug).replace("Z", "+00:00"))
+                if ls_dt.tzinfo is not None:
+                    ls_dt = ls_dt.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+                if (now_dt - ls_dt).total_seconds() < cooldown_hours * 3600.0:
+                    continue
+            except Exception:
+                pass
+
+        g_tokens = {w.lower() for w in re.findall(r"[a-zA-Z0-9]{3,}", g["title"])} | {str(t).lower() for t in g.get("linked_topics", []) if len(str(t)) >= 3}
+        matched_eps = []
+        for ep in issue_eps:
+            ep_txt = f"{ep.get('event_summary', '')} {ep.get('details', '')} {ep.get('tags', '')}".lower()
+            if g_tokens and any(tok in ep_txt for tok in g_tokens):
+                matched_eps.append(ep)
+
+        if matched_eps:
+            latest = matched_eps[0]
+            dl_note = f" (deadline: {g['deadline_at']})" if g.get("deadline_at") else ""
+            snip = str(latest.get("event_summary") or latest.get("details") or "")[:95]
+            advisories.append({
+                "goal_id": g["id"],
+                "title": g["title"],
+                "affinity": aff,
+                "matched_issue": snip,
+                "message": (
+                    f"Heads up on your goal '{g['title']}'{dl_note}: your recent memory logged "
+                    f"'{snip}'. Want to resolve that next?"
+                ),
+            })
+
+    return advisories
 
 
 # Initialize DB on module import

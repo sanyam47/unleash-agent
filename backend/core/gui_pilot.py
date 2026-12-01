@@ -353,15 +353,16 @@ def desktop_scroll(amount: int = 3, direction: str = "down") -> Dict[str, Any]:
     }
 
 
-def list_ui_elements(window_title: Optional[str] = None, limit: int = 25) -> Dict[str, Any]:
+def list_ui_elements(window_title: Optional[str] = None, limit: int = 35) -> Dict[str, Any]:
     """
-    Inspects real native desktop UI controls (buttons, inputs, menu items) via Windows UI Automation
-    and returns their names, types, and exact center (x, y) coordinates — eliminating blind pixel guessing.
+    Inspects real native desktop UI controls via Windows UI Automation:
+    returns window metadata, focused element, modal dialogs, and control bounds
+    (name, type, automation_id, is_enabled, has_focus, x, y, w, h).
     """
     if os.name != "nt":
         return {"status": "error", "error": "Native UI Automation currently supported on Windows hosts only."}
 
-    safe_limit = max(1, min(int(limit or 25), 50))
+    safe_limit = max(1, min(int(limit or 35), 80))
     title_filter = str(window_title or "").replace("'", "''").strip()
 
     ps_script = f"""
@@ -375,23 +376,39 @@ if ('{title_filter}' -ne '') {{
         if ($w.Current.Name -like '*{title_filter}*') {{ $target = $w; break }}
     }}
 }}
-if ($null -eq $target) {{
-    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-    if ($null -ne $focused) {{
-        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-        $curr = $focused
-        while ($null -ne $curr -and $walker.GetParent($curr) -ne $root) {{
-            $curr = $walker.GetParent($curr)
-        }}
-        $target = $curr
+$focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+if ($null -eq $target -and $null -ne $focused) {{
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $curr = $focused
+    while ($null -ne $curr -and $walker.GetParent($curr) -ne $root) {{
+        $curr = $walker.GetParent($curr)
     }}
+    $target = $curr
 }}
-if ($null -eq $target) {{ Write-Output '[]'; exit 0 }}
+if ($null -eq $target) {{ Write-Output '{{"window_name":"","focused":null,"dialogs":[],"elements":[]}}'; exit 0 }}
+
+$focusedInfo = $null
+if ($null -ne $focused) {{
+    try {{
+        $focusedInfo = [PSCustomObject]@{{
+            name = ($focused.Current.Name -replace '\\s+', ' ').Trim()
+            type = ($focused.Current.ControlType.ProgrammaticName -replace '^ControlType\\.','')
+            automation_id = [string]$focused.Current.AutomationId
+        }}
+    }} catch {{}}
+}}
+
 $cond = New-Object System.Windows.Automation.OrCondition(
     (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
     (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)),
     (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)),
-    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem))
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)),
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)),
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::CheckBox)),
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ComboBox)),
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Hyperlink)),
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TreeItem)),
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::RadioButton))
 )
 $els = $target.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
 $out = @()
@@ -400,32 +417,438 @@ foreach ($el in $els) {{
     $r = $el.Current.BoundingRectangle
     if ($r.Width -lt 4 -or $r.Height -lt 4 -or [double]::IsInfinity($r.X)) {{ continue }}
     $name = ($el.Current.Name -replace '\\s+', ' ').Trim()
-    if ($name -eq '') {{ continue }}
+    $aid = ([string]$el.Current.AutomationId -replace '\\s+', ' ').Trim()
+    if ($name -eq '' -and $aid -eq '') {{ continue }}
     $cx = [int]($r.X + ($r.Width / 2))
     $cy = [int]($r.Y + ($r.Height / 2))
-    $out += [PSCustomObject]@{{ name = $name.Substring(0, [Math]::Min(60, $name.Length)); type = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\\.',''; x = $cx; y = $cy }}
+    $out += [PSCustomObject]@{{
+        name = $name.Substring(0, [Math]::Min(60, $name.Length))
+        type = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\\.',''
+        automation_id = $aid.Substring(0, [Math]::Min(50, $aid.Length))
+        is_enabled = [bool]$el.Current.IsEnabled
+        has_focus = [bool]$el.Current.HasKeyboardFocus
+        x = $cx
+        y = $cy
+        w = [int]$r.Width
+        h = [int]$r.Height
+    }}
 }}
-$out | ConvertTo-Json -Compress
+$dlgCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+$subWins = $target.FindAll([System.Windows.Automation.TreeScope]::Children, $dlgCond)
+$dlgs = @()
+foreach ($dw in $subWins) {{
+    $dn = ($dw.Current.Name -replace '\\s+', ' ').Trim()
+    if ($dn -ne '') {{ $dlgs += $dn }}
+}}
+$payload = [PSCustomObject]@{{
+    window_name = ($target.Current.Name -replace '\\s+', ' ').Trim()
+    focused = $focusedInfo
+    dialogs = $dlgs
+    elements = $out
+}}
+$payload | ConvertTo-Json -Depth 4 -Compress
 """
     try:
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-Command", ps_script],
             capture_output=True,
             text=True,
-            timeout=6,
+            timeout=7,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         )
         raw = (proc.stdout or "").strip()
         if not raw:
-            return {"status": "success", "window_filter": title_filter or "focused", "elements": []}
+            return {"status": "success", "window_filter": title_filter or "focused", "window_name": "", "focused": None, "dialogs": [], "count": 0, "elements": []}
         parsed = json.loads(raw)
-        if isinstance(parsed, dict):
-            parsed = [parsed]
+        if isinstance(parsed, list):
+            elements = parsed
+            w_name = ""
+            focused = None
+            dialogs = []
+        elif isinstance(parsed, dict) and "elements" in parsed:
+            elements = parsed.get("elements") or []
+            if isinstance(elements, dict):
+                elements = [elements]
+            w_name = str(parsed.get("window_name") or "")
+            focused = parsed.get("focused")
+            dialogs = parsed.get("dialogs") or []
+            if isinstance(dialogs, str):
+                dialogs = [dialogs]
+        else:
+            elements = [parsed] if isinstance(parsed, dict) else []
+            w_name = ""
+            focused = None
+            dialogs = []
+
         return {
             "status": "success",
             "window_filter": title_filter or "focused",
-            "count": len(parsed),
-            "elements": parsed,
+            "window_name": w_name,
+            "focused": focused,
+            "dialogs": dialogs,
+            "count": len(elements),
+            "elements": elements,
         }
     except Exception as e:
         return {"status": "error", "error": f"UI Automation inspection failed: {str(e)}"}
+
+
+def get_ui_state_snapshot(window_title: Optional[str] = None, limit: int = 30) -> Dict[str, Any]:
+    """Captures lightweight foreground window + UIA focused/dialog/element signature for before/after verification."""
+    import hashlib
+    win_meta = {"title": "", "process": ""}
+    try:
+        from backend.core.workstation_sensors import get_live_active_window
+        w = get_live_active_window()
+        if isinstance(w, dict):
+            win_meta["title"] = str(w.get("title") or "")
+            win_meta["process"] = str(w.get("process") or "")
+    except Exception:
+        pass
+
+    uia = list_ui_elements(window_title=window_title, limit=limit)
+    elements = uia.get("elements", []) if isinstance(uia, dict) else []
+    focused = uia.get("focused") if isinstance(uia, dict) else None
+    dialogs = [str(d) for d in (uia.get("dialogs") or [])] if isinstance(uia, dict) else []
+    w_name = str(uia.get("window_name") or win_meta["title"]) if isinstance(uia, dict) else win_meta["title"]
+
+    sig_parts = [
+        win_meta["title"],
+        w_name,
+        json.dumps(focused or {}, sort_keys=True),
+        json.dumps(dialogs, sort_keys=True),
+        "|".join(f"{e.get('type')}:{e.get('name')}:{e.get('automation_id')}:{e.get('has_focus')}" for e in elements[:15]),
+    ]
+    ui_sig = hashlib.sha1("\n".join(sig_parts).encode("utf-8", errors="ignore")).hexdigest()[:16]
+    return {
+        "window_title": win_meta["title"] or w_name,
+        "process": win_meta["process"],
+        "focused": focused,
+        "dialogs": dialogs,
+        "elements": elements,
+        "ui_signature": ui_sig,
+    }
+
+
+def _norm_ui_key(text: str) -> str:
+    import re
+    return re.sub(r"\s+", "_", re.sub(r"[^\w\s]", "", (text or "").lower())).strip("_")
+
+
+def _recall_ui_habit(process_name: str, target_desc: str) -> Optional[Dict[str, Any]]:
+    """Recalls a previously verified UIA element selector from memory_pilot procedural_habits."""
+    proc_k = _norm_ui_key(process_name or "global") or "global"
+    targ_k = _norm_ui_key(target_desc)
+    if not targ_k:
+        return None
+    habit_key = f"ui::{proc_k}::{targ_k[:80]}"
+    try:
+        from backend.core.memory_pilot import get_db_connection
+        with get_db_connection() as conn:
+            row = conn.execute(
+                "SELECT rule_text, strength FROM procedural_habits WHERE habit_key = ?",
+                (habit_key,),
+            ).fetchone()
+            if row and row["rule_text"]:
+                obj = json.loads(row["rule_text"])
+                if isinstance(obj, dict):
+                    obj["strength"] = row["strength"]
+                    return obj
+    except Exception:
+        pass
+    return None
+
+
+def _save_ui_habit(process_name: str, target_desc: str, el: Dict[str, Any], strategy: str) -> None:
+    """Persists a verified UIA selector into memory_pilot procedural_habits for future self-healing speed."""
+    proc_k = _norm_ui_key(process_name or "global") or "global"
+    targ_k = _norm_ui_key(target_desc)
+    if not targ_k or not isinstance(el, dict):
+        return
+    habit_key = f"ui::{proc_k}::{targ_k[:80]}"
+    payload = {
+        "name": str(el.get("name") or ""),
+        "type": str(el.get("type") or ""),
+        "automation_id": str(el.get("automation_id") or ""),
+        "strategy": strategy,
+    }
+    try:
+        from backend.core.memory_pilot import store_procedural_habit
+        store_procedural_habit("desktop_ui", habit_key, json.dumps(payload, ensure_ascii=False), strength=1.0)
+    except Exception:
+        pass
+    try:
+        from backend.core.habit_miner import record_behavior_feedback
+        record_behavior_feedback(target_desc, delta=0.15, source="ui_habit_verified")
+    except Exception:
+        pass
+
+
+def _resolve_selector_in_elements(selector: Dict[str, Any], elements: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Matches a saved procedural selector (by automation_id, then exact name+type) against live UIA elements."""
+    aid = str(selector.get("automation_id") or "").strip().lower()
+    s_name = str(selector.get("name") or "").strip().lower()
+    s_type = str(selector.get("type") or "").strip().lower()
+    enabled = [e for e in elements if e.get("is_enabled", True)]
+    if aid:
+        for e in enabled:
+            if str(e.get("automation_id") or "").strip().lower() == aid:
+                return e
+    if s_name:
+        for e in enabled:
+            if str(e.get("name") or "").strip().lower() == s_name and (not s_type or str(e.get("type") or "").strip().lower() == s_type):
+                return e
+    return None
+
+
+def _match_uia_element_semantic(
+    target_desc: str,
+    elements: List[Dict[str, Any]],
+    exclude_coords: Optional[set] = None,
+) -> Tuple[Optional[Dict[str, Any]], float, str]:
+    """
+    Matches a natural-language target description against live Windows UIA elements:
+    1. Literal / automation_id / token overlap scoring.
+    2. Semantic Ollama embedding similarity via tool_rag if literal confidence < 0.78.
+    """
+    import re
+    clean = (target_desc or "").strip().lower()
+    if not clean or not elements:
+        return None, 0.0, "none"
+
+    excl = exclude_coords or set()
+    candidates = [
+        e for e in elements
+        if e.get("is_enabled", True)
+        and (e.get("x"), e.get("y")) not in excl
+        and e.get("x") is not None
+        and e.get("y") is not None
+    ]
+    if not candidates:
+        return None, 0.0, "none"
+
+    q_tokens = {t for t in re.findall(r"[a-z0-9]{2,}", clean) if t not in {"the", "a", "an", "button", "icon", "click", "press", "tab", "box", "field"}}
+    best_lit: Optional[Dict[str, Any]] = None
+    best_lit_score = 0.0
+    for e in candidates:
+        name = str(e.get("name") or "").strip().lower()
+        aid = str(e.get("automation_id") or "").strip().lower()
+        ctype = str(e.get("type") or "").strip().lower()
+        score = 0.0
+        if name == clean or (aid and aid == clean):
+            score = 0.98
+        elif clean in name or (name and len(name) >= 3 and name in clean):
+            score = 0.84
+        elif q_tokens:
+            e_tokens = set(re.findall(r"[a-z0-9]{2,}", f"{name} {aid}"))
+            if e_tokens:
+                overlap = len(q_tokens & e_tokens) / max(len(q_tokens), 1)
+                score = overlap * 0.78
+                if ctype and ctype in clean:
+                    score = min(0.92, score + 0.08)
+        if score > best_lit_score:
+            best_lit_score = score
+            best_lit = e
+
+    if best_lit and best_lit_score >= 0.72:
+        return best_lit, best_lit_score, "uia_literal"
+
+    # Semantic Ollama vector ranking across candidate element labels
+    try:
+        from backend.core.tool_rag import embed_prompt_cached, _ollama_embed_batch
+        q_vec = embed_prompt_cached(target_desc, timeout=4.0)
+        labels = [
+            f"{e.get('name', '').strip()} ({e.get('type', '').strip()})".strip()
+            if e.get("name") else f"{e.get('type', '')} {e.get('automation_id', '')}".strip()
+            for e in candidates[:25]
+        ]
+        e_vecs = _ollama_embed_batch(labels, timeout=6.0) if (q_vec and labels) else []
+        if q_vec and len(e_vecs) == len(labels):
+            import math
+            def _cos(a, b):
+                dot = sum(x * y for x, y in zip(a, b))
+                na = math.sqrt(sum(x * x for x in a))
+                nb = math.sqrt(sum(y * y for y in b))
+                return (dot / (na * nb)) if (na > 0.0 and nb > 0.0) else 0.0
+
+            best_vec_el = None
+            best_vec_score = 0.0
+            for e, v in zip(candidates[:25], e_vecs):
+                sc = _cos(q_vec, v)
+                if sc > best_vec_score:
+                    best_vec_score = sc
+                    best_vec_el = e
+            if best_vec_el and best_vec_score >= max(0.54, best_lit_score):
+                return best_vec_el, best_vec_score, "uia_semantic"
+    except Exception:
+        pass
+
+    if best_lit and best_lit_score >= 0.50:
+        return best_lit, best_lit_score, "uia_token"
+    return None, 0.0, "none"
+
+
+def execute_self_healing_gui_action(
+    action: str,
+    target: Optional[str] = None,
+    text: str = "",
+    key: str = "",
+    x: Optional[int] = None,
+    y: Optional[int] = None,
+    window_title: Optional[str] = None,
+    amount: int = 3,
+    press_enter: bool = False,
+) -> Dict[str, Any]:
+    """
+    Top-tier Self-Healing Desktop Execution Engine:
+    1. Captures pre-action UIA state snapshot (foreground window, focus, dialogs, tree signature).
+    2. Resolves target via Procedural UI Habit -> Live Windows UIA tree -> Vision fallback.
+    3. Executes via native Win32 input primitives (SendInput/SetCursorPos).
+    4. Captures post-action snapshot, detects modal blockers, and runs 1 bounded self-heal retry if stalled.
+    5. Persists verified UIA selectors into memory_pilot procedural_habits.
+    """
+    act = (action or "click").strip().lower()
+    target_desc = (target or (text if act in ("click_target", "double_click_target") else "")).strip()
+    pre = get_ui_state_snapshot(window_title=window_title, limit=30)
+    pre_elements = pre.get("elements") or []
+    proc_name = pre.get("process") or pre.get("window_title") or "desktop"
+
+    resolved_el: Optional[Dict[str, Any]] = None
+    resolution_strategy = "direct_coords"
+    resolved_x, resolved_y = x, y
+
+    def _resolve_target(exclude_coords: Optional[set] = None, allow_uia: bool = True) -> Tuple[Optional[int], Optional[int], Optional[Dict[str, Any]], str]:
+        if not target_desc:
+            return None, None, None, "missing_target"
+        if allow_uia:
+            # Tier 1: Learned procedural habit selector validated in live UIA bounds
+            habit = _recall_ui_habit(proc_name, target_desc)
+            if habit and not exclude_coords:
+                h_el = _resolve_selector_in_elements(habit, pre_elements)
+                if h_el and h_el.get("x") is not None and h_el.get("y") is not None:
+                    return int(h_el["x"]), int(h_el["y"]), h_el, "procedural_habit_uia"
+            # Tier 2: Live UIA semantic match
+            m_el, _, m_strat = _match_uia_element_semantic(target_desc, pre_elements, exclude_coords=exclude_coords)
+            if m_el and m_el.get("x") is not None and m_el.get("y") is not None:
+                return int(m_el["x"]), int(m_el["y"]), m_el, m_strat
+        # Tier 3: Vision fallback (when UIA had no match or stalled UIA click needs visual re-grounding)
+        try:
+            from backend.core.visual_inspector import locate_ui_target
+            v_loc = locate_ui_target(target_desc)
+            if isinstance(v_loc, dict) and v_loc.get("status") == "success":
+                vx, vy = int(v_loc["x"]), int(v_loc["y"])
+                if not exclude_coords or (vx, vy) not in exclude_coords:
+                    return vx, vy, None, f"vision_fallback:{v_loc.get('engine', 'vision')}"
+        except Exception:
+            pass
+        return None, None, None, "not_found"
+
+    def _run_primitive(run_act: str, cx: Optional[int], cy: Optional[int]) -> Dict[str, Any]:
+        if run_act in ("click_target", "click"):
+            return desktop_click(x=cx, y=cy, button="left", clicks=1)
+        if run_act in ("double_click_target", "double_click"):
+            return desktop_click(x=cx, y=cy, button="left", clicks=2)
+        if run_act == "right_click":
+            return desktop_click(x=cx, y=cy, button="right", clicks=1)
+        if run_act == "move" and cx is not None and cy is not None:
+            return desktop_move(cx, cy)
+        if run_act in ("type", "type_target"):
+            if cx is not None and cy is not None:
+                desktop_click(x=cx, y=cy, button="left", clicks=1)
+                time.sleep(0.05)
+            return desktop_type(str(text or ""), press_enter=press_enter)
+        if run_act == "press" and key:
+            return desktop_hotkey(str(key))
+        if run_act == "scroll":
+            raw_amt = int(amount if amount is not None else -3)
+            direction = "up" if raw_amt > 0 else "down"
+            return desktop_scroll(amount=max(1, min(abs(raw_amt), 10)), direction=direction)
+        return {"success": False, "error": f"Unsupported action '{run_act}'"}
+
+    if act in ("click_target", "double_click_target") or (act == "type_target" and target_desc):
+        resolved_x, resolved_y, resolved_el, resolution_strategy = _resolve_target()
+        if resolved_x is None or resolved_y is None:
+            return {
+                "status": "error",
+                "action": act,
+                "target": target_desc,
+                "error": f"Could not locate UI target '{target_desc}' via UIA or Vision.",
+                "pre_window": pre.get("window_title"),
+            }
+    elif act in ("click", "double_click", "right_click", "move") and (resolved_x is None or resolved_y is None):
+        return {"status": "error", "action": act, "error": "x and y coordinates are required for coordinate mouse actions."}
+    elif act == "type" and not text:
+        return {"status": "error", "action": act, "error": "text is required for type action."}
+    elif act == "press" and not key:
+        return {"status": "error", "action": act, "error": "key is required for press action."}
+
+    exec_res = _run_primitive(act, resolved_x, resolved_y)
+    if not isinstance(exec_res, dict) or not exec_res.get("success"):
+        return {
+            "status": "error",
+            "action": act,
+            "target": target_desc or None,
+            "strategy": resolution_strategy,
+            "error": exec_res.get("error", "Win32 input failed") if isinstance(exec_res, dict) else "Win32 input failed",
+        }
+
+    time.sleep(0.12)
+    post = get_ui_state_snapshot(window_title=window_title, limit=30)
+    new_dialogs = [d for d in (post.get("dialogs") or []) if d not in set(pre.get("dialogs") or [])]
+    state_changed = (
+        post.get("ui_signature") != pre.get("ui_signature")
+        or post.get("window_title") != pre.get("window_title")
+        or post.get("focused") != pre.get("focused")
+        or bool(new_dialogs)
+    )
+
+    self_heal_attempted = False
+    self_heal_recovered = False
+    # 1 bounded self-heal retry if a target click had zero observable UI state change and no dialog blocker
+    if act in ("click_target", "double_click_target") and not state_changed and not new_dialogs and resolved_x is not None:
+        self_heal_attempted = True
+        alt_x, alt_y, alt_el, alt_strat = _resolve_target(exclude_coords={(resolved_x, resolved_y)}, allow_uia=False)
+        if alt_x is not None and alt_y is not None:
+            retry_res = _run_primitive(act, alt_x, alt_y)
+            if isinstance(retry_res, dict) and retry_res.get("success"):
+                time.sleep(0.12)
+                post2 = get_ui_state_snapshot(window_title=window_title, limit=30)
+                new_dialogs2 = [d for d in (post2.get("dialogs") or []) if d not in set(pre.get("dialogs") or [])]
+                if (
+                    post2.get("ui_signature") != pre.get("ui_signature")
+                    or post2.get("window_title") != pre.get("window_title")
+                    or post2.get("focused") != pre.get("focused")
+                    or bool(new_dialogs2)
+                ):
+                    post = post2
+                    new_dialogs = new_dialogs2
+                    state_changed = True
+                    self_heal_recovered = True
+                    resolved_x, resolved_y, resolved_el, resolution_strategy = alt_x, alt_y, alt_el, alt_strat
+
+    # Learn verified UIA selector into memory_pilot procedural habits
+    if resolved_el is not None and target_desc and state_changed:
+        _save_ui_habit(proc_name, target_desc, resolved_el, resolution_strategy)
+
+    out: Dict[str, Any] = {
+        "status": "blocked" if new_dialogs else "success",
+        "action": act,
+        "target": target_desc or None,
+        "x": resolved_x,
+        "y": resolved_y,
+        "strategy": resolution_strategy,
+        "state_changed": state_changed,
+        "pre_window": pre.get("window_title"),
+        "post_window": post.get("window_title"),
+        "post_focused": post.get("focused"),
+        "self_heal_attempted": self_heal_attempted,
+        "self_heal_recovered": self_heal_recovered,
+        "message": exec_res.get("message", f"Executed {act}"),
+    }
+    if new_dialogs:
+        out["blocker_detected"] = True
+        out["new_dialogs"] = new_dialogs
+        out["recovery_hint"] = f"Unexpected dialog(s) appeared after '{act}': {', '.join(new_dialogs)}. Inspect or dismiss before continuing."
+    elif act in ("click_target", "double_click_target") and not state_changed:
+        out["warning"] = f"Click at ({resolved_x}, {resolved_y}) via {resolution_strategy} produced no observable UI state change."
+    return out

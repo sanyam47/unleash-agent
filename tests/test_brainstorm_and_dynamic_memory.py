@@ -373,6 +373,179 @@ class TestBrainstormAndDynamicMemory(unittest.TestCase):
         self.assertEqual(dis["dismissed_count"], 1)
         self.assertEqual(len(memory_pilot.list_active_reminders()), 0)
 
+    def test_09_self_healing_gui_uia_vision_popup_and_habit(self):
+        from backend.core import gui_pilot, agent_tools
+
+        pre_els = [
+            {"name": "Cancel", "type": "Button", "automation_id": "btn_cancel", "is_enabled": True, "has_focus": False, "x": 100, "y": 200, "w": 60, "h": 24},
+            {"name": "Send", "type": "Button", "automation_id": "btn_send_1", "is_enabled": True, "has_focus": False, "x": 420, "y": 310, "w": 80, "h": 30},
+        ]
+        # Scenario A: UIA literal match -> state changed -> saves procedural habit
+        snaps_a = [
+            {"window_title": "MailApp", "process": "mail.exe", "focused": {"name": "Editor"}, "dialogs": [], "elements": pre_els, "ui_signature": "sig1"},
+            {"window_title": "MailApp", "process": "mail.exe", "focused": {"name": "Sent"}, "dialogs": [], "elements": pre_els, "ui_signature": "sig2"},
+        ]
+        with (
+            patch("backend.core.gui_pilot.get_ui_state_snapshot", side_effect=snaps_a),
+            patch("backend.core.gui_pilot.desktop_click", return_value={"success": True, "x": 420, "y": 310}) as clk,
+        ):
+            r_a = agent_tools.dispatch_tool("gui_computer_use", {"action": "click_target", "target": "Send"}, {"project_name": "t_gui"})
+        self.assertEqual(r_a["status"], "success")
+        self.assertEqual((r_a["x"], r_a["y"]), (420, 310))
+        self.assertTrue(r_a["state_changed"])
+        clk.assert_called_once()
+
+        # Scenario B: Window moved -> btn_send_1 now at (880, 620) -> resolved via procedural_habit_uia
+        moved_els = [
+            {"name": "Cancel", "type": "Button", "automation_id": "btn_cancel", "is_enabled": True, "has_focus": False, "x": 500, "y": 500, "w": 60, "h": 24},
+            {"name": "Send", "type": "Button", "automation_id": "btn_send_1", "is_enabled": True, "has_focus": False, "x": 880, "y": 620, "w": 80, "h": 30},
+        ]
+        snaps_b = [
+            {"window_title": "MailApp", "process": "mail.exe", "focused": {"name": "Editor"}, "dialogs": [], "elements": moved_els, "ui_signature": "sig1b"},
+            {"window_title": "MailApp", "process": "mail.exe", "focused": {"name": "Sent"}, "dialogs": [], "elements": moved_els, "ui_signature": "sig2b"},
+        ]
+        with (
+            patch("backend.core.gui_pilot.get_ui_state_snapshot", side_effect=snaps_b),
+            patch("backend.core.gui_pilot.desktop_click", return_value={"success": True, "x": 880, "y": 620}),
+        ):
+            r_b = gui_pilot.execute_self_healing_gui_action("click_target", target="Send")
+        self.assertEqual(r_b["strategy"], "procedural_habit_uia")
+        self.assertEqual((r_b["x"], r_b["y"]), (880, 620))
+
+        # Scenario C: Vision fallback when UIA has no matching control
+        snaps_c = [
+            {"window_title": "PlayerApp", "process": "player.exe", "focused": None, "dialogs": [], "elements": pre_els, "ui_signature": "p1"},
+            {"window_title": "PlayerApp", "process": "player.exe", "focused": None, "dialogs": [], "elements": pre_els, "ui_signature": "p2"},
+        ]
+        with (
+            patch("backend.core.gui_pilot.get_ui_state_snapshot", side_effect=snaps_c),
+            patch("backend.core.visual_inspector.locate_ui_target", return_value={"status": "success", "x": 512, "y": 384, "engine": "moondream"}),
+            patch("backend.core.gui_pilot.desktop_click", return_value={"success": True, "x": 512, "y": 384}),
+        ):
+            r_c = gui_pilot.execute_self_healing_gui_action("click_target", target="canvas play triangle icon")
+        self.assertEqual(r_c["status"], "success")
+        self.assertTrue(r_c["strategy"].startswith("vision_fallback"))
+        self.assertEqual((r_c["x"], r_c["y"]), (512, 384))
+
+        # Scenario D: Unexpected modal blocker detected post-click
+        snaps_d = [
+            {"window_title": "Editor", "process": "ed.exe", "focused": {"name": "Text"}, "dialogs": [], "elements": pre_els, "ui_signature": "d1"},
+            {"window_title": "Editor", "process": "ed.exe", "focused": {"name": "OK"}, "dialogs": ["Confirm Save Dialog"], "elements": pre_els, "ui_signature": "d2"},
+        ]
+        with (
+            patch("backend.core.gui_pilot.get_ui_state_snapshot", side_effect=snaps_d),
+            patch("backend.core.gui_pilot.desktop_click", return_value={"success": True, "x": 420, "y": 310}),
+        ):
+            r_d = gui_pilot.execute_self_healing_gui_action("click_target", target="Send")
+        self.assertEqual(r_d["status"], "blocked")
+        self.assertTrue(r_d["blocker_detected"])
+        self.assertIn("Confirm Save Dialog", r_d["new_dialogs"])
+
+        # Scenario E: Stalled click -> 1 bounded self-heal retry via vision recovers
+        same_snap = {"window_title": "App", "process": "app.exe", "focused": None, "dialogs": [], "elements": pre_els, "ui_signature": "s1"}
+        changed_snap = {"window_title": "App", "process": "app.exe", "focused": {"name": "Done"}, "dialogs": [], "elements": pre_els, "ui_signature": "s2"}
+        with (
+            patch("backend.core.gui_pilot.get_ui_state_snapshot", side_effect=[same_snap, same_snap, changed_snap]),
+            patch("backend.core.visual_inspector.locate_ui_target", return_value={"status": "success", "x": 777, "y": 222, "engine": "moondream"}),
+            patch("backend.core.gui_pilot.desktop_click", return_value={"success": True, "x": 420, "y": 310}),
+        ):
+            r_e = gui_pilot.execute_self_healing_gui_action("click_target", target="Send")
+        self.assertTrue(r_e["self_heal_attempted"])
+        self.assertTrue(r_e["self_heal_recovered"])
+        self.assertTrue(r_e["state_changed"])
+        self.assertEqual((r_e["x"], r_e["y"]), (777, 222))
+
+    def test_10_adaptive_behavior_decay_feedback_focus_and_goals(self):
+        import tempfile
+        from pathlib import Path
+        from backend.core import habit_miner, task_daemon
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            habit_db = Path(td) / "test_habits.db"
+            with patch.object(habit_miner, "DB_PATH", habit_db):
+                habit_miner.init_habit_db()
+
+                # 1. Exponential recency decay: 20 stale night rows (40d ago) vs 5 fresh 10AM rows
+                old_ts = (datetime.datetime.now() - datetime.timedelta(days=40)).replace(hour=2).isoformat()
+                fresh_ts = datetime.datetime.now().replace(hour=10).isoformat()
+                with habit_miner.get_db() as hconn:
+                    for _ in range(20):
+                        hconn.execute(
+                            "INSERT INTO activity_log (timestamp, hour_of_day, active_apps, dev_stack) VALUES (?, 2, 'OldApp.exe', 'Legacy')",
+                            (old_ts,),
+                        )
+                    for _ in range(5):
+                        hconn.execute(
+                            "INSERT INTO activity_log (timestamp, hour_of_day, active_apps, dev_stack) VALUES (?, 10, 'Antigravity.exe', 'Python')",
+                            (fresh_ts,),
+                        )
+                    hconn.commit()
+
+                synth = habit_miner.synthesize_user_habits(half_life_days=7.0)
+                self.assertEqual(synth["peak_hours"][0], 10)
+                self.assertIn("Daytime developer", synth["summary"])
+                self.assertEqual(synth["top_apps"][0], "Antigravity.exe")
+
+                # 2. Habit decay & pruning in sleep-cycle consolidation (90d stale pruned, baseline kept)
+                stale_90d = (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(days=90)).isoformat()
+                with memory_pilot.get_db_connection() as mconn:
+                    mconn.execute(
+                        "INSERT INTO procedural_habits (category, habit_key, rule_text, strength, updated_at) VALUES ('temp', 'old_90d_rule', 'Use old tool', 0.8, ?)",
+                        (stale_90d,),
+                    )
+                    mconn.commit()
+                cons = memory_pilot.run_sleep_cycle_consolidation()
+                self.assertEqual(cons["status"], "success")
+                with memory_pilot.get_db_connection() as mconn:
+                    stale_row = mconn.execute("SELECT id FROM procedural_habits WHERE habit_key = 'old_90d_rule'").fetchone()
+                    base_row = mconn.execute("SELECT id FROM procedural_habits WHERE habit_key = 'primary_browser'").fetchone()
+                self.assertIsNone(stale_row)
+                self.assertIsNotNone(base_row)
+
+                # 3. Cross-domain goal stitching + reinforcement dismiss + deep-focus alert suppression
+                fut_dl = (datetime.datetime.now() + datetime.timedelta(days=2)).replace(microsecond=0).isoformat()
+                rem_res = memory_pilot.schedule_reminder(
+                    title="Devfolio Hackathon Submission",
+                    event_at=fut_dl,
+                    remind_schedule=[{"remind_at_local": fut_dl, "reason": "Deadline warning"}],
+                    source="email",
+                    context_summary="Devfolio repo build test failing before deadline",
+                    importance=9,
+                )
+                self.assertEqual(rem_res["status"], "success")
+                goals = memory_pilot.list_long_horizon_goals()
+                self.assertTrue(any("Devfolio Hackathon Submission" in g["title"] for g in goals))
+
+                memory_pilot.store_episodic_event(
+                    "Devfolio test failure",
+                    "Devfolio backend unit tests crashing with timeout error",
+                    salience=8,
+                    tags="devfolio,error",
+                )
+
+                # While deep focus is active, normal goal advisory holds speech (silent HUD), critical still speaks
+                with (
+                    patch("backend.core.habit_miner.is_user_in_deep_focus", return_value={"in_deep_focus": True, "reasons": ["ide_plus_active_compute"]}),
+                    patch("backend.core.task_daemon.send_desktop_notification", create=True),
+                    patch("backend.core.voice_pilot.speak_aloud") as spk,
+                    patch("backend.core.habit_miner.record_habit_observation"),
+                ):
+                    tk1 = task_daemon.proactive_watchdog_tick()
+                    tk2 = task_daemon.proactive_watchdog_tick()
+                goal_advs_1 = [a for a in tk1["triggered_alerts"] if a.get("type") == "goal_advisory"]
+                goal_advs_2 = [a for a in tk2["triggered_alerts"] if a.get("type") == "goal_advisory"]
+                self.assertEqual(len(goal_advs_1), 1)
+                self.assertEqual(len(goal_advs_2), 0)
+                self.assertFalse(spk.called)
+                latest_alert = task_daemon.get_latest_proactive_alert(max_age_sec=30.0)
+                self.assertTrue(latest_alert.get("held_during_focus"))
+
+                # Dismissing twice lowers reinforcement affinity < 0.45 and marks goal dismissed
+                memory_pilot.dismiss_reminder("Devfolio Hackathon Submission")
+                habit_miner.record_behavior_feedback("Devfolio Hackathon Submission", delta=-0.35, source="manual_mute")
+                self.assertLess(habit_miner.get_topic_affinity("Devfolio Hackathon Submission"), 0.45)
+                self.assertEqual(len(memory_pilot.list_long_horizon_goals()), 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

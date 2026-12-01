@@ -440,14 +440,21 @@ def _emit_proactive_alert(
     except Exception:
         pass
 
-    # 2. Speak aloud politely via voice pilot if enabled (suppress during active Brainstorm Mode)
-    is_brainstorming = False
+    # 2. Speak aloud politely via voice pilot if enabled (suppress normal alerts during Brainstorm / Deep Focus)
+    in_deep_focus = False
     try:
-        from backend.core.wake_word_listener import _BRAINSTORM_ACTIVE
-        is_brainstorming = bool(_BRAINSTORM_ACTIVE)
+        from backend.core.habit_miner import is_user_in_deep_focus
+        in_deep_focus = bool(is_user_in_deep_focus().get("in_deep_focus"))
     except Exception:
-        pass
-    if speak and not is_brainstorming and _WATCHDOG_CONFIG.get("voice_alerts", True):
+        try:
+            from backend.core.wake_word_listener import _BRAINSTORM_ACTIVE
+            in_deep_focus = bool(_BRAINSTORM_ACTIVE)
+        except Exception:
+            pass
+    suppress_tts = (urgency != "critical" and in_deep_focus)
+    if in_deep_focus and urgency != "critical":
+        alert_record["held_during_focus"] = True
+    if speak and not suppress_tts and _WATCHDOG_CONFIG.get("voice_alerts", True):
         try:
             from backend.core.voice_pilot import get_voice_config, speak_aloud
             v_cfg = get_voice_config()
@@ -575,6 +582,24 @@ def proactive_watchdog_tick() -> Dict[str, Any]:
         try:
             from backend.core.habit_miner import record_habit_observation
             threading.Thread(target=record_habit_observation, daemon=True).start()
+        except Exception:
+            pass
+
+        # 5b. Long-Horizon Goal & Cross-Domain Companion Stitching (respects feedback weights & focus)
+        try:
+            from backend.core.memory_pilot import stitch_cross_domain_goal_signals, mark_goal_suggested
+            goal_advs = stitch_cross_domain_goal_signals(cooldown_hours=6.0)
+            if goal_advs:
+                top_adv = goal_advs[0]
+                _emit_proactive_alert(
+                    f"goal_adv_{top_adv['goal_id']}",
+                    top_adv["message"],
+                    category="goal_advisory",
+                    urgency="normal",
+                    cooldown_sec=3600.0,
+                )
+                mark_goal_suggested(top_adv["goal_id"])
+                triggered_alerts.append({"type": "goal_advisory", "goal_id": top_adv["goal_id"], "title": top_adv["title"]})
         except Exception:
             pass
 

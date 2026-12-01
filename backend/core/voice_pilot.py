@@ -207,6 +207,7 @@ DEFAULT_CONFIG = {
     "cinema_rate": "-2%",
     "default_internet_voice": "en-US-GuyNeural",
     "default_fallback_voice": "default",
+    "stt_model": "auto",
     "auto_speak_replies": True,
     "wake_word_enabled": False,
     "wake_words": ["assistant", "hey assistant"],
@@ -309,9 +310,153 @@ def save_voice_config(config: Dict[str, Any]):
 def update_voice_config(updates: Dict[str, Any]) -> Dict[str, Any]:
     """Updates arbitrary voice and wake word configuration settings."""
     cfg = load_voice_config()
-    cfg.update(updates)
+    safe_updates = {k: v for k, v in (updates or {}).items() if k not in ("stt_api_key", "clear_stt_api_key", "stt_api_provider")}
+    cfg.update(safe_updates)
     save_voice_config(cfg)
     return cfg
+
+
+STT_LOCAL_SIZES = ("auto", "tiny", "base", "small", "medium")
+STT_CLOUD_PROVIDERS = ("groq", "openai", "deepgram")
+
+
+def parse_stt_model_choice(stt_model: Optional[str]) -> Tuple[str, Optional[str], str]:
+    """
+    Parses an STT selection into (mode, provider, model_id).
+    Examples:
+      'auto' -> ('local', None, 'auto')
+      'local:small' / 'small' -> ('local', None, 'small')
+      'cloud:groq:whisper-large-v3-turbo' -> ('cloud', 'groq', 'whisper-large-v3-turbo')
+    """
+    raw = str(stt_model or "auto").strip()
+    if not raw:
+        return "local", None, "auto"
+    low = raw.lower()
+    if low.startswith("cloud:"):
+        parts = raw.split(":", 2)
+        provider = parts[1].strip().lower() if len(parts) >= 2 else ""
+        model_id = parts[2].strip() if len(parts) >= 3 and parts[2].strip() else (
+            "whisper-large-v3-turbo" if provider == "groq"
+            else "whisper-1" if provider == "openai"
+            else "nova-2" if provider == "deepgram"
+            else ""
+        )
+        if provider in STT_CLOUD_PROVIDERS:
+            return "cloud", provider, model_id
+        return "local", None, "auto"
+    size = low[len("local:"):].strip() if low.startswith("local:") else low
+    if size in STT_LOCAL_SIZES:
+        return "local", None, size
+    return "local", None, "auto"
+
+
+def save_stt_api_key(provider: str, api_key: Optional[str]) -> Dict[str, Any]:
+    """Encrypts or clears a Cloud STT provider API key inside CredentialVault."""
+    clean_p = str(provider or "").strip().lower()
+    if clean_p not in STT_CLOUD_PROVIDERS:
+        return {"status": "error", "error": f"Unsupported STT provider '{provider}'."}
+    from backend.core.credential_vault import store_secret, delete_secret
+    vault_key = f"stt_{clean_p}"
+    clean_val = str(api_key or "").strip()
+    if not clean_val:
+        delete_secret(vault_key)
+        return {"status": "success", "provider": clean_p, "configured": False}
+    store_secret(vault_key, clean_val)
+    return {"status": "success", "provider": clean_p, "configured": True}
+
+
+def get_stt_api_key(provider: str) -> Optional[str]:
+    """Retrieves encrypted STT key, falling back to shared Cloud LLM key for groq/openai."""
+    clean_p = str(provider or "").strip().lower()
+    if clean_p not in STT_CLOUD_PROVIDERS:
+        return None
+    from backend.core.credential_vault import get_secret
+    key = get_secret(f"stt_{clean_p}")
+    if key:
+        return key
+    if clean_p in ("groq", "openai"):
+        return get_secret(clean_p)
+    return None
+
+
+def get_stt_status() -> Dict[str, Any]:
+    """Returns safe STT configuration & encrypted-key availability (never returns raw keys)."""
+    cfg = load_voice_config()
+    stt_model = str(cfg.get("stt_model") or "auto").strip() or "auto"
+    mode, provider, model_id = parse_stt_model_choice(stt_model)
+    keys_configured = {p: bool(get_stt_api_key(p)) for p in STT_CLOUD_PROVIDERS}
+    return {
+        "stt_model": stt_model,
+        "mode": mode,
+        "provider": provider,
+        "model_id": model_id,
+        "keys_configured": keys_configured,
+    }
+
+
+def transcribe_with_cloud_stt_bytes(
+    audio_bytes: bytes,
+    provider: str,
+    model_id: str,
+    filename: str = "audio.wav",
+    mime_type: str = "audio/wav",
+) -> Optional[str]:
+    """Transcribed speech via BYOK Cloud STT (Groq, OpenAI, or Deepgram)."""
+    if not audio_bytes or len(audio_bytes) < 100:
+        return None
+    try:
+        from backend.core.privacy_mode import is_air_gapped
+        if is_air_gapped():
+            return None
+    except Exception:
+        pass
+
+    clean_p = str(provider or "").strip().lower()
+    api_key = get_stt_api_key(clean_p)
+    if not api_key:
+        return None
+
+    try:
+        import httpx
+        if clean_p in ("groq", "openai"):
+            url = (
+                "https://api.groq.com/openai/v1/audio/transcriptions"
+                if clean_p == "groq"
+                else "https://api.openai.com/v1/audio/transcriptions"
+            )
+            resp = httpx.post(
+                url,
+                headers={"Authorization": f"Bearer {api_key}"},
+                files={"file": (filename, audio_bytes, mime_type)},
+                data={"model": model_id, "language": "en"},
+                timeout=15.0,
+            )
+            if resp.status_code == 200:
+                txt = str(resp.json().get("text") or "").strip()
+                return txt or None
+        elif clean_p == "deepgram":
+            resp = httpx.post(
+                f"https://api.deepgram.com/v1/listen?model={model_id}&smart_format=true&language=en",
+                headers={
+                    "Authorization": f"Token {api_key}",
+                    "Content-Type": mime_type or "audio/wav",
+                },
+                content=audio_bytes,
+                timeout=15.0,
+            )
+            if resp.status_code == 200:
+                alts = (
+                    resp.json()
+                    .get("results", {})
+                    .get("channels", [{}])[0]
+                    .get("alternatives", [{}])
+                )
+                if alts:
+                    txt = str(alts[0].get("transcript") or "").strip()
+                    return txt or None
+    except Exception as e:
+        print(f"[Voice Pilot] Cloud STT ({clean_p}) error: {e}")
+    return None
 
 
 def get_voice_mode() -> str:
@@ -777,11 +922,37 @@ def speak_aloud(
 
 
 def transcribe_speech(audio_bytes: bytes, mime_type: str = "audio/mp3") -> Dict[str, Any]:
-    """Transcribes user voice audio into text using multi-modal AI."""
+    """Transcribes user voice audio using the configured STT engine (local faster-whisper or BYOK Cloud STT), with Gemini fallback."""
     if not audio_bytes or len(audio_bytes) < 100:
         return {"success": False, "error": "Audio recording was empty or too short."}
 
-    # Tier 1: Fast Gemini Multi-Modal Speech Recognition
+    cfg = load_voice_config()
+    mode, provider, model_id = parse_stt_model_choice(cfg.get("stt_model"))
+    ext = "wav" if "wav" in (mime_type or "").lower() else "webm" if "webm" in (mime_type or "").lower() else "mp3"
+
+    # Tier 1: Configured BYOK Cloud STT (Groq / OpenAI / Deepgram)
+    if mode == "cloud" and provider:
+        txt = transcribe_with_cloud_stt_bytes(
+            audio_bytes,
+            provider=provider,
+            model_id=model_id,
+            filename=f"speech.{ext}",
+            mime_type=mime_type or "audio/wav",
+        )
+        if txt:
+            return {"success": True, "text": txt, "engine": f"Cloud STT ({provider}:{model_id})"}
+
+    # Tier 2: Offline local faster-whisper for WAV uploads
+    if "wav" in (mime_type or "").lower():
+        try:
+            from backend.core.wake_word_listener import transcribe_wav_bytes_local
+            local_txt = transcribe_wav_bytes_local(audio_bytes)
+            if local_txt:
+                return {"success": True, "text": local_txt, "engine": f"Local faster-whisper ({model_id})"}
+        except Exception:
+            pass
+
+    # Tier 3: Fast Gemini Multi-Modal Speech Recognition (if frontier allowed)
     try:
         from backend.core.gemini_client import gemini_available, _get_client
         if gemini_available():

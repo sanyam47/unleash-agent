@@ -129,28 +129,56 @@ def update_voice_mode(req: VoiceModeRequest) -> Dict[str, Any]:
 
 @router.get("/config")
 def get_voice_and_wake_config() -> Dict[str, Any]:
-    """Gets the complete voice and wake word configuration."""
+    """Gets the complete voice and wake word configuration plus safe STT key status."""
+    from backend.core.voice_pilot import get_stt_status
     cfg = load_voice_config()
-    return {"status": "success", "config": cfg}
+    return {"status": "success", "config": cfg, "stt_status": get_stt_status()}
 
 
 @router.post("/config")
 def set_voice_and_wake_config(updates: Dict[str, Any]) -> Dict[str, Any]:
-    """Updates voice and wake word configuration and syncs native OS background listener."""
-    cfg = update_voice_config(updates)
-    if "wake_word_enabled" in updates:
+    """Updates voice, STT, and wake word configuration (encrypting any Cloud STT API key in CredentialVault)."""
+    from backend.core.voice_pilot import get_stt_status, parse_stt_model_choice, save_stt_api_key
+
+    clean_updates = dict(updates or {})
+    raw_stt_key = clean_updates.pop("stt_api_key", None)
+    clear_stt_key = bool(clean_updates.pop("clear_stt_api_key", False))
+    explicit_provider = clean_updates.pop("stt_api_provider", None)
+
+    prev_stt_model = load_voice_config().get("stt_model", "auto")
+    cfg = update_voice_config(clean_updates)
+
+    target_provider = str(explicit_provider or "").strip().lower()
+    if not target_provider:
+        _, inferred_provider, _ = parse_stt_model_choice(cfg.get("stt_model"))
+        target_provider = inferred_provider or ""
+
+    if target_provider:
+        if clear_stt_key:
+            save_stt_api_key(target_provider, "")
+        elif raw_stt_key is not None and str(raw_stt_key).strip():
+            save_stt_api_key(target_provider, str(raw_stt_key).strip())
+
+    if "stt_model" in clean_updates and clean_updates["stt_model"] != prev_stt_model:
+        try:
+            from backend.core.wake_word_listener import reset_whisper_model_cache
+            reset_whisper_model_cache()
+        except Exception:
+            pass
+
+    if "wake_word_enabled" in clean_updates:
         try:
             from backend.core.wake_word_listener import (
                 start_native_wake_word_daemon,
                 stop_native_wake_word_daemon
             )
-            if updates["wake_word_enabled"]:
+            if clean_updates["wake_word_enabled"]:
                 start_native_wake_word_daemon(in_background=True)
             else:
                 stop_native_wake_word_daemon()
         except Exception as e:
             print(f"[Voice Router] Sync wake-word daemon notice: {e}")
-    return {"status": "success", "config": cfg}
+    return {"status": "success", "config": cfg, "stt_status": get_stt_status()}
 
 
 @router.post("/toggle_mic")

@@ -16,7 +16,7 @@ import time
 import json
 import threading
 from pathlib import Path
-from typing import Optional, Callable, Dict, Any, List
+from typing import Optional, Callable, Dict, Any, List, Tuple
 
 # Ensure project root is in path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -553,22 +553,48 @@ def _resolve_whisper_device_profiles() -> list[tuple[str, str]]:
     return [("cpu", "int8")]
 
 
+_WHISPER_ACTIVE_SIZE: Optional[str] = None
+
+
+def reset_whisper_model_cache() -> None:
+    """Clears the cached faster-whisper instance so updated Settings take effect cleanly."""
+    global _WHISPER_MODEL, _WHISPER_DEVICE, _WHISPER_ACTIVE_SIZE
+    with _WHISPER_LOCK:
+        _WHISPER_MODEL = None
+        _WHISPER_DEVICE = "cpu"
+        _WHISPER_ACTIVE_SIZE = None
+
+
+def _resolve_preferred_local_whisper_size(uses_cuda: bool) -> Tuple[str, bool]:
+    """Returns (preferred_size, is_explicit_user_choice)."""
+    env_pref = os.environ.get("UNLEASH_WHISPER_MODEL", "").strip().lower()
+    if env_pref:
+        return env_pref, True
+    try:
+        from backend.core.voice_pilot import load_voice_config, parse_stt_model_choice
+        cfg = load_voice_config()
+        mode, _, model_id = parse_stt_model_choice(cfg.get("stt_model"))
+        if mode == "local" and model_id and model_id != "auto":
+            return model_id, True
+    except Exception:
+        pass
+    return ("small" if uses_cuda else "base"), False
+
+
 def _get_local_whisper_model():
-    """Lazy-loads offline Whisper model dynamically on GPU (if available) or CPU INT8."""
-    global _WHISPER_MODEL, _WHISPER_DEVICE
+    """Lazy-loads offline Whisper model using user-configured size or adaptive GPU/CPU INT8 default."""
+    global _WHISPER_MODEL, _WHISPER_DEVICE, _WHISPER_ACTIVE_SIZE
     if _WHISPER_MODEL is not None:
-        return _WHISPER_MODEL
+        return _WHISPER_MODEL if _WHISPER_MODEL is not False else None
     with _WHISPER_LOCK:
         if _WHISPER_MODEL is not None:
-            return _WHISPER_MODEL
+            return _WHISPER_MODEL if _WHISPER_MODEL is not False else None
         try:
             from faster_whisper import WhisperModel
             profiles = _resolve_whisper_device_profiles()
             uses_cuda = any(dev == "cuda" for dev, _ in profiles)
-            # Only default to 'small' (244M) when CUDA is genuinely usable; on CPU use snappy 'base' (74M)
-            default_whisper = "small" if uses_cuda else "base"
-            preferred = os.environ.get("UNLEASH_WHISPER_MODEL", default_whisper).strip() or default_whisper
-            candidates = [preferred] if preferred == "tiny" else [preferred, "base", "tiny"]
+            preferred, is_explicit = _resolve_preferred_local_whisper_size(uses_cuda)
+            candidates = [preferred] if (is_explicit or preferred == "tiny") else [preferred, "base", "tiny"]
             cpu_threads = min(4, max(1, os.cpu_count() or 2))
 
             for dev, ctype in profiles:
@@ -587,6 +613,7 @@ def _get_local_whisper_model():
                             list(segs)
                         _WHISPER_MODEL = cand_model
                         _WHISPER_DEVICE = dev
+                        _WHISPER_ACTIVE_SIZE = model_name
                         print(f"[WakeWord STT]: Local cached faster-whisper ({model_name}, {ctype} {dev.upper()}) loaded.")
                         break
                     except Exception as e:
@@ -605,6 +632,8 @@ def _get_local_whisper_model():
                             compute_type=ctype,
                             cpu_threads=cpu_threads,
                         )
+                        _WHISPER_DEVICE = dev
+                        _WHISPER_ACTIVE_SIZE = preferred
                         print(f"[WakeWord STT]: Local offline faster-whisper ({preferred}, {ctype} {dev.upper()}) loaded.")
                         break
                     except Exception:
@@ -636,58 +665,110 @@ def _condition_pcm_for_whisper(samples):
     return np.concatenate((pad, samples, pad))
 
 
+def _pcm_float32_to_wav_bytes(samples, sample_rate: int = 16000) -> bytes:
+    """Encodes float32 [-1, 1] mono audio into in-memory 16-bit PCM WAV bytes."""
+    import io
+    import wave
+    import numpy as np
+    pcm16 = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm16.tobytes())
+    return buf.getvalue()
+
+
+def _transcribe_pcm16_samples(pcm_bytes: bytes) -> str:
+    """Runs AEC + Silero VAD + PCM conditioning, then dispatches to Cloud STT (if configured) or local faster-whisper."""
+    import numpy as np
+    samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+    if len(samples) <= 1200:
+        return ""
+    samples = samples - float(np.mean(samples))
+    # Cancel laptop speaker playback (YouTube/music/TTS) via WASAPI loopback AEC if active
+    try:
+        from backend.core.audio_aec import cancel_speaker_echo
+        samples = cancel_speaker_echo(samples, sample_rate=16000)
+    except Exception:
+        pass
+    # Reject ambient room hum/noise cleanly via bundled Silero VAD before running Whisper or Cloud STT
+    if not has_human_speech(samples):
+        return ""
+    samples = _condition_pcm_for_whisper(samples)
+
+    # Optional BYOK Cloud STT (Groq / OpenAI / Deepgram) when explicitly chosen and frontier allowed
+    try:
+        from backend.core.voice_pilot import load_voice_config, parse_stt_model_choice, transcribe_with_cloud_stt_bytes
+        stt_cfg = load_voice_config().get("stt_model")
+        mode, provider, model_id = parse_stt_model_choice(stt_cfg)
+        if mode == "cloud" and provider:
+            wav_bytes = _pcm_float32_to_wav_bytes(samples, sample_rate=16000)
+            cloud_txt = transcribe_with_cloud_stt_bytes(wav_bytes, provider=provider, model_id=model_id)
+            if cloud_txt:
+                return cloud_txt
+    except Exception:
+        pass
+
+    model = _get_local_whisper_model()
+    if model is not None:
+        active_hw = ", ".join(sorted({w.split()[-1] for w in load_wake_words() if w.strip()})) or None
+        beam_sz = int(os.environ.get("UNLEASH_WHISPER_BEAM_SIZE") or ("3" if _WHISPER_DEVICE == "cuda" else "1"))
+        segments, _ = model.transcribe(
+            samples,
+            language="en",
+            beam_size=beam_sz,
+            temperature=0.0,
+            vad_filter=False,
+            condition_on_previous_text=False,
+            compression_ratio_threshold=2.2,
+            no_speech_threshold=0.55,
+            log_prob_threshold=-0.85,
+            hotwords=active_hw,
+        )
+        text = " ".join(
+            seg.text.strip()
+            for seg in segments
+            if seg.text and getattr(seg, "no_speech_prob", 0.0) < 0.65
+        ).strip()
+        if text:
+            return text
+    return ""
+
+
+def transcribe_wav_bytes_local(wav_bytes: bytes) -> str:
+    """Transcribes raw WAV bytes locally via faster-whisper + Silero VAD."""
+    try:
+        import io
+        import wave
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            if wf.getsampwidth() == 2 and wf.getframerate() == 16000 and wf.getnchannels() == 1:
+                return _transcribe_pcm16_samples(wf.readframes(wf.getnframes()))
+    except Exception:
+        pass
+    return ""
+
+
 def transcribe_audio_local_or_cloud(recognizer, audio) -> str:
     """
     Privacy-aware hybrid speech recognition:
-    1. Prefers local offline faster-whisper (CPU int8, zero cloud dependency).
-    2. Falls back to Google Web Speech only when NOT in air_gapped mode and local STT is unavailable.
+    1. Runs AEC + Silero VAD upfront on 16kHz PCM so ambient silence never reaches STT.
+    2. Dispatches to user-selected Cloud STT (if configured & frontier allowed) or local faster-whisper.
+    3. Falls back to Google Web Speech only when NOT in air_gapped mode and primary STT failed.
     """
-    model = _get_local_whisper_model()
-    if model is not None:
-        try:
-            import numpy as np
-            pcm_bytes = audio.get_raw_data(convert_rate=16000, convert_width=2)
-            samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-            if len(samples) > 1200:
-                samples = samples - float(np.mean(samples))
-                # Cancel laptop speaker playback (YouTube/music/TTS) via WASAPI loopback AEC if active
-                try:
-                    from backend.core.audio_aec import cancel_speaker_echo
-                    samples = cancel_speaker_echo(samples, sample_rate=16000)
-                except Exception:
-                    pass
-                # Reject ambient room hum/noise cleanly via bundled Silero VAD before running Whisper
-                if not has_human_speech(samples):
-                    return ""
-                samples = _condition_pcm_for_whisper(samples)
-                active_hw = ", ".join(sorted({w.split()[-1] for w in load_wake_words() if w.strip()})) or None
-                beam_sz = int(os.environ.get("UNLEASH_WHISPER_BEAM_SIZE") or ("3" if _WHISPER_DEVICE == "cuda" else "1"))
-                segments, _ = model.transcribe(
-                    samples,
-                    language="en",
-                    beam_size=beam_sz,
-                    temperature=0.0,
-                    vad_filter=False,
-                    condition_on_previous_text=False,
-                    compression_ratio_threshold=2.2,
-                    no_speech_threshold=0.55,
-                    log_prob_threshold=-0.85,
-                    hotwords=active_hw,
-                )
-                text = " ".join(
-                    seg.text.strip()
-                    for seg in segments
-                    if seg.text and getattr(seg, "no_speech_prob", 0.0) < 0.65
-                ).strip()
-                if text:
-                    return text
-        except Exception as e:
-            print(f"[WakeWord Local STT Notice]: {e}")
-
-    # Cloud fallback only when privacy mode permits external calls
     try:
-        from backend.core.privacy_mode import is_frontier_allowed
-        if not is_frontier_allowed():
+        pcm_bytes = audio.get_raw_data(convert_rate=16000, convert_width=2)
+        text = _transcribe_pcm16_samples(pcm_bytes)
+        if text:
+            return text
+    except Exception as e:
+        print(f"[WakeWord STT Notice]: {e}")
+
+    # Cloud fallback only when privacy mode is not air_gapped
+    try:
+        from backend.core.privacy_mode import is_air_gapped
+        if is_air_gapped():
             return ""
     except Exception:
         pass

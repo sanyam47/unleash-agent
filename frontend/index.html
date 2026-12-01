@@ -2671,6 +2671,40 @@
                         </div>
                     </div>
 
+                    <!-- Speech-to-Text (STT) Model & Optional Cloud API Key -->
+                    <div style="margin-top: 4px; padding: 10px 12px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                            <div style="font-size: 0.78rem; font-weight: 600; color: var(--text-primary);">
+                                Speech-to-Text (STT) Model
+                            </div>
+                            <span id="chatSttKeyStatusBadge" style="font-size: 0.68rem; color: #10b981; font-weight: 500;">Offline Silero + Whisper</span>
+                        </div>
+                        <select id="chatSttModelSelect" onchange="handleSttModelChange()" style="width: 100%; height: 34px; font-size: 0.78rem; padding: 4px 8px; background: var(--bg-surface-elevated, var(--bg-surface)); border: 1px solid var(--border-medium); color: var(--text-primary); border-radius: 6px;">
+                            <optgroup label="Offline Local (faster-whisper + Silero VAD)">
+                                <option value="auto">Auto (GPU small / CPU base) — Default</option>
+                                <option value="local:tiny">Whisper Tiny (~75 MB, Fastest)</option>
+                                <option value="local:base">Whisper Base (~145 MB, Balanced CPU)</option>
+                                <option value="local:small">Whisper Small (~480 MB, Accurate)</option>
+                                <option value="local:medium">Whisper Medium (~1.5 GB, Max Local)</option>
+                            </optgroup>
+                            <optgroup label="Cloud STT (Optional BYOK — Silero VAD still local)">
+                                <option value="cloud:groq:whisper-large-v3-turbo">Groq Whisper Large v3 Turbo (Cloud API)</option>
+                                <option value="cloud:openai:whisper-1">OpenAI Whisper-1 (Cloud API)</option>
+                                <option value="cloud:deepgram:nova-2">Deepgram Nova-2 (Cloud API)</option>
+                            </optgroup>
+                        </select>
+                        <div id="chatSttApiKeyContainer" style="display: none; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border-subtle);">
+                            <div style="font-size: 0.70rem; color: var(--text-muted); margin-bottom: 6px;">
+                                Optional <strong id="chatSttProviderLabel">Cloud</strong> API Key (stored encrypted in CredentialVault; falls back to local Whisper if unavailable):
+                            </div>
+                            <div style="display: flex; gap: 6px; align-items: center;">
+                                <input type="password" id="chatSttApiKeyInput" placeholder="Paste API key (leaves local file unencrypted keys empty)..." style="flex: 1; height: 32px; font-size: 0.76rem; padding: 4px 8px; background: var(--bg-primary, #09090b); border: 1px solid var(--border-medium); color: var(--text-primary); border-radius: 6px;" />
+                                <button type="button" id="btnSaveSttApiKey" onclick="saveSttApiKeyFromSettings()" class="btn-quiet" style="padding: 6px 10px; font-size: 0.72rem; border-radius: 6px; border: 1px solid rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.12); color: #10b981; cursor: pointer; font-weight: 600;">Save Key</button>
+                                <button type="button" id="btnClearSttApiKey" onclick="clearSttApiKeyFromSettings()" class="btn-quiet" style="padding: 6px 8px; font-size: 0.72rem; border-radius: 6px; border: 1px solid var(--border-medium); color: var(--text-muted); cursor: pointer;">Clear</button>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- Custom Downloaded / User Voice Upload -->
                     <div style="margin-top: 4px; padding: 10px 12px; background: rgba(56, 189, 248, 0.04); border: 1px dashed rgba(56, 189, 248, 0.3); border-radius: 8px;">
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
@@ -3655,12 +3689,18 @@ async function initJarvisVoiceUI() {
 
             const internetVoiceSelect = document.getElementById('chatDefaultInternetVoiceSelect');
             const fallbackVoiceSelect = document.getElementById('chatDefaultFallbackVoiceSelect');
+            const sttModelSelect = document.getElementById('chatSttModelSelect');
             if (internetVoiceSelect && cfg.default_internet_voice) {
                 internetVoiceSelect.value = cfg.default_internet_voice;
             }
             if (fallbackVoiceSelect && cfg.default_fallback_voice) {
                 fallbackVoiceSelect.value = cfg.default_fallback_voice;
             }
+            window._jarvisSttKeysConfigured = (data.stt_status && data.stt_status.keys_configured) || {};
+            if (sttModelSelect) {
+                sttModelSelect.value = cfg.stt_model || 'auto';
+            }
+            renderSttSettingsUI();
             
             // Initialize Chat Speech Toggle independently from localStorage
             initChatSpeechToggle();
@@ -3833,6 +3873,90 @@ window.testVoiceAudio = async function(selectId, isFallback = false) {
     }
 };
 
+function _getSelectedSttProvider() {
+    const val = document.getElementById('chatSttModelSelect')?.value || 'auto';
+    if (!val.startsWith('cloud:')) return null;
+    return val.split(':')[1] || null;
+}
+
+function renderSttSettingsUI() {
+    const provider = _getSelectedSttProvider();
+    const keyBox = document.getElementById('chatSttApiKeyContainer');
+    const provLabel = document.getElementById('chatSttProviderLabel');
+    const badge = document.getElementById('chatSttKeyStatusBadge');
+    const keys = window._jarvisSttKeysConfigured || {};
+
+    if (!provider) {
+        if (keyBox) keyBox.style.display = 'none';
+        if (badge) {
+            badge.textContent = 'Offline Silero + Whisper';
+            badge.style.color = '#10b981';
+        }
+        return;
+    }
+
+    if (keyBox) keyBox.style.display = 'block';
+    if (provLabel) provLabel.textContent = provider.toUpperCase();
+    const hasKey = !!keys[provider];
+    if (badge) {
+        badge.textContent = hasKey ? `${provider.toUpperCase()} Key Saved (Encrypted)` : `${provider.toUpperCase()} Key Needed (Falls Back to Local)`;
+        badge.style.color = hasKey ? '#38bdf8' : '#f59e0b';
+    }
+}
+
+async function handleSttModelChange() {
+    renderSttSettingsUI();
+    await saveVoiceSettings();
+}
+
+async function saveSttApiKeyFromSettings() {
+    const provider = _getSelectedSttProvider();
+    const input = document.getElementById('chatSttApiKeyInput');
+    const rawKey = input ? input.value.trim() : '';
+    if (!provider || !rawKey) return;
+    try {
+        const res = await fetch('/api/voice/config', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                stt_model: document.getElementById('chatSttModelSelect')?.value || 'auto',
+                stt_api_provider: provider,
+                stt_api_key: rawKey
+            })
+        });
+        if (res.ok) {
+            const data = await res.json();
+            window._jarvisSttKeysConfigured = (data.stt_status && data.stt_status.keys_configured) || {};
+            if (input) input.value = '';
+            renderSttSettingsUI();
+        }
+    } catch(e) {
+        console.warn('Failed saving encrypted STT API key:', e);
+    }
+}
+
+async function clearSttApiKeyFromSettings() {
+    const provider = _getSelectedSttProvider();
+    if (!provider) return;
+    try {
+        const res = await fetch('/api/voice/config', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                stt_api_provider: provider,
+                clear_stt_api_key: true
+            })
+        });
+        if (res.ok) {
+            const data = await res.json();
+            window._jarvisSttKeysConfigured = (data.stt_status && data.stt_status.keys_configured) || {};
+            renderSttSettingsUI();
+        }
+    } catch(e) {
+        console.warn('Failed clearing STT API key:', e);
+    }
+}
+
 async function saveVoiceSettings() {
     const wakeToggle = document.getElementById('chatWakeWordToggle');
     const wordsInput = document.getElementById('chatWakeWordsInput');
@@ -3841,6 +3965,7 @@ async function saveVoiceSettings() {
     const speakToggle = document.getElementById('chatSpeakRepliesToggle');
     const internetVoiceSelect = document.getElementById('chatDefaultInternetVoiceSelect');
     const fallbackVoiceSelect = document.getElementById('chatDefaultFallbackVoiceSelect');
+    const sttModelSelect = document.getElementById('chatSttModelSelect');
 
     if (wordsInput) {
         jarvisWakeWords = wordsInput.value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
@@ -3864,15 +3989,23 @@ async function saveVoiceSettings() {
         auto_submit_speech: jarvisAutoSubmit,
         auto_speak_replies: jarvisSpeakReplies,
         default_internet_voice: internetVoiceSelect ? internetVoiceSelect.value : 'en-US-GuyNeural',
-        default_fallback_voice: fallbackVoiceSelect ? fallbackVoiceSelect.value : 'default'
+        default_fallback_voice: fallbackVoiceSelect ? fallbackVoiceSelect.value : 'default',
+        stt_model: sttModelSelect ? sttModelSelect.value : 'auto'
     };
 
     try {
-        await fetch('/api/voice/config', {
+        const res = await fetch('/api/voice/config', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify(payload)
         });
+        if (res.ok) {
+            const data = await res.json();
+            if (data.stt_status && data.stt_status.keys_configured) {
+                window._jarvisSttKeysConfigured = data.stt_status.keys_configured;
+                renderSttSettingsUI();
+            }
+        }
         updateWakeWordBadge(enabled);
     } catch(e) {
         console.warn('Failed saving voice config:', e);

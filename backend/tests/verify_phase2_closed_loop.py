@@ -49,8 +49,8 @@ print(f"Live Observation Keys: {list(obs.keys())}")
 assert "ram" in obs
 assert "gpu" in obs
 assert "battery" in obs
-print(f"Live GPU: {obs.get('gpu', {}).get('name')}")
-print(f"Live RAM Load: {obs.get('ram', {}).get('used_percent')}%")
+print(f"Live GPU: {(obs.get('gpu') or {}).get('name', 'None/CPU-only')}")
+print(f"Live RAM Load: {(obs.get('ram') or {}).get('used_percent')}%")
 print("-> PASS: Dynamic tool dispatched and returned live telemetry!")
 
 print("\n=== [4] Testing Closed-Loop Multi-Turn Simulation ===")

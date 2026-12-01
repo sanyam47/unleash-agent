@@ -1209,7 +1209,8 @@ def get_jarvis_routing_modelfile_rules() -> str:
         "- recall_memory: Personal past sessions, saved ports/configs/notes, or what we discussed earlier (never guess personal facts).\n"
         "- web_lookup: General definitions, tech concepts, pricing, tutorials, or public facts from the internet.\n"
         "- open_url: Open a single website or search a site directly (e.g., search YouTube or open Google).\n"
-        "- auxiliary_task: Multi-step OS/browser workflows, clicking UI buttons or typing into app inputs, finding local files/PDFs, sending emails/messages, or inspecting logs & patching code.\n"
+        "- auxiliary_task: Multi-step OS/browser workflows, clicking UI buttons or typing into app inputs, finding/reading/summarizing local files (use find_files + read_document, then summarize directly in Final Answer — NEVER invent summarize_document or use prepare_desktop_message for file tasks), sending emails/messages (only use prepare_desktop_message when messaging a person), or inspecting logs & patching code.\n"
+        "- Never modify or overwrite a file without explicit user confirmation; summarize findings first and ask before editing.\n"
         "- manage_reminder: Schedule a new reminder/alarm, check upcoming reminders, or cancel/mute an existing reminder.\n"
         "- inspect_screen: Look at the live computer screen right now for visible code, bugs, errors, or open windows.\n"
         "- brainstorm_start / brainstorm_end: Enter or exit continuous hands-free brainstorming mode.\n"
@@ -1250,6 +1251,11 @@ def build_jarvis_qlora_routing_scenarios(
             "user": "Search YouTube for lofi beats.",
             "thought": "Single-site browser search request. Route to open_url.",
             "assistant": json.dumps({"action": "open_url", "url": "https://www.youtube.com/results?search_query=lofi+beats"}, ensure_ascii=False),
+        },
+        {
+            "user": "Open Notepad, find notes.txt, summarize it, and ask confirmation before changing the file.",
+            "thought": "Multi-step app + file find/read/summarize workflow with confirmation gate. Route to auxiliary_task (use find_files + read_document, never prepare_desktop_message).",
+            "assistant": json.dumps({"action": "auxiliary_task", "query": "Open Notepad, find notes.txt, summarize it, and ask confirmation before changing the file"}, ensure_ascii=False),
         },
         {
             "user": "Open LeetCode and run the first problem.",
@@ -1409,7 +1415,8 @@ _COMPACT_SEMANTIC_BACKUP_PROTOS: Dict[str, Any] = {
     ],
     "open_url": "Open a single website URL, navigate to youtube or google, or search a site in browser like search youtube for music",
     "auxiliary_task": [
-        "Find a local file or PDF on disk, or send an email or message to someone saying I am late",
+        "Open an app, find a local file or PDF on disk, read and summarize its contents, or ask confirmation before editing a file",
+        "Send or mail an email or message to someone saying I am late",
         "Inspect backend server crash logs, read code files, edit and patch code, or fix failing unit tests",
         "Click a UI button, type text into an app search bar or input box, or control a desktop window",
         "Open a website and perform an action inside it, like open leetcode and run the first problem, or fill a web form",

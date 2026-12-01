@@ -27,7 +27,7 @@ jobs:
       - name: Install core runtime & test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install fastapi uvicorn sqlalchemy pydantic pydantic-settings python-dotenv python-multipart requests httpx psutil pyyaml starlette
+          pip install fastapi uvicorn sqlalchemy pydantic pydantic-settings python-dotenv python-multipart requests httpx psutil pyyaml starlette numpy pillow joblib scikit-learn huggingface_hub pandas celery openai google-search-results xgboost librosa cryptography
 
       - name: Python syntax gate (compileall)
         run: python -m compileall -q -x "backend/data" backend

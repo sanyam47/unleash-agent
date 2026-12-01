@@ -140,6 +140,23 @@ def init_memory_db():
             )
         """)
 
+        # 8. LLM-Scheduled Persistent Reminders (survive restarts, track last_reminded_at & dismiss)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS scheduled_reminders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                event_at TEXT,
+                remind_schedule_json TEXT NOT NULL,
+                source TEXT DEFAULT 'user',
+                context_summary TEXT DEFAULT '',
+                importance INTEGER DEFAULT 5,
+                dismissed INTEGER DEFAULT 0,
+                last_reminded_at TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
         # Schema migrations for existing databases
         for col_def in [
             ("raw_memories", "embedding TEXT"),
@@ -647,6 +664,128 @@ def store_episodic_event(event_summary: str, details: str = "", salience: int = 
     return {"status": "success", "event_id": event_id, "summary": event_summary, "timestamp": now}
 
 
+def _local_day_window_utc(target_local_date: datetime.date, label: str, days_back: Optional[int]) -> Dict[str, Any]:
+    """Converts a local calendar day [00:00..23:59:59] into naive UTC ISO bounds matching SQLite timestamps."""
+    local_tz = datetime.datetime.now().astimezone().tzinfo
+    start_local = datetime.datetime.combine(target_local_date, datetime.time.min, tzinfo=local_tz)
+    end_local = datetime.datetime.combine(target_local_date, datetime.time.max, tzinfo=local_tz)
+    start_utc = start_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    end_utc = end_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    return {
+        "start_iso": start_utc.isoformat(),
+        "end_iso": end_utc.isoformat(),
+        "label": label,
+        "days_ago": days_back,
+    }
+
+
+def parse_temporal_filter(query: str) -> Optional[Dict[str, Any]]:
+    """
+    Extracts strictly structural ISO dates (YYYY-MM-DD) from query text.
+    Natural-language temporal reasoning ('yesterday', '2 days ago', etc.) is handled
+    semantically by the executive LLM via structured days_ago / target_date arguments.
+    """
+    low = (query or "").lower().strip()
+    if not low:
+        return None
+    today_local = datetime.datetime.now().date()
+    m_iso = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", low)
+    if m_iso:
+        try:
+            d = datetime.date.fromisoformat(m_iso.group(1))
+            return _local_day_window_utc(d, m_iso.group(1), max(0, (today_local - d).days))
+        except ValueError:
+            pass
+    return None
+
+
+def _resolve_time_window(
+    query: str,
+    days_ago: Optional[int] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Resolves structural days_ago / ISO date bounds or ISO date embedded in query."""
+    today_local = datetime.datetime.now().date()
+    if days_ago is not None:
+        try:
+            d_val = max(0, int(days_ago))
+            return _local_day_window_utc(today_local - datetime.timedelta(days=d_val), f"{d_val} days ago", d_val)
+        except (TypeError, ValueError):
+            pass
+
+    if start_date or end_date:
+        try:
+            local_tz = datetime.datetime.now().astimezone().tzinfo
+            s_dt = (
+                datetime.datetime.fromisoformat(start_date)
+                if start_date and "T" in start_date
+                else (
+                    datetime.datetime.combine(datetime.date.fromisoformat(start_date), datetime.time.min, tzinfo=local_tz).astimezone(datetime.timezone.utc).replace(tzinfo=None)
+                    if start_date
+                    else datetime.datetime.min
+                )
+            )
+            e_dt = (
+                datetime.datetime.fromisoformat(end_date)
+                if end_date and "T" in end_date
+                else (
+                    datetime.datetime.combine(datetime.date.fromisoformat(end_date), datetime.time.max, tzinfo=local_tz).astimezone(datetime.timezone.utc).replace(tzinfo=None)
+                    if end_date
+                    else datetime.datetime.utcnow()
+                )
+            )
+            return {
+                "start_iso": s_dt.isoformat(),
+                "end_iso": e_dt.isoformat(),
+                "label": f"{s_dt.date()} to {e_dt.date()}",
+                "days_ago": None,
+            }
+        except ValueError:
+            pass
+
+    return parse_temporal_filter(query)
+
+
+def store_voice_session_transcript(
+    turns: List[Dict[str, Any]],
+    summary: Optional[str] = None,
+    tags: str = "voice,brainstorm",
+    salience: int = 7,
+) -> Dict[str, Any]:
+    """
+    Stores BOTH a concise searchable summary AND the full verbatim turn-by-turn
+    conversation transcript in episodic_events.details so nothing is lost on disk.
+    """
+    clean_turns: List[Dict[str, str]] = []
+    for t in turns or []:
+        if not isinstance(t, dict):
+            continue
+        role = str(t.get("role") or "user").strip()
+        content = str(t.get("content") or "").strip()
+        ts = str(t.get("ts") or "")
+        if content:
+            clean_turns.append({"role": role, "content": content, "ts": ts})
+
+    if not clean_turns:
+        return {"status": "skipped", "reason": "No turns to record."}
+
+    summary_text = (summary or "").strip()
+    if not summary_text:
+        user_snippets = [t["content"][:110] for t in clean_turns if t["role"] == "user"][:4]
+        joined = " | ".join(user_snippets)
+        summary_text = f"Voice session ({len(clean_turns)} turns): {joined}"[:360]
+
+    lines = [f"[{t['role'].upper()}] {t['content']}" for t in clean_turns]
+    full_details = json.dumps({"turn_count": len(clean_turns), "transcript": lines}, ensure_ascii=False)
+    return store_episodic_event(
+        event_summary=summary_text,
+        details=full_details,
+        salience=max(1, min(10, int(salience))),
+        tags=tags,
+    )
+
+
 def store_procedural_habit(category: str, habit_key: str, rule_text: str, strength: float = 1.0, conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
     """Stores a procedural habit, user workflow preference, or default operational rule."""
     now = datetime.datetime.utcnow().isoformat()
@@ -767,17 +906,28 @@ def _index_fts(conn: sqlite3.Connection, text: str, category: str, entity_names:
 # 5. COGNITIVE RECALL & HYBRID SCORER (4 FUSED RETRIEVAL STREAMS)
 # =========================================================================
 
-def recall_memory(query: str, category: Optional[str] = None, top_k: int = 5, allow_cold_import: bool = False) -> List[Dict[str, Any]]:
+def recall_memory(
+    query: str,
+    category: Optional[str] = None,
+    top_k: int = 5,
+    allow_cold_import: bool = False,
+    days_ago: Optional[int] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    include_details: bool = False,
+) -> List[Dict[str, Any]]:
     """
     Cognitive Hybrid Recall:
     Combines:
     1. Entity Recognition & Bidirectional Multi-Hop Expansion (NetworkX)
     2. Dense Semantic Vector Cosine Similarity (Conceptual Analogy / 0 Shared Words)
     3. Procedural Habits & Preferences
-    4. FTS5 BM25 Search + Recent Episodic Recall
+    4. FTS5 BM25 Search
+    5. Time-Aware Episodic Timeline Recall (supports '2 days ago', date ranges, and full verbatim details)
     """
     clean_query = str(query or "").strip()
-    if not clean_query:
+    time_window = _resolve_time_window(clean_query, days_ago=days_ago, start_date=start_date, end_date=end_date)
+    if not clean_query and not time_window:
         return []
 
     results: List[Dict[str, Any]] = []
@@ -786,15 +936,23 @@ def recall_memory(query: str, category: Optional[str] = None, top_k: int = 5, al
     norm_q = re.sub(r"[^a-z0-9]+", "", clean_query.lower())
     q_vec = None
 
+    def _within_window(ts_val: Optional[str]) -> bool:
+        if not time_window:
+            return True
+        if not ts_val:
+            return False
+        s_cmp = str(ts_val).replace(" ", "T")
+        return time_window["start_iso"] <= s_cmp <= time_window["end_iso"]
+
     with get_db_connection() as conn:
         # Lazy on-demand vector check: only warm/query neural embedder if active vector memories exist
         has_embedded_raw = bool(
             conn.execute("SELECT 1 FROM raw_memories WHERE is_active = 1 AND embedding IS NOT NULL LIMIT 1").fetchone()
         )
-        if has_embedded_raw:
+        if has_embedded_raw and clean_query:
             q_vec = generate_dense_embedding(clean_query, allow_cold_import=allow_cold_import)
 
-        # Stream 1: Direct Entity Match & Bidirectional Multi-Hop Neighborhood Expansion
+        # Stream 1: Direct Entity Match & Bidirectional Multi-Hop Neighborhood Expansion (skip pure date-window queries unless entity matches)
         entities = conn.execute("SELECT id, name, entity_type, attributes, importance FROM entities").fetchall()
         for ent in entities:
             ent_name = ent["name"]
@@ -845,13 +1003,15 @@ def recall_memory(query: str, category: Optional[str] = None, top_k: int = 5, al
         # Stream 2: Dense Semantic Vector Cosine Similarity
         if q_vec:
             raw_rows = conn.execute("""
-                SELECT id, category, content, importance, embedding
+                SELECT id, category, content, importance, embedding, created_at
                 FROM raw_memories
                 WHERE is_active = 1 AND embedding IS NOT NULL
             """).fetchall()
 
             for r in raw_rows:
                 if category and r["category"] != category:
+                    continue
+                if time_window and not _within_window(r["created_at"]):
                     continue
                 cnt = r["content"]
                 if cnt in seen_contents:
@@ -868,6 +1028,7 @@ def recall_memory(query: str, category: Optional[str] = None, top_k: int = 5, al
                             "source": "dense_semantic_vector",
                             "category": r["category"],
                             "content": cnt,
+                            "timestamp": r["created_at"],
                             "cosine_similarity": round(cos, 4),
                             "score": norm_score,
                             "importance": r["importance"]
@@ -875,26 +1036,27 @@ def recall_memory(query: str, category: Optional[str] = None, top_k: int = 5, al
                 except Exception:
                     continue
 
-        # Stream 3: Procedural Habits Match
-        habits = conn.execute("SELECT category, habit_key, rule_text, strength FROM procedural_habits").fetchall()
-        for h in habits:
-            key_words = [w for w in re.split(r'[_ -]', h["habit_key"].lower()) if len(w) > 2]
-            if any(w in clean_query.lower() for w in key_words) or any(w in h["rule_text"].lower() for w in clean_query.lower().split() if len(w) > 3):
-                if h["rule_text"] not in seen_contents:
-                    seen_contents.add(h["rule_text"])
-                    results.append({
-                        "source": "procedural",
-                        "category": h["category"],
-                        "key": h["habit_key"],
-                        "content": h["rule_text"],
-                        "score": 0.85 * h["strength"],
-                        "importance": 8
-                    })
+        # Stream 3: Procedural Habits Match (only when not strictly scoped to a past date window)
+        if not time_window:
+            habits = conn.execute("SELECT category, habit_key, rule_text, strength FROM procedural_habits").fetchall()
+            for h in habits:
+                key_words = [w for w in re.split(r'[_ -]', h["habit_key"].lower()) if len(w) > 2]
+                if any(w in clean_query.lower() for w in key_words) or any(w in h["rule_text"].lower() for w in clean_query.lower().split() if len(w) > 3):
+                    if h["rule_text"] not in seen_contents:
+                        seen_contents.add(h["rule_text"])
+                        results.append({
+                            "source": "procedural",
+                            "category": h["category"],
+                            "key": h["habit_key"],
+                            "content": h["rule_text"],
+                            "score": 0.85 * h["strength"],
+                            "importance": 8
+                        })
 
-        # Stream 4: SQLite FTS5 BM25 Literal Search
+        # Stream 4: SQLite FTS5 BM25 Literal Search (skipped when strict time window yields direct timeline rows)
         clean_search = re.sub(r'[^a-zA-Z0-9\s]', ' ', clean_query).strip()
         search_terms = [t for t in clean_search.split() if len(t) > 2]
-        if search_terms:
+        if search_terms and not time_window:
             fts_query = " OR ".join(search_terms[:6])
             try:
                 fts_rows = conn.execute("""
@@ -919,6 +1081,94 @@ def recall_memory(query: str, category: Optional[str] = None, top_k: int = 5, al
                         })
             except Exception:
                 pass
+
+        # Stream 5: Direct Time-Aware & Full-Detail Episodic Timeline Recall
+        ep_q_terms = [t.lower() for t in search_terms if t.lower() not in {"what", "when", "remember", "about", "that", "this", "from", "with", "days", "ago", "yesterday", "today"}]
+        if time_window:
+            ep_rows = conn.execute("""
+                SELECT id, event_summary, details, salience, tags, timestamp
+                FROM episodic_events
+                WHERE replace(timestamp, ' ', 'T') >= ? AND replace(timestamp, ' ', 'T') <= ?
+                ORDER BY salience DESC, timestamp DESC
+                LIMIT ?
+            """, (time_window["start_iso"], time_window["end_iso"], max(top_k * 4, 40))).fetchall()
+
+            for ep in ep_rows:
+                summary_str = ep["event_summary"]
+                details_str = ep["details"] or ""
+                haystack = f"{summary_str} {details_str} {ep['tags'] or ''}".lower()
+                kw_hits = sum(1 for t in ep_q_terms if t in haystack)
+                content_val = f"[{ep['timestamp'][:19]}] {summary_str}"
+                if include_details and details_str:
+                    content_val += f"\nDetails: {details_str}"
+                if content_val not in seen_contents:
+                    seen_contents.add(content_val)
+                    results.append({
+                        "source": "episodic_timeline",
+                        "event_id": ep["id"],
+                        "timestamp": ep["timestamp"],
+                        "tags": ep["tags"],
+                        "summary": summary_str,
+                        "details": details_str if include_details else details_str[:300],
+                        "content": content_val,
+                        "score": round(min(1.0, 0.72 + (float(ep["salience"] or 5) * 0.02) + min(0.25, kw_hits * 0.08)), 3),
+                        "importance": ep["salience"] or 5,
+                    })
+
+            # Also retrieve active raw_memories recorded inside that exact date window
+            raw_time_rows = conn.execute("""
+                SELECT id, category, content, importance, created_at
+                FROM raw_memories
+                WHERE is_active = 1
+                  AND replace(created_at, ' ', 'T') >= ?
+                  AND replace(created_at, ' ', 'T') <= ?
+                ORDER BY importance DESC, created_at DESC
+                LIMIT ?
+            """, (time_window["start_iso"], time_window["end_iso"], top_k)).fetchall()
+            for r in raw_time_rows:
+                cnt = f"[{str(r['created_at'])[:19]}] {r['content']}"
+                if cnt not in seen_contents:
+                    seen_contents.add(cnt)
+                    matched_raw_ids.append(r["id"])
+                    results.append({
+                        "source": "raw_timeline",
+                        "category": r["category"],
+                        "timestamp": r["created_at"],
+                        "content": cnt,
+                        "score": 0.78,
+                        "importance": r["importance"],
+                    })
+        else:
+            # Non-date query: check recent episodic_events by keyword/details overlap
+            recent_eps = conn.execute("""
+                SELECT id, event_summary, details, salience, tags, timestamp
+                FROM episodic_events
+                ORDER BY timestamp DESC
+                LIMIT 60
+            """).fetchall()
+            q_terms = [t.lower() for t in search_terms if t.lower() not in {"what", "when", "remember", "about", "that", "this", "from", "with"}]
+            for ep in recent_eps:
+                haystack = f"{ep['event_summary']} {ep['details'] or ''} {ep['tags'] or ''}".lower()
+                hits = sum(1 for t in q_terms if t in haystack)
+                if hits > 0:
+                    summary_str = ep["event_summary"]
+                    details_str = ep["details"] or ""
+                    content_val = f"[{ep['timestamp'][:19]}] {summary_str}"
+                    if include_details and details_str:
+                        content_val += f"\nDetails: {details_str}"
+                    if content_val not in seen_contents:
+                        seen_contents.add(content_val)
+                        results.append({
+                            "source": "episodic_timeline",
+                            "event_id": ep["id"],
+                            "timestamp": ep["timestamp"],
+                            "tags": ep["tags"],
+                            "summary": summary_str,
+                            "details": details_str if include_details else details_str[:300],
+                            "content": content_val,
+                            "score": round(min(0.96, 0.55 + hits * 0.12), 3),
+                            "importance": ep["salience"] or 5,
+                        })
 
         # Update access count & recency only on actually recalled raw memories
         if matched_raw_ids:
@@ -1611,7 +1861,7 @@ def delete_memory(item_type: str, item_id: int) -> Dict[str, Any]:
 def clear_all_memories() -> Dict[str, Any]:
     """Wipes all cognitive memories and re-seeds baseline."""
     with get_db_connection() as conn:
-        for t in ["entities", "relations", "episodic_events", "procedural_habits", "raw_memories", "memories_fts", "consolidation_logs"]:
+        for t in ["entities", "relations", "episodic_events", "procedural_habits", "raw_memories", "memories_fts", "consolidation_logs", "scheduled_reminders"]:
             try:
                 conn.execute(f"DELETE FROM {t}")
             except Exception:
@@ -1619,6 +1869,198 @@ def clear_all_memories() -> Dict[str, Any]:
         conn.commit()
     _seed_default_memories_if_needed()
     return {"status": "success", "message": "All cognitive memories wiped and reset to baseline."}
+
+
+def _to_utc_naive_iso(ts_str: Optional[str]) -> Optional[str]:
+    """Parses ISO timestamp (naive treated as local timezone) and returns UTC ISO YYYY-MM-DDTHH:MM:SS."""
+    raw = str(ts_str or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            local_tz = datetime.datetime.now().astimezone().tzinfo
+            dt = dt.replace(tzinfo=local_tz)
+        return dt.astimezone(datetime.timezone.utc).replace(tzinfo=None, microsecond=0).isoformat()
+    except Exception:
+        return None
+
+
+def schedule_reminder(
+    title: str,
+    event_at: Optional[str] = None,
+    remind_schedule: Optional[List[Dict[str, Any]]] = None,
+    source: str = "user",
+    context_summary: str = "",
+    importance: int = 5,
+) -> Dict[str, Any]:
+    """
+    Persists an LLM-scheduled reminder entry with one or more trigger timestamps in SQLite.
+    Naive timestamps are normalized from local time to UTC ISO for timezone-safe watchdog checks.
+    """
+    clean_title = str(title or "").strip()
+    if not clean_title:
+        return {"status": "error", "error": "Reminder title cannot be empty."}
+
+    norm_event_at = _to_utc_naive_iso(event_at)
+    norm_slots: List[Dict[str, Any]] = []
+    for item in (remind_schedule or []):
+        if isinstance(item, str):
+            u_ts = _to_utc_naive_iso(item)
+            if u_ts:
+                norm_slots.append({"remind_at": u_ts, "fired": False, "reason": ""})
+        elif isinstance(item, dict):
+            u_ts = _to_utc_naive_iso(item.get("remind_at") or item.get("remind_at_local"))
+            if u_ts:
+                norm_slots.append({
+                    "remind_at": u_ts,
+                    "fired": bool(item.get("fired", False)),
+                    "reason": str(item.get("reason") or "")[:160],
+                })
+    if not norm_slots and norm_event_at:
+        norm_slots.append({"remind_at": norm_event_at, "fired": False, "reason": "Scheduled event time"})
+    if not norm_slots:
+        return {"status": "error", "error": "No valid reminder timestamps provided."}
+
+    now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0).isoformat()
+    sched_json = json.dumps(norm_slots, ensure_ascii=False)
+    with get_db_connection() as conn:
+        existing = conn.execute(
+            "SELECT id, dismissed FROM scheduled_reminders WHERE LOWER(title) = LOWER(?) AND dismissed = 0",
+            (clean_title,),
+        ).fetchone()
+        if existing:
+            r_id = int(existing["id"])
+            conn.execute(
+                """
+                UPDATE scheduled_reminders
+                SET event_at = COALESCE(?, event_at),
+                    remind_schedule_json = ?,
+                    context_summary = COALESCE(NULLIF(?, ''), context_summary),
+                    importance = MAX(importance, ?),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (norm_event_at, sched_json, str(context_summary or "")[:600], int(importance or 5), now_utc, r_id),
+            )
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO scheduled_reminders
+                (title, event_at, remind_schedule_json, source, context_summary, importance, dismissed, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+                """,
+                (clean_title, norm_event_at, sched_json, str(source or "user")[:40], str(context_summary or "")[:600], int(importance or 5), now_utc, now_utc),
+            )
+            r_id = int(cur.lastrowid)
+        conn.commit()
+
+    return {
+        "status": "success",
+        "id": r_id,
+        "title": clean_title,
+        "event_at": norm_event_at,
+        "triggers": norm_slots,
+    }
+
+
+def list_active_reminders(include_dismissed: bool = False) -> List[Dict[str, Any]]:
+    """Lists scheduled reminders persisted in SQLite."""
+    with get_db_connection() as conn:
+        sql = "SELECT * FROM scheduled_reminders" + ("" if include_dismissed else " WHERE dismissed = 0") + " ORDER BY COALESCE(event_at, created_at) ASC"
+        rows = conn.execute(sql).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["schedule"] = json.loads(d.get("remind_schedule_json") or "[]")
+        except Exception:
+            d["schedule"] = []
+        out.append(d)
+    return out
+
+
+def get_due_reminders(now_utc_iso: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Returns undismissed reminders with at least one unfired trigger timestamp <= now (UTC)."""
+    now_iso = now_utc_iso or datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0).isoformat()
+    due: List[Dict[str, Any]] = []
+    for r in list_active_reminders(include_dismissed=False):
+        unfired_due = [
+            s for s in r.get("schedule", [])
+            if not s.get("fired") and s.get("remind_at") and str(s["remind_at"]) <= now_iso
+        ]
+        if unfired_due:
+            # Fire earliest due trigger; caller calls mark_reminder_fired after emitting
+            slot = sorted(unfired_due, key=lambda x: str(x["remind_at"]))[0]
+            due.append({
+                "id": r["id"],
+                "title": r["title"],
+                "event_at": r.get("event_at"),
+                "source": r.get("source"),
+                "context_summary": r.get("context_summary"),
+                "importance": r.get("importance", 5),
+                "last_reminded_at": r.get("last_reminded_at"),
+                "trigger_at": slot["remind_at"],
+                "trigger_reason": slot.get("reason", ""),
+            })
+    return due
+
+
+def mark_reminder_fired(reminder_id: int, remind_at_iso: str) -> Dict[str, Any]:
+    """Marks a trigger slot fired=True and stamps last_reminded_at in SQLite."""
+    now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0).isoformat()
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT remind_schedule_json FROM scheduled_reminders WHERE id = ?", (int(reminder_id),)).fetchone()
+        if not row:
+            return {"status": "not_found"}
+        try:
+            sched = json.loads(row["remind_schedule_json"] or "[]")
+        except Exception:
+            sched = []
+        for s in sched:
+            if s.get("remind_at") == remind_at_iso:
+                s["fired"] = True
+                s["fired_at"] = now_utc
+        conn.execute(
+            "UPDATE scheduled_reminders SET remind_schedule_json = ?, last_reminded_at = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(sched, ensure_ascii=False), now_utc, now_utc, int(reminder_id)),
+        )
+        conn.commit()
+    return {"status": "success", "id": reminder_id, "last_reminded_at": now_utc}
+
+
+def dismiss_reminder(query_or_id: Any) -> Dict[str, Any]:
+    """Permanently mutes/dismisses matching active reminder(s) when user asks not to be reminded again."""
+    now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0).isoformat()
+    dismissed_titles: List[str] = []
+    with get_db_connection() as conn:
+        if isinstance(query_or_id, int) or (isinstance(query_or_id, str) and query_or_id.strip().isdigit()):
+            rid = int(str(query_or_id).strip())
+            row = conn.execute("SELECT id, title FROM scheduled_reminders WHERE id = ? AND dismissed = 0", (rid,)).fetchone()
+            if row:
+                conn.execute("UPDATE scheduled_reminders SET dismissed = 1, updated_at = ? WHERE id = ?", (now_utc, rid))
+                dismissed_titles.append(row["title"])
+        else:
+            q_str = str(query_or_id or "").strip().lower()
+            rows = conn.execute("SELECT id, title, context_summary FROM scheduled_reminders WHERE dismissed = 0").fetchall()
+            q_tokens = {w for w in re.findall(r"[a-z0-9]{3,}", q_str) if w not in {"dont", "remind", "again", "about", "this", "that", "please", "stop", "mute", "cancel"}}
+            matched_ids: List[tuple[int, str]] = []
+            for r in rows:
+                hay = f"{r['title']} {r['context_summary'] or ''}".lower()
+                if q_str and q_str in hay:
+                    matched_ids.append((r["id"], r["title"]))
+                elif q_tokens and any(tok in hay for tok in q_tokens):
+                    matched_ids.append((r["id"], r["title"]))
+            for rid, title in matched_ids:
+                conn.execute("UPDATE scheduled_reminders SET dismissed = 1, updated_at = ? WHERE id = ?", (now_utc, rid))
+                dismissed_titles.append(title)
+        conn.commit()
+
+    return {
+        "status": "success" if dismissed_titles else "not_found",
+        "dismissed_count": len(dismissed_titles),
+        "dismissed_titles": dismissed_titles,
+    }
 
 
 # Initialize DB on module import

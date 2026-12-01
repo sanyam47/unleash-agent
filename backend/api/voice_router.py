@@ -270,3 +270,40 @@ async def transcribe_audio_file(file: UploadFile = File(...)):
     if not res.get("success"):
         raise HTTPException(status_code=500, detail=res.get("error", "Transcription failed"))
     return res
+
+
+@router.post("/brainstorm/start")
+def start_voice_brainstorm():
+    """Starts continuous multi-turn voice brainstorming / pair-programming mode."""
+    from backend.core.wake_word_listener import start_brainstorm_session, start_native_wake_word_daemon, get_duplex_listener_status
+    start_native_wake_word_daemon(in_background=True)
+    res = start_brainstorm_session()
+    return {**res, "listener_status": get_duplex_listener_status()}
+
+
+@router.post("/brainstorm/stop")
+def stop_voice_brainstorm():
+    """Stops continuous voice brainstorming mode and archives the full transcript to memory."""
+    from backend.core.wake_word_listener import stop_brainstorm_session, get_duplex_listener_status
+    res = stop_brainstorm_session(reason="api_stop")
+    return {**res, "listener_status": get_duplex_listener_status()}
+
+
+@router.post("/brainstorm/toggle")
+def toggle_voice_brainstorm():
+    """Toggles continuous multi-turn voice brainstorming mode."""
+    from backend.core.wake_word_listener import get_duplex_listener_status, start_brainstorm_session, stop_brainstorm_session, start_native_wake_word_daemon
+    st = get_duplex_listener_status()
+    if st.get("brainstorm_active"):
+        res = stop_brainstorm_session(reason="api_toggle")
+    else:
+        start_native_wake_word_daemon(in_background=True)
+        res = start_brainstorm_session()
+    return {**res, "listener_status": get_duplex_listener_status()}
+
+
+@router.post("/telemetry/export-qlora")
+def export_voice_router_qlora_dataset(rescued_only: bool = False, filename: Optional[str] = None):
+    """Exports logged router_telemetry.jsonl routes (especially harness rescues) into a QLoRA JSONL dataset."""
+    from backend.core.jarvis_executive import export_router_telemetry_qlora
+    return export_router_telemetry_qlora(output_filename=filename, rescued_only=rescued_only)

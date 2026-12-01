@@ -440,8 +440,14 @@ def _emit_proactive_alert(
     except Exception:
         pass
 
-    # 2. Speak aloud politely via voice pilot if enabled
-    if speak and _WATCHDOG_CONFIG.get("voice_alerts", True):
+    # 2. Speak aloud politely via voice pilot if enabled (suppress during active Brainstorm Mode)
+    is_brainstorming = False
+    try:
+        from backend.core.wake_word_listener import _BRAINSTORM_ACTIVE
+        is_brainstorming = bool(_BRAINSTORM_ACTIVE)
+    except Exception:
+        pass
+    if speak and not is_brainstorming and _WATCHDOG_CONFIG.get("voice_alerts", True):
         try:
             from backend.core.voice_pilot import get_voice_config, speak_aloud
             v_cfg = get_voice_config()
@@ -535,6 +541,35 @@ def proactive_watchdog_tick() -> Dict[str, Any]:
                         cooldown_sec=10.0
                     )
                     triggered_alerts.append({"type": "task_completed", "task_id": t_id, "title": t_title})
+
+        # 4b. LLM-Scheduled Persistent Reminders (Zero Hardcoding, Survives Restarts)
+        try:
+            from backend.core.memory_pilot import get_due_reminders, mark_reminder_fired
+            due_reminders = get_due_reminders()
+            if due_reminders:
+                is_brainstorming = False
+                try:
+                    from backend.core.wake_word_listener import _BRAINSTORM_ACTIVE
+                    is_brainstorming = bool(_BRAINSTORM_ACTIVE)
+                except Exception:
+                    pass
+                for rem in due_reminders:
+                    reason = (rem.get("trigger_reason") or "").strip()
+                    evt_str = f" (event time: {rem['event_at']})" if rem.get("event_at") else ""
+                    reason_str = f" — {reason}" if reason else ""
+                    raw_msg = f"Reminder for '{rem['title']}'{evt_str}{reason_str}."
+                    _emit_proactive_alert(
+                        f"reminder_{rem['id']}_{rem['trigger_at']}",
+                        raw_msg,
+                        category="scheduled_reminder",
+                        urgency="critical" if int(rem.get("importance") or 5) >= 8 else "normal",
+                        cooldown_sec=30.0,
+                        speak=not is_brainstorming,
+                    )
+                    mark_reminder_fired(rem["id"], rem["trigger_at"])
+                    triggered_alerts.append({"type": "scheduled_reminder", "reminder_id": rem["id"], "title": rem["title"]})
+        except Exception:
+            pass
 
         # 5. Autonomous Procedural Habit Mining (Non-blocking async)
         try:

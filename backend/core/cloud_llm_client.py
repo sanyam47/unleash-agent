@@ -154,6 +154,13 @@ def fast_preflight_auth_check(provider_id: str, api_key: str, custom_url: Option
     if not api_key or not api_key.strip():
         return False, "API key is empty."
 
+    try:
+        from backend.core.privacy_mode import is_air_gapped
+        if is_air_gapped():
+            return False, "Blocked: Air-Gapped offline privacy mode is active."
+    except Exception:
+        pass
+
     cached = check_cached_auth(provider_id, api_key)
     if cached is not None:
         return cached
@@ -341,6 +348,13 @@ class CloudLlmManager:
     @classmethod
     def test_connection(cls, provider: str, api_key: Optional[str] = None, model: Optional[str] = None, custom_url: Optional[str] = None) -> Dict[str, Any]:
         """Sends a 1-token test prompt to verify authentication and connectivity."""
+        try:
+            from backend.core.privacy_mode import is_air_gapped
+            if is_air_gapped():
+                return {"status": "error", "message": "Blocked: Air-Gapped offline privacy mode is active."}
+        except Exception:
+            pass
+
         pid = provider.lower().strip()
         if pid not in CLOUD_PROVIDERS:
             return {"status": "error", "message": f"Unknown provider '{provider}'"}

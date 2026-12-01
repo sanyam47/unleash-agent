@@ -20,11 +20,15 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-_CACHE_PATH = Path(__file__).resolve().parent.parent / "data" / "tool_embeddings_cache.json"
+_CACHE_PATH = Path(BASE_DIR if "BASE_DIR" in globals() else Path(__file__).resolve().parent.parent.parent) / "backend" / "data" / "tool_embeddings_cache.json"
+_INTENT_CACHE_PATH = Path(__file__).resolve().parent.parent / "data" / "intent_embeddings_cache.json"
 _LOCK = threading.Lock()
 _TIER1_BUNDLE_CACHE: "OrderedDict[Tuple[Any, ...], List[str]]" = OrderedDict()
+_PROMPT_VEC_CACHE: "OrderedDict[str, List[float]]" = OrderedDict()
 _MAX_TIER1_ENTRIES = 64
+_MAX_PROMPT_VEC_ENTRIES = 128
 _EMBED_INDEX_MEM: Dict[str, Any] = {"schema_hash": None, "vectors": {}}
+_INTENT_INDEX_MEM: Dict[str, Dict[str, List[float]]] = {}
 
 CORE_OS_HOT_TOOLS: Tuple[str, ...] = (
     "launch_application",
@@ -273,6 +277,101 @@ def retrieve_tools_two_tier(
         "cache_tier": "tier2_semantic" if used_semantic else "tier2_lexical",
         "tags": {"domains": sorted(q_domains), "actions": sorted(q_actions)},
     }
+
+
+def embed_prompt_cached(prompt: str, timeout: float = 6.0) -> Optional[List[float]]:
+    """Returns cached neural embedding for a prompt via Ollama /api/embed (~0ms on repeat)."""
+    key = re.sub(r"\s+", " ", (prompt or "").strip().lower())
+    if not key:
+        return None
+    with _LOCK:
+        cached = _PROMPT_VEC_CACHE.get(key)
+        if cached is not None:
+            _PROMPT_VEC_CACHE.move_to_end(key)
+            return cached
+    vec = _ollama_embed(prompt, timeout=timeout)
+    if vec:
+        with _LOCK:
+            _PROMPT_VEC_CACHE[key] = vec
+            if len(_PROMPT_VEC_CACHE) > _MAX_PROMPT_VEC_ENTRIES:
+                _PROMPT_VEC_CACHE.popitem(last=False)
+    return vec
+
+
+def _ensure_intent_vectors(intent_descriptions: Dict[str, str]) -> Dict[str, List[float]]:
+    """Builds or loads multi-bundle persisted prototype embeddings for dynamic intent routing."""
+    proto_hash = hashlib.sha256(
+        json.dumps(intent_descriptions, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    with _LOCK:
+        if proto_hash in _INTENT_INDEX_MEM and _INTENT_INDEX_MEM[proto_hash]:
+            return _INTENT_INDEX_MEM[proto_hash]
+        if _INTENT_CACHE_PATH.exists():
+            try:
+                disk = json.loads(_INTENT_CACHE_PATH.read_text(encoding="utf-8"))
+                bundles = disk.get("bundles") if isinstance(disk, dict) else None
+                if isinstance(bundles, dict) and isinstance(bundles.get(proto_hash), dict):
+                    for k_h, k_v in bundles.items():
+                        if isinstance(k_v, dict):
+                            _INTENT_INDEX_MEM[k_h] = k_v
+                    return _INTENT_INDEX_MEM[proto_hash]
+            except Exception:
+                pass
+
+    names = [k for k in intent_descriptions if intent_descriptions[k]]
+    texts = [intent_descriptions[k] for k in names]
+    batch_vecs = _ollama_embed_batch(texts, timeout=12.0)
+    vectors: Dict[str, List[float]] = {}
+    if batch_vecs and len(batch_vecs) == len(names):
+        vectors = {n: v for n, v in zip(names, batch_vecs) if v}
+        if len(vectors) == len(names):
+            with _LOCK:
+                _INTENT_INDEX_MEM[proto_hash] = vectors
+                if len(_INTENT_INDEX_MEM) > 8:
+                    _INTENT_INDEX_MEM.pop(next(iter(_INTENT_INDEX_MEM)))
+                try:
+                    _INTENT_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+                    _INTENT_CACHE_PATH.write_text(
+                        json.dumps({"bundles": _INTENT_INDEX_MEM}),
+                        encoding="utf-8",
+                    )
+                except Exception:
+                    pass
+    return vectors
+
+
+def match_semantic_intent(
+    prompt: str,
+    intent_descriptions: Dict[str, str],
+    min_score: float = 0.56,
+    min_margin: float = 0.07,
+) -> Optional[Tuple[str, float]]:
+    """
+    Zero-hardcoding semantic intent classifier using neural vector cosine similarity.
+    Returns (best_intent, score) if confident above both threshold and runner-up margin,
+    or None if embeddings are unavailable or intent is ambiguous (letting LLM decide).
+    """
+    clean = (prompt or "").strip()
+    if not clean or not intent_descriptions:
+        return None
+    q_vec = embed_prompt_cached(clean)
+    if not q_vec:
+        return None
+    proto_vecs = _ensure_intent_vectors(intent_descriptions)
+    if not proto_vecs:
+        return None
+
+    scored: List[Tuple[float, str]] = []
+    for name, p_vec in proto_vecs.items():
+        scored.append((_cosine_sim(q_vec, p_vec), name))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    if not scored:
+        return None
+    best_score, best_name = scored[0]
+    second_score = scored[1][0] if len(scored) > 1 else 0.0
+    if best_score >= min_score and (best_score - second_score) >= min_margin:
+        return best_name, round(best_score, 4)
+    return None
 
 
 def invalidate_tier1_cache(query: Optional[str] = None) -> None:

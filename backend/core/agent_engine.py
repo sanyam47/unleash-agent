@@ -1087,7 +1087,7 @@ def run_agentic_react_loop(
     if not caller_custom_steps:
         max_steps = tier_profile["max_steps"]
 
-    if is_jarvis_action:
+    if is_jarvis_action and not caller_custom_steps:
         max_steps = 3
     elif is_frontier_mode and not caller_custom_steps:
         tier_key = tier_profile.get("tier", "lite_edge")

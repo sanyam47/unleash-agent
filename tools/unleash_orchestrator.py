@@ -18,9 +18,9 @@ import urllib.parse
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
-# Path to local tools
-TOOLS_DIR = Path(r"C:\coding\skills\offline-coder-harness\tools")
-ENV_PATH = Path(r"C:\coding\ai-trainer\.env")
+# Path to local tools and workspace .env (resolved dynamically)
+TOOLS_DIR = Path(__file__).resolve().parent
+ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
 def load_env_keys() -> Dict[str, str]:
     keys = {}

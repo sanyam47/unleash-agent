@@ -69,8 +69,8 @@ def score_skill_relevance(user_prompt: str, skill: Dict[str, Any]) -> Tuple[floa
     prompt_lower = user_prompt.lower()
     skill_id = skill.get("id", "")
 
-    # 1. Tier 1: Check Slash Command Aliases
-    aliases = SKILL_ALIASES.get(skill_id, [])
+    # 1. Tier 1: Check Slash Command Aliases (copy list to avoid mutating SKILL_ALIASES in place)
+    aliases = list(SKILL_ALIASES.get(skill_id, []))
     # Also include the skill's own ID as a slash command (e.g. /skill-rea)
     aliases.append(f"/{skill_id.replace('skill-', '')}")
     aliases.append(f"/{skill_id}")

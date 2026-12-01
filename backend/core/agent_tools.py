@@ -1679,10 +1679,14 @@ AGENT_TOOLS_SCHEMA = [
     },
     {
         "name": "recall_memory",
-        "description": "Search and retrieve facts, personal contacts, preferences, and past events from the Cognitive Knowledge Graph.",
+        "description": "Search and retrieve facts, personal contacts, preferences, and time-filtered past events/full session transcripts from the Cognitive Knowledge Graph.",
         "parameters": {
-            "query": "The person, tool, question, or concept to recall (e.g. 'Dad', 'preferred editor', 'AWS port')",
-            "top_k": "Optional maximum results to return (default 5)"
+            "query": "The person, tool, question, or time expression to recall (e.g. 'Dad', '2 days ago', 'auth bug')",
+            "top_k": "Optional maximum results to return (default 5)",
+            "days_ago": "Optional integer offset (0=today, 1=yesterday, 2=2 days ago) for timeline lookup",
+            "start_date": "Optional ISO date string (YYYY-MM-DD) start bound",
+            "end_date": "Optional ISO date string (YYYY-MM-DD) end bound",
+            "include_details": "Optional boolean; set true when full verbatim session details/transcripts are needed"
         }
     },
     {
@@ -1977,8 +1981,19 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         from backend.core.memory_pilot import recall_memory
         q = args.get("query") or args.get("q") or args.get("topic") or args.get("search") or ""
         k = int(args.get("top_k") or 5)
-        results = recall_memory(str(q), top_k=k)
-        return {"status": "success", "query": q, "results": results}
+        days_ago = args.get("days_ago")
+        start_date = args.get("start_date")
+        end_date = args.get("end_date")
+        include_details = bool(args.get("include_details", False))
+        results = recall_memory(
+            str(q),
+            top_k=k,
+            days_ago=days_ago,
+            start_date=start_date,
+            end_date=end_date,
+            include_details=include_details,
+        )
+        return {"status": "success", "query": q, "empty": len(results) == 0, "results": results}
 
     elif tool_name == "list_project_files":
         return list_project_files(project_name)
@@ -2554,9 +2569,11 @@ FRONTIER_PRO_EXTRA_TOOLS = [
     },
     {
         "name": "recall_memory",
-        "description": "Recall previously saved facts, preferences, or project notes from persistent memory.",
+        "description": "Recall previously saved facts, preferences, project notes, or full date-filtered session transcripts from persistent memory.",
         "parameters": {
-            "query": "Topic or keyword to recall"
+            "query": "Topic, keyword, or date phrase to recall",
+            "days_ago": "Optional integer days ago (e.g. 2)",
+            "include_details": "Optional boolean for full verbatim transcript details"
         }
     },
     {

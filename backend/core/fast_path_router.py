@@ -1,250 +1,175 @@
 """
 Fast-Path Semantic OS Router (Tier 1 Dispatcher)
-Sub-millisecond execution for deterministic OS primitives:
-- Real-time Hardware Clock & Date (< 0.05ms)
-- Application & Protocol Launching via Win32 ShellExecute (< 2ms)
-- Volume & System Controls (< 0.5ms)
-- Live Battery & Hardware Telemetry (< 0.1ms)
-- Instant Conversational Check-ins (< 0.05ms)
-
-Zero hardcoded canned responses: dynamic data is grounded directly in Windows kernel registers,
-system protocol registries, and high-precision system clocks.
+Zero hardcoded English phrase lists: routes deterministic OS primitives via neural vector
+intent matching (Ollama embeddings) and dynamic Win32 app discovery, delegating anything
+ambiguous cleanly to the Tier 2 Executive LLM:
+- Real-time Hardware Clock & Date (< 0.05ms kernel time)
+- Application & Protocol Launching via dynamic App Discovery (< 2ms ShellExecute)
+- Volume & System Controls (< 0.5ms Win32 Virtual Keys)
+- Live Battery, RAM, CPU & GPU Telemetry (< 0.1ms Win32 kernel registers)
+- Instant Greetings / Check-ins via dynamic intent gate
 """
 
-import os
 import sys
 import time
 import re
 from typing import Optional, Dict, Any
 from pathlib import Path
 
-# Ensure project root is in sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.core.intent_gate import normalize_voice_phonetics, classify_user_action_intent
 from backend.core.jarvis_executive import launch_app, system_control, APPLICATION_PROTOCOL_MAP, get_jarvis_greeting_response
-from backend.core.workstation_sensors import get_live_battery_metrics
+from backend.core.workstation_sensors import (
+    get_live_battery_metrics,
+    get_live_ram_metrics,
+    get_live_gpu_metrics,
+    get_live_top_processes,
+)
+from backend.core.app_discovery import find_best_app_match
+from backend.core.tool_rag import match_semantic_intent
 
-# Pre-compiled regex patterns for microsecond matching (< 0.02ms)
-RE_INVOCATION_STRIP = re.compile(r"^(?:hey\s+|ok\s+|hello\s+)?(?:jarvis|friday|computer|assistant)[,\s]*", re.I)
-RE_TIME_QUERY = re.compile(r"\b(?:(?:what(?:['\s]?s|\s+is)?|tell\s+me|check|get|have\s+you\s+got|do\s+you\s+have)(?:\s+the)?\s+(?:current\s+)?(?:time|clock|hour)|what\s+time\s+is\s+it|got\s+the\s+time|current\s+time)\b", re.I)
-RE_DATE_QUERY = re.compile(r"\b(?:(?:what(?:['\s]?s|\s+is)?|tell\s+me|check|get)(?:\s+the)?\s+(?:current\s+|today(?:['\s]?s)?\s+)?(?:date|day)|what\s+day\s+is\s+it|today(?:['\s]?s)?\s+date|current\s+date)\b", re.I)
-RE_VOL_UP = re.compile(r"\b(?:turn\s+up(?:\s+the)?\s+volume|volume\s+up|increase(?:\s+the)?\s+volume|raise(?:\s+the)?\s+volume|louder)\b", re.I)
-RE_VOL_DOWN = re.compile(r"\b(?:turn\s+down(?:\s+the)?\s+volume|volume\s+down|decrease(?:\s+the)?\s+volume|lower(?:\s+the)?\s+volume|quieter)\b", re.I)
-RE_MUTE = re.compile(r"\b(?:mute(?:\s+(?:the\s+)?(?:volume|pc|audio|speakers))?|silence\s+audio)\b", re.I)
-RE_UNMUTE = re.compile(r"\b(?:unmute(?:\s+(?:the\s+)?(?:volume|pc|audio|speakers))?)\b", re.I)
-RE_LOCK = re.compile(r"\b(?:lock\s+(?:the\s+|my\s+)?(?:pc|computer|screen|workstation|windows|machine|desktop))\b", re.I)
-RE_BATTERY = re.compile(r"\b(?:what(?:['\s]?s|\s+is)\s+(?:my\s+)?battery|check\s+(?:my\s+)?battery|battery\s+(?:status|percentage|level|life|remaining))\b", re.I)
-RE_RAM_QUERY = re.compile(r"\b(?:ram(?:\s+utilization|\s+usage|\s+status)?|memory(?:\s+utilization|\s+usage|\s+status)?|how\s+much\s+ram|check\s+(?:the\s+|my\s+)?ram|ram\s+percentage)\b", re.I)
-RE_HARDWARE_QUERY = re.compile(r"\b(?:hardware\s+telemetry|system\s+telemetry|system\s+diagnostics|pc\s+thermals|gpu\s+temp(?:erature)?|why\s+is\s+(?:the\s+)?(?:pc|laptop|computer)\s+(?:hot|heating))\b", re.I)
-RE_APP_LAUNCH = re.compile(r"^(?:please\s+|can\s+you\s+|would\s+you\s+)?(?:open|launch|start|run)\s+(?:the\s+|my\s+)?([a-zA-Z0-9_\s\.\-]+?)[?.!]*$", re.I)
+# Capability prototype descriptions embedded dynamically (no regex phrase lists)
+_FAST_OS_INTENT_PROTOS: Dict[str, str] = {
+    "time_check": "What time is it right now, current clock hour on my PC, abhi kitne baje hain, kya time hua",
+    "date_check": "Tell me today's calendar date and day of the week",
+    "volume_up": "Turn up, raise, or increase speaker audio volume louder",
+    "volume_down": "Turn down, lower, or decrease speaker audio volume quieter",
+    "volume_mute": "Mute, silence, or toggle mute on workstation speakers audio",
+    "lock_workstation": "Lock the computer screen and Windows workstation session",
+    "battery_check": "Check laptop battery percentage, power status, and AC charging level",
+    "ram_telemetry": "Check RAM memory usage, utilization percentage, and top memory processes",
+    "hardware_telemetry": "Check CPU load, system hardware thermals, GPU temperature, and diagnostics",
+    "launch_app": "Open, start, or launch a desktop application program",
+    "general_other": "Send an email or message someone, tell someone I am running late, schedule or mute a reminder, web search, memory recall, brainstorm, or coding request",
+}
 
 
 def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
     """
-    Evaluates whether a user prompt can be resolved immediately via Tier 1 OS Fast-Path.
-    Returns structured execution result with sub-millisecond response latency,
-    or None if the prompt requires Tier 2 neural model evaluation.
+    Evaluates whether a user prompt resolves cleanly via Tier 1 Semantic Vector OS Fast-Path
+    or dynamic App Discovery. Returns None if ambiguous or if embeddings are unavailable,
+    letting the Tier 2 Executive LLM handle it semantically.
     """
     clean_raw = normalize_voice_phonetics(prompt or "").strip()
     if not clean_raw:
         return None
 
-    clean = clean_raw.lower()
-    # Strip leading assistant invocation names ("hey jarvis", "jarvis", "friday")
-    clean = RE_INVOCATION_STRIP.sub("", clean).strip()
-    if not clean:
-        clean = clean_raw.lower()
-
+    clean = re.sub(r"^(?:hey\s+|ok\s+|hello\s+)?[a-z]+[,:\s]+(?=\S)", lambda m: "" if any(w in m.group(0).lower() for w in ("jarvis", "friday", "assistant", "computer")) else m.group(0), clean_raw.lower()).strip()
     t0 = time.perf_counter()
 
-    # =========================================================================
-    # 1. LIVE SYSTEM CLOCK & DATE (High-Precision Hardware Clock)
-    # =========================================================================
-    is_time_query = bool(RE_TIME_QUERY.search(clean) or clean in ("time", "clock", "current time", "what time", "the time"))
-    is_date_query = bool(RE_DATE_QUERY.search(clean) or clean in ("date", "today", "today's date", "current date"))
+    # Fast check for greeting intent gate
+    _, gate_type = classify_user_action_intent(clean_raw)
+    if gate_type == "jarvis_greeting":
+        return {
+            "fast_path": True,
+            "tier": 1,
+            "action": "greeting",
+            "reply": get_jarvis_greeting_response(clean_raw),
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+        }
 
-    if is_time_query or is_date_query:
+    # Dynamic OS App Launch check (short direct phrases resolving against discovered apps on disk/registry)
+    words = [w for w in re.findall(r"[a-zA-Z0-9_\.-]+", clean)]
+    if 1 <= len(words) <= 4:
+        # Probe dynamic app registry without hardcoded trigger words; require tight match
+        candidate_query = " ".join(words[1:]) if len(words) >= 2 else words[0]
+        if find_best_app_match(candidate_query, APPLICATION_PROTOCOL_MAP):
+            launch_res = launch_app(candidate_query)
+            if launch_res.get("status") == "success":
+                disp_name = launch_res.get("app") or candidate_query.title()
+                return {
+                    "fast_path": True,
+                    "tier": 1,
+                    "action": "launch_app",
+                    "reply": f"Opening {disp_name} now.",
+                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                    "data": launch_res,
+                }
+
+    # Semantic Vector Prototype Classification (~65-80ms warm, ~0ms cached; returns None if offline/ambiguous)
+    sem = match_semantic_intent(clean, _FAST_OS_INTENT_PROTOS, min_score=0.56, min_margin=0.08)
+    if not sem:
+        return None
+
+    intent_name, confidence = sem
+    latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+
+    if intent_name in ("time_check", "date_check"):
         now = time.localtime()
         time_str = time.strftime("%I:%M %p", now).lstrip("0")
         date_str = time.strftime("%A, %B %d, %Y", now)
-
-        if is_time_query and not is_date_query:
-            reply = f"The time is {time_str}."
-        elif is_date_query and not is_time_query:
-            reply = f"Today is {date_str}."
-        else:
-            reply = f"It is {time_str} on {date_str}."
-
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+        reply = f"The time is {time_str}." if intent_name == "time_check" else f"Today is {date_str}."
         return {
             "fast_path": True,
             "tier": 1,
             "action": "time_check",
             "reply": reply,
             "latency_ms": latency_ms,
-            "data": {
-                "current_time": time_str,
-                "current_date": date_str,
-                "timestamp": time.time()
-            }
+            "confidence": confidence,
+            "data": {"current_time": time_str, "current_date": date_str, "timestamp": time.time()},
         }
 
-    # =========================================================================
-    # 2. MASTER VOLUME & MUTE CONTROL (Win32 Virtual Keys)
-    # =========================================================================
-    if RE_VOL_UP.search(clean):
-        res = system_control("volume_up")
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+    if intent_name in ("volume_up", "volume_down", "volume_mute", "lock_workstation"):
+        ctrl_res = system_control(intent_name)
+        msg_map = {
+            "volume_up": "Volume increased.",
+            "volume_down": "Volume decreased.",
+            "volume_mute": "Audio mute toggled.",
+            "lock_workstation": "Locking workstation now.",
+        }
         return {
             "fast_path": True,
             "tier": 1,
-            "action": "system_control",
-            "reply": "Volume increased.",
+            "action": "lock_workstation" if intent_name == "lock_workstation" else "system_control",
+            "reply": msg_map[intent_name],
             "latency_ms": latency_ms,
-            "data": res
+            "confidence": confidence,
+            "data": ctrl_res,
         }
 
-    if RE_VOL_DOWN.search(clean):
-        res = system_control("volume_down")
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-        return {
-            "fast_path": True,
-            "tier": 1,
-            "action": "system_control",
-            "reply": "Volume decreased.",
-            "latency_ms": latency_ms,
-            "data": res
-        }
-
-    if RE_MUTE.search(clean):
-        res = system_control("volume_mute")
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-        return {
-            "fast_path": True,
-            "tier": 1,
-            "action": "system_control",
-            "reply": "Workstation audio muted.",
-            "latency_ms": latency_ms,
-            "data": res
-        }
-
-    if RE_UNMUTE.search(clean):
-        res = system_control("volume_mute")
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-        return {
-            "fast_path": True,
-            "tier": 1,
-            "action": "system_control",
-            "reply": "Workstation audio unmuted.",
-            "latency_ms": latency_ms,
-            "data": res
-        }
-
-    # =========================================================================
-    # 3. WORKSTATION LOCK
-    # =========================================================================
-    if RE_LOCK.search(clean):
-        res = system_control("lock_workstation")
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-        return {
-            "fast_path": True,
-            "tier": 1,
-            "action": "lock_workstation",
-            "reply": "Locking workstation now.",
-            "latency_ms": latency_ms,
-            "data": res
-        }
-
-    # =========================================================================
-    # 4. BATTERY & HARDWARE SENSORY SNAPSHOT (Microsecond Win32 kernel API)
-    # =========================================================================
-    if RE_BATTERY.search(clean):
+    if intent_name == "battery_check":
         bat = get_live_battery_metrics()
         pct = bat.get("percent", 100)
-        ac = bat.get("ac", True)
-        state_str = "Plugged in (AC)" if ac else "On Battery"
-        reply = f"Workstation battery is at {pct}% ({state_str})."
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+        state_str = "Plugged in (AC)" if bat.get("ac", True) else "On Battery"
         return {
             "fast_path": True,
             "tier": 1,
             "action": "battery_check",
-            "reply": reply,
+            "reply": f"Workstation battery is at {pct}% ({state_str}).",
             "latency_ms": latency_ms,
-            "data": bat
+            "confidence": confidence,
+            "data": bat,
         }
 
-    if RE_RAM_QUERY.search(clean):
-        from backend.core.workstation_sensors import get_live_ram_metrics, get_live_top_processes
+    if intent_name == "ram_telemetry":
         ram = get_live_ram_metrics()
         top_procs = get_live_top_processes(top_n=3)
         top_desc = f", led by {top_procs[0]['name']} at {int(top_procs[0]['memory_mb'])} MB" if top_procs else ""
-        reply = f"Current RAM utilization is {ram['used_percent']}% ({ram['used_gb']} GB used out of {ram['total_gb']} GB total){top_desc}."
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         return {
             "fast_path": True,
             "tier": 1,
             "action": "hardware_telemetry",
-            "reply": reply,
+            "reply": f"Current RAM utilization is {ram['used_percent']}% ({ram['used_gb']} GB used out of {ram['total_gb']} GB total){top_desc}.",
             "latency_ms": latency_ms,
-            "data": {"ram": ram, "top_processes": top_procs}
+            "confidence": confidence,
+            "data": {"ram": ram, "top_processes": top_procs},
         }
 
-    if RE_HARDWARE_QUERY.search(clean):
-        from backend.core.workstation_sensors import get_live_ram_metrics, get_live_gpu_metrics
+    if intent_name == "hardware_telemetry":
         ram = get_live_ram_metrics()
         gpu = get_live_gpu_metrics()
         gpu_desc = f", GPU at {gpu.get('temperature_c', 0)}°C ({gpu.get('utilization_percent', 0)}% load)" if gpu else ""
-        reply = f"Hardware telemetry: System RAM is at {ram['used_percent']}% ({ram['used_gb']}/{ram['total_gb']} GB){gpu_desc}."
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         return {
             "fast_path": True,
             "tier": 1,
             "action": "hardware_telemetry",
-            "reply": reply,
+            "reply": f"Hardware telemetry: System RAM is at {ram['used_percent']}% ({ram['used_gb']}/{ram['total_gb']} GB){gpu_desc}.",
             "latency_ms": latency_ms,
-            "data": {"ram": ram, "gpu": gpu}
+            "confidence": confidence,
+            "data": {"ram": ram, "gpu": gpu},
         }
 
-    # =========================================================================
-    # 5. DYNAMIC APPLICATION & PROTOCOL LAUNCHING
-    # =========================================================================
-    app_launch_match = RE_APP_LAUNCH.match(clean)
-    if app_launch_match:
-        target_raw = app_launch_match.group(1).strip()
-        non_app_words = {"discussion", "over", "a new chat", "conversation", "thinking", "talking", "helping", "working"}
-        if target_raw not in non_app_words:
-            launch_res = launch_app(target_raw)
-            if launch_res.get("status") == "success":
-                disp_name = launch_res.get("app") or target_raw.title()
-                reply = f"Opening {disp_name} now."
-                latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-                return {
-                    "fast_path": True,
-                    "tier": 1,
-                    "action": "launch_app",
-                    "reply": reply,
-                    "latency_ms": latency_ms,
-                    "data": launch_res
-                }
-
-    # =========================================================================
-    # 6. INSTANT GREETINGS & CHECK-INS
-    # =========================================================================
-    _, intent_type = classify_user_action_intent(clean_raw)
-    if intent_type == "jarvis_greeting":
-        reply = get_jarvis_greeting_response(clean_raw)
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-        return {
-            "fast_path": True,
-            "tier": 1,
-            "action": "greeting",
-            "reply": reply,
-            "latency_ms": latency_ms
-        }
-
-    # Not a Tier 1 primitive -> Route to Tier 2 Neural Brain
     return None

@@ -410,7 +410,7 @@ def execute_lab_action(req: LabExecutionRequest, background_tasks: BackgroundTas
     db.commit()
     db.refresh(job)
     
-    run_refine_pipeline_local(job.id)
+    background_tasks.add_task(run_refine_pipeline_local, job.id)
     
     return JobResponse(
         job_id=job.id,

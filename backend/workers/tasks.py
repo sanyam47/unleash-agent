@@ -148,7 +148,7 @@ def run_refine_pipeline(job_id: str):
             job.message = "Refinement complete. Comparison report generated."
         else:
             job.status = "failed"
-            job.message = message
+            job.message = "Pipeline returned no model path."
             
     except Exception as e:
         job.status = "failed"

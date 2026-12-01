@@ -172,9 +172,16 @@ class CloudGpuBridge:
     def get_status(cls, force_sync: bool = False) -> Dict[str, Any]:
         config = cls.load_config()
 
+        air_gapped = False
+        try:
+            from backend.core.privacy_mode import is_air_gapped
+            air_gapped = is_air_gapped()
+        except Exception:
+            pass
+
         # Sync Kaggle live quota if available (cached for 60s for speed)
         now = time.time()
-        if force_sync or (now - cls._last_quota_sync > 60.0):
+        if not air_gapped and (force_sync or (now - cls._last_quota_sync > 60.0)):
             try:
                 from backend.llm_studio.cloud_manager import CloudQuotaManager
                 all_q = CloudQuotaManager.get_all_quotas()
@@ -234,6 +241,13 @@ class CloudGpuBridge:
     @classmethod
     def get_active_inference_url(cls) -> str:
         """Returns effective base URL for Ollama chat (Local 11434, Remote Tunnel, or CPU Safe)."""
+        try:
+            from backend.core.privacy_mode import is_air_gapped
+            if is_air_gapped():
+                return os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+        except Exception:
+            pass
+
         config = cls.load_config()
         compute_mode = config.get("compute_mode", "turbo")
 

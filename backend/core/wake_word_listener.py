@@ -10,12 +10,13 @@ When detected:
 """
 
 import os
+import re
 import sys
 import time
 import json
 import threading
 from pathlib import Path
-from typing import Optional, Callable, Dict, Any
+from typing import Optional, Callable, Dict, Any, List
 
 # Ensure project root is in path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -40,6 +41,188 @@ _WHISPER_LOCK = threading.Lock()
 _FOLLOWUP_LISTEN_UNTIL = 0.0
 _PENDING_VOICE_APPROVAL: Optional[Dict[str, Any]] = None
 _APPROVAL_LOCK = threading.Lock()
+_BRAINSTORM_ACTIVE = False
+_BRAINSTORM_LAST_ACTIVE = 0.0
+_BRAINSTORM_HISTORY: List[Dict[str, str]] = []
+_BRAINSTORM_LOCK = threading.Lock()
+
+
+_VOICE_BRAINSTORM_PROTOS: Dict[str, str] = {
+    "brainstorm_enter": "Start a live continuous voice brainstorming, pair-programming, or talk naturally without repeating the wake word",
+    "brainstorm_exit": "Stop brainstorming mode, wrap up and save this conversation, end voice chat, go to sleep or standby",
+    "normal_command": "Execute a single quick OS command, open an app, check battery or time, or ask one standalone question",
+}
+
+
+def _detect_brainstorm_enter(text: str) -> bool:
+    """Semantically detects intents to enter continuous live voice brainstorming via neural embeddings (zero regex)."""
+    clean = (text or "").strip()
+    if not clean:
+        return False
+    try:
+        from backend.core.tool_rag import match_semantic_intent
+        hit = match_semantic_intent(clean, _VOICE_BRAINSTORM_PROTOS, min_score=0.52, min_margin=0.06)
+        return bool(hit and hit[0] == "brainstorm_enter")
+    except Exception:
+        return False
+
+
+def _detect_brainstorm_exit(text: str) -> bool:
+    """Semantically detects intents to end continuous voice brainstorming via neural embeddings (zero regex)."""
+    clean = (text or "").strip()
+    if not clean:
+        return False
+    try:
+        from backend.core.tool_rag import match_semantic_intent
+        hit = match_semantic_intent(clean, _VOICE_BRAINSTORM_PROTOS, min_score=0.52, min_margin=0.06)
+        return bool(hit and hit[0] == "brainstorm_exit")
+    except Exception:
+        return False
+
+
+def _get_active_voice_model() -> str:
+    """Resolves active LLM for voice executive & brainstorming dynamically."""
+    env_m = os.environ.get("UNLEASH_VOICE_MODEL", "").strip()
+    if env_m:
+        return env_m
+    try:
+        if CONFIG_PATH.exists():
+            cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            cfg_m = str(cfg.get("voice_llm_model") or cfg.get("active_model") or "").strip()
+            if cfg_m:
+                return cfg_m
+    except Exception:
+        pass
+    return "jarvis-qlora:latest"
+
+
+def start_brainstorm_session() -> Dict[str, Any]:
+    """Activates continuous multi-turn voice brainstorming mode."""
+    global _BRAINSTORM_ACTIVE, _BRAINSTORM_LAST_ACTIVE, _BRAINSTORM_HISTORY
+    with _BRAINSTORM_LOCK:
+        _BRAINSTORM_ACTIVE = True
+        _BRAINSTORM_LAST_ACTIVE = time.monotonic()
+        _BRAINSTORM_HISTORY = []
+    return {"status": "success", "brainstorm_active": True, "turns": 0}
+
+
+def stop_brainstorm_session(reason: str = "user_ended") -> Dict[str, Any]:
+    """Ends brainstorming mode and archives full verbatim transcript + summary to memory_pilot."""
+    global _BRAINSTORM_ACTIVE, _BRAINSTORM_LAST_ACTIVE, _BRAINSTORM_HISTORY
+    with _BRAINSTORM_LOCK:
+        was_active = _BRAINSTORM_ACTIVE
+        turns_copy = list(_BRAINSTORM_HISTORY)
+        _BRAINSTORM_ACTIVE = False
+        _BRAINSTORM_LAST_ACTIVE = 0.0
+        _BRAINSTORM_HISTORY = []
+
+    if turns_copy:
+        def _persist():
+            try:
+                from backend.core.memory_pilot import store_voice_session_transcript
+                store_voice_session_transcript(turns_copy, tags=f"voice,brainstorm,{reason}", salience=7)
+            except Exception as e:
+                print(f"[Brainstorm Archive Notice]: {e}")
+
+        threading.Thread(target=_persist, daemon=True, name="JarvisBrainstormArchive").start()
+
+    return {
+        "status": "success",
+        "was_active": was_active,
+        "brainstorm_active": False,
+        "archived_turns": len(turns_copy),
+        "reason": reason,
+    }
+
+
+def _append_brainstorm_turn(role: str, content: str) -> None:
+    """Thread-safely records a turn in the active brainstorming session."""
+    global _BRAINSTORM_LAST_ACTIVE
+    clean_c = (content or "").strip()
+    if not clean_c:
+        return
+    with _BRAINSTORM_LOCK:
+        _BRAINSTORM_LAST_ACTIVE = time.monotonic()
+        _BRAINSTORM_HISTORY.append({
+            "role": role,
+            "content": clean_c,
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        })
+        if len(_BRAINSTORM_HISTORY) > 60:
+            _BRAINSTORM_HISTORY[:] = _BRAINSTORM_HISTORY[-60:]
+
+
+def _check_brainstorm_idle_timeout() -> bool:
+    """Archives and exits an active brainstorming session if silent beyond UNLEASH_BRAINSTORM_IDLE_SEC."""
+    if not _BRAINSTORM_ACTIVE:
+        return False
+    idle_limit = float(os.environ.get("UNLEASH_BRAINSTORM_IDLE_SEC", "90.0"))
+    if _BRAINSTORM_LAST_ACTIVE > 0 and (time.monotonic() - _BRAINSTORM_LAST_ACTIVE) > idle_limit:
+        stop_brainstorm_session(reason="idle_timeout")
+        print("[Brainstorm]: Idle timeout reached; archived session to memory.")
+        return True
+    return False
+
+
+def _handle_brainstorm_utterance(raw_text: str, wake_words: List[str]) -> str:
+    """
+    Shared handler for spoken turns (and barge-ins) during active brainstorming mode.
+    Returns next duplex state ('LISTENING' or 'IDLE').
+    """
+    global _DUPLEX_STATE, _BRAINSTORM_LAST_ACTIVE
+    hil_reply = _handle_pending_voice_approval(raw_text)
+    if hil_reply is not None:
+        print(f"[Voice HIL]: '{hil_reply}'")
+        _DUPLEX_STATE = "SPEAKING"
+        speak_aloud(hil_reply)
+        with _BRAINSTORM_LOCK:
+            _BRAINSTORM_LAST_ACTIVE = time.monotonic()
+        return "LISTENING"
+
+    if _detect_brainstorm_exit(raw_text):
+        stop_brainstorm_session(reason="voice_exit")
+        exit_msg = "Got it, I saved our full conversation to memory. Say Jarvis whenever you need me."
+        _DUPLEX_STATE = "SPEAKING"
+        speak_aloud(exit_msg)
+        deadline = time.monotonic() + 6.0
+        while is_speaking() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return "IDLE"
+
+    _, command_part = match_wake_word(raw_text, wake_words)
+    turn_text = (command_part or raw_text).strip()
+    if not turn_text:
+        return "LISTENING"
+
+    _DUPLEX_STATE = "THINKING"
+    _append_brainstorm_turn("user", turn_text)
+    next_state = "LISTENING"
+    try:
+        from backend.core.jarvis_executive import dispatch_brainstorm_turn
+        with _BRAINSTORM_LOCK:
+            hist_snap = list(_BRAINSTORM_HISTORY[:-1])
+        b_res = dispatch_brainstorm_turn(turn_text, history=hist_snap, model=_get_active_voice_model())
+        if isinstance(b_res, dict) and b_res.get("action") == "brainstorm_end":
+            stop_brainstorm_session(reason="semantic_exit")
+            b_reply = b_res.get("reply") or "Got it, I saved our full conversation to memory."
+            next_state = "IDLE"
+        else:
+            b_reply = (b_res or {}).get("reply") or "Go ahead, I'm with you."
+    except Exception as e:
+        b_reply = f"I hit an error thinking about that: {e}"
+
+    if next_state == "LISTENING":
+        _append_brainstorm_turn("assistant", b_reply)
+    _DUPLEX_STATE = "SPEAKING"
+    print(f"[Brainstorm Replying]: '{b_reply[:120]}'")
+    speak_aloud(b_reply)
+    deadline = time.monotonic() + 12.0
+    while is_speaking() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if next_state == "LISTENING":
+        with _BRAINSTORM_LOCK:
+            _BRAINSTORM_LAST_ACTIVE = time.monotonic()
+    return next_state
 
 
 def _open_voice_followup_window(seconds: Optional[float] = None, wait_for_tts: bool = True) -> None:
@@ -296,7 +479,7 @@ def _prewarm_local_tts() -> None:
 
 
 def _prewarm_executive_llm() -> None:
-    """Pre-loads the executive router LLM into Ollama VRAM/RAM during WARMING_UP."""
+    """Pre-loads the executive router LLM and nomic-embed-text semantic prototypes during WARMING_UP."""
     try:
         import requests
         from backend.core.paths import get_ollama_base_url
@@ -307,6 +490,11 @@ def _prewarm_executive_llm() -> None:
             timeout=15.0,
         )
         print(f"[WakeWord Warmup]: Pre-warmed executive model ({model_name}).")
+    except Exception:
+        pass
+    try:
+        from backend.core.tool_rag import _ensure_intent_vectors
+        _ensure_intent_vectors(_VOICE_BRAINSTORM_PROTOS)
     except Exception:
         pass
 
@@ -512,7 +700,7 @@ def transcribe_audio_local_or_cloud(recognizer, audio) -> str:
 
 def get_duplex_listener_status() -> Dict[str, Any]:
     """Returns the real-time duplex state machine and telemetry."""
-    global _IS_LISTENING, _DUPLEX_STATE, _LAST_BARGE_IN, _BARGE_IN_COUNT, _MIC_ENERGY
+    global _IS_LISTENING, _DUPLEX_STATE, _LAST_BARGE_IN, _BARGE_IN_COUNT, _MIC_ENERGY, _BRAINSTORM_ACTIVE, _BRAINSTORM_HISTORY
     duplex_audio = get_duplex_state()
     thread_alive = bool(_LISTENER_THREAD and _LISTENER_THREAD.is_alive())
     listening_now = bool(_IS_LISTENING and thread_alive)
@@ -528,7 +716,9 @@ def get_duplex_listener_status() -> Dict[str, Any]:
         "barge_in_count": _BARGE_IN_COUNT,
         "last_barge_in": _LAST_BARGE_IN,
         "last_cutoff_ms": duplex_audio.get("last_cutoff_ms", 0.0),
-        "barge_in_enabled": True
+        "barge_in_enabled": True,
+        "brainstorm_active": bool(_BRAINSTORM_ACTIVE),
+        "brainstorm_turns": len(_BRAINSTORM_HISTORY),
     }
 
 
@@ -646,7 +836,7 @@ def listen_for_wake_words(
     Continuous background loop that listens to the default Windows microphone
     for configured wake words with minimal CPU footprint.
     """
-    global _IS_LISTENING, _DUPLEX_STATE, _BARGE_IN_COUNT, _LAST_BARGE_IN
+    global _IS_LISTENING, _DUPLEX_STATE, _BARGE_IN_COUNT, _LAST_BARGE_IN, _BRAINSTORM_LAST_ACTIVE
     try:
         import speech_recognition as sr
     except ImportError:
@@ -703,6 +893,10 @@ def listen_for_wake_words(
             _DUPLEX_STATE = "LISTENING"
 
             while stop_event is None or not stop_event.is_set():
+                # Check brainstorm idle timeout BEFORE blocking on listen() so quiet rooms trigger exit
+                if _check_brainstorm_idle_timeout():
+                    _DUPLEX_STATE = "IDLE"
+
                 # ================================================================
                 # DUPLEX BARGE-IN PROTOCOL:
                 # When Jarvis is speaking, monitor ONLY for explicit stop or wake-word
@@ -726,6 +920,21 @@ def listen_for_wake_words(
                                 speak_aloud(hil_reply)
                                 _DUPLEX_STATE = "LISTENING"
                                 continue
+
+                        # In continuous brainstorm mode, any non-empty human interruption can steer or exit
+                        if _BRAINSTORM_ACTIVE and interrupted_text and len(interrupted_text.strip()) >= 2:
+                            cutoff_ms = stop_speaking()
+                            _BARGE_IN_COUNT += 1
+                            _LAST_BARGE_IN = {
+                                "timestamp": time.time(),
+                                "reason": "brainstorm_barge_in",
+                                "cutoff_ms": cutoff_ms,
+                            }
+                            if any(interrupted_text.lower().strip(" .!?") == kw for kw in _BARGE_IN_STOP_KEYWORDS):
+                                _DUPLEX_STATE = "LISTENING"
+                                continue
+                            _DUPLEX_STATE = _handle_brainstorm_utterance(interrupted_text, wake_words)
+                            continue
 
                         should_cut, directive = is_valid_barge_in_text(interrupted_text, wake_words)
                         if should_cut:
@@ -793,8 +1002,9 @@ def listen_for_wake_words(
                 if stop_event is not None and stop_event.is_set():
                     break
 
-                # Fast acoustic wake-word gate (<20ms) — skip Whisper on background chatter
-                if not _openwakeword_acoustic_gate(audio, wake_words):
+                # Fast acoustic wake-word gate (<20ms) — bypass during active follow-up or brainstorming
+                in_direct_window = _BRAINSTORM_ACTIVE or (time.monotonic() < _FOLLOWUP_LISTEN_UNTIL)
+                if not in_direct_window and not _openwakeword_acoustic_gate(audio, wake_words):
                     continue
 
                 # Transcribe phrase locally/lightweight
@@ -804,6 +1014,11 @@ def listen_for_wake_words(
                         continue
 
                     print(f"[WakeWord Heard]: '{text}'")
+
+                    # Active continuous brainstorming / pair-programming mode (no wake word required)
+                    if _BRAINSTORM_ACTIVE:
+                        _DUPLEX_STATE = _handle_brainstorm_utterance(text, wake_words)
+                        continue
 
                     # Active voice follow-up / HIL confirmation window (no wake word required)
                     if time.monotonic() < _FOLLOWUP_LISTEN_UNTIL:
@@ -845,6 +1060,8 @@ def listen_for_wake_words(
                     time.sleep(0.3)
     finally:
         global _MIC_ENERGY
+        if _BRAINSTORM_ACTIVE:
+            stop_brainstorm_session(reason="listener_exit")
         if _LISTENER_THREAD is None or _LISTENER_THREAD is threading.current_thread():
             _IS_LISTENING = False
             _DUPLEX_STATE = "IDLE"
@@ -916,16 +1133,17 @@ def dispatch_complex_background_task(text: str) -> str:
         global _DUPLEX_STATE
         try:
             from backend.core.agent_engine import run_agentic_react_loop
-            cfg_model = str(load_voice_config().get("model") or "").strip()
-            model_name = (os.environ.get("UNLEASH_AGENT_MODEL") or cfg_model or "jarvis-qlora:latest").strip()
-            try:
-                from backend.core.privacy_mode import is_frontier_allowed
-                if is_frontier_allowed():
-                    from backend.core.gemini_client import gemini_available
-                    if gemini_available():
-                        model_name = "gemini-3.5-flash"
-            except Exception:
-                pass
+            env_agent_model = os.environ.get("UNLEASH_AGENT_MODEL", "").strip()
+            model_name = (env_agent_model or _get_active_voice_model() or "jarvis-qlora:latest").strip()
+            if not env_agent_model:
+                try:
+                    from backend.core.privacy_mode import is_frontier_allowed
+                    if is_frontier_allowed():
+                        from backend.core.gemini_client import gemini_available
+                        if gemini_available():
+                            model_name = "gemini-3.5-flash"
+                except Exception:
+                    pass
 
             res = run_agentic_react_loop(model=model_name, user_prompt=text, max_steps=12)
             summary = ""
@@ -937,13 +1155,18 @@ def dispatch_complex_background_task(text: str) -> str:
                 elif res.get("confirmation_required") or "approval" in summary.lower() or "action required" in summary.lower():
                     res_status = "awaiting_approval"
 
+            task_result_json = json.dumps({
+                "status": res_status,
+                "summary": summary[:600],
+                "model": model_name,
+            }, ensure_ascii=False)
             if task_id and _update_task_row is not None:
                 if res_status == "failed":
-                    _update_task_row(task_id, status="failed", current_step="Stopped on error")
+                    _update_task_row(task_id, status="failed", current_step="Stopped on error", result=task_result_json)
                 elif res_status == "awaiting_approval":
-                    _update_task_row(task_id, status="awaiting_approval", current_step="Awaiting confirmation")
+                    _update_task_row(task_id, status="awaiting_approval", current_step="Awaiting confirmation", result=task_result_json)
                 else:
-                    _update_task_row(task_id, status="completed", progress=100.0, current_step="Complete")
+                    _update_task_row(task_id, status="completed", progress=100.0, current_step="Complete", result=task_result_json)
 
             if res_status == "awaiting_approval":
                 with _APPROVAL_LOCK:
@@ -966,6 +1189,9 @@ def dispatch_complex_background_task(text: str) -> str:
                     short_summary = "I couldn't finish that multi-step task within the step limit."
                 else:
                     short_summary = summary[:240].replace("`", "")
+                with _BRAINSTORM_LOCK:
+                    if _BRAINSTORM_ACTIVE:
+                        _BRAINSTORM_HISTORY.append({"role": "assistant", "content": short_summary})
                 _DUPLEX_STATE = "SPEAKING"
                 speak_aloud(short_summary)
         except Exception as e:
@@ -985,9 +1211,32 @@ def handle_wake_activation(initial_command: str, recognizer, source):
     send_desktop_notification("Voice Assistant Active", "Listening for your directive...")
 
     def _execute_directive(text: str):
-        global _DUPLEX_STATE
+        global _DUPLEX_STATE, _BRAINSTORM_LAST_ACTIVE
         _DUPLEX_STATE = "THINKING"
         reply = ""
+        if _detect_brainstorm_enter(text):
+            start_brainstorm_session()
+            _append_brainstorm_turn("user", text)
+            try:
+                from backend.core.jarvis_executive import dispatch_brainstorm_turn
+                b_res = dispatch_brainstorm_turn(text, history=[], model=_get_active_voice_model())
+                reply = (b_res or {}).get("reply") or "Live brainstorming mode is on. What are we looking at?"
+            except Exception:
+                reply = "Live brainstorming mode is on. Talk naturally without repeating my name."
+            _append_brainstorm_turn("assistant", reply)
+            _DUPLEX_STATE = "SPEAKING"
+            try:
+                print(f"[Brainstorm Enter Replying]: '{reply[:120]}'")
+                speak_aloud(reply)
+                deadline = time.monotonic() + 10.0
+                while is_speaking() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                with _BRAINSTORM_LOCK:
+                    _BRAINSTORM_LAST_ACTIVE = time.monotonic()
+            finally:
+                _DUPLEX_STATE = "LISTENING"
+            return
+
         try:
             from backend.core.fast_path_router import try_fast_path_os_dispatch
             fast_res = try_fast_path_os_dispatch(text)
@@ -998,8 +1247,13 @@ def handle_wake_activation(initial_command: str, recognizer, source):
 
         if not reply:
             try:
-                res = dispatch_jarvis_executive_action(text)
-                if isinstance(res, dict) and res.get("reply"):
+                res = dispatch_jarvis_executive_action(text, model=_get_active_voice_model())
+                if isinstance(res, dict) and res.get("action") == "brainstorm_start":
+                    start_brainstorm_session()
+                    _append_brainstorm_turn("user", text)
+                    reply = res.get("reply") or "Live brainstorming mode is on."
+                    _append_brainstorm_turn("assistant", reply)
+                elif isinstance(res, dict) and res.get("reply"):
                     reply = res["reply"]
             except Exception as e:
                 print(f"[WakeWord Directive Error]: {e}")
@@ -1041,7 +1295,8 @@ def handle_wake_activation(initial_command: str, recognizer, source):
     except Exception as e:
         print(f"[WakeWord Notice]: {e}")
     finally:
-        _DUPLEX_STATE = "IDLE"
+        if not _BRAINSTORM_ACTIVE:
+            _DUPLEX_STATE = "IDLE"
 
 
 def start_native_wake_word_daemon(in_background: bool = True):
@@ -1066,6 +1321,8 @@ def start_native_wake_word_daemon(in_background: bool = True):
 def stop_native_wake_word_daemon():
     """Stops the native OS wake-word listener thread."""
     global _STOP_EVENT, _IS_LISTENING, _DUPLEX_STATE
+    if _BRAINSTORM_ACTIVE:
+        stop_brainstorm_session(reason="daemon_stop")
     _STOP_EVENT.set()
     _IS_LISTENING = False
     if _DUPLEX_STATE == "LISTENING":

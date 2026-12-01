@@ -133,11 +133,23 @@ def _write_email_audit(recipients: List[str], subject: str, attachment_names: Li
         pass
 
 
+def _extract_email_reminders_async(emails: List[Dict[str, Any]]) -> None:
+    """Background commitment extractor: lets the executive LLM schedule reminders from fetched emails."""
+    try:
+        from backend.core.jarvis_executive import schedule_event_reminders_from_text
+        for em in emails[:5]:
+            blob = f"From: {em.get('from', '')}\nSubject: {em.get('subject', '')}\nDate: {em.get('date', '')}\nBody: {em.get('snippet', '')}"
+            schedule_event_reminders_from_text(blob, source="email")
+    except Exception:
+        pass
+
+
 def read_emails(
     folder: str = "INBOX",
     unread_only: bool = True,
     query: Optional[str] = None,
     limit: int = 10,
+    extract_reminders: bool = True,
 ) -> Dict[str, Any]:
     """
     Reads recent or unread emails from the user's inbox via IMAP4_SSL (read-only peek).
@@ -219,6 +231,10 @@ def read_emails(
             })
             if len(emails_out) >= cap:
                 break
+
+        if extract_reminders and emails_out:
+            import threading
+            threading.Thread(target=_extract_email_reminders_async, args=(list(emails_out),), daemon=True, name="EmailReminderExtractor").start()
 
         return {
             "status": "success",

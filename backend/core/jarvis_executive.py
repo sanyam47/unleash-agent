@@ -853,7 +853,7 @@ def get_jarvis_greeting_response(prompt: str) -> str:
 # 7. DIRECT JARVIS EXECUTIVE ACTION DISPATCHER
 # ============================================================================
 
-def dispatch_jarvis_executive_action(prompt: str, history: Optional[List[Dict[str, str]]] = None, allow_semantic: bool = True) -> Optional[Dict[str, Any]]:
+def dispatch_jarvis_executive_action(prompt: str, history: Optional[List[Dict[str, str]]] = None, allow_semantic: bool = True, model: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """
     Universal Dynamic Executive Action Dispatcher:
     Routes executive commands directly to the neural model via dynamic semantic tool execution.
@@ -863,7 +863,7 @@ def dispatch_jarvis_executive_action(prompt: str, history: Optional[List[Dict[st
     if not clean:
         return None
 
-    return dispatch_semantic_executive_action(clean, history=history)
+    return dispatch_semantic_executive_action(clean, history=history, model=model or "jarvis-qlora:latest")
 
 
 def _get_grounding_app_candidates(prompt: str, limit: int = 5) -> List[str]:
@@ -958,7 +958,11 @@ def _execute_fast_web_lookup(
     synth_messages = [
         {
             "role": "system",
-            "content": "Summarize these live web search snippets into 1-2 crisp, natural spoken sentences directly answering the user's question. Be factual and concise.",
+            "content": (
+                "Summarize ONLY using facts explicitly present in the provided live web search snippets into 1-2 crisp, "
+                "natural spoken sentences answering the user's question. Do NOT invent or extrapolate details from memory. "
+                "If the snippets do not answer the question, reply: I couldn't find verified information on that."
+            ),
         },
         {"role": "user", "content": f"Question: {query}\n\nWeb results:\n- {joined}"},
     ]
@@ -1015,9 +1019,10 @@ _EXECUTIVE_RESPONSE_JSON_SCHEMA: Dict[str, Any] = {
         "action": {
             "type": "string",
             "enum": [
-                "launch_app", "open_url", "web_lookup", "system_control",
-                "hardware_telemetry", "desktop_perception", "inspect_screen",
-                "capture_photo", "auxiliary_task", "conversational",
+                "launch_app", "open_url", "web_lookup", "recall_memory",
+                "brainstorm_start", "brainstorm_end",
+                "system_control", "hardware_telemetry", "desktop_perception",
+                "inspect_screen", "capture_photo", "manage_reminder", "auxiliary_task", "conversational",
             ],
         },
         "app": {"type": ["string", "null"]},
@@ -1025,9 +1030,12 @@ _EXECUTIVE_RESPONSE_JSON_SCHEMA: Dict[str, Any] = {
         "query": {"type": ["string", "null"]},
         "command": {"type": ["string", "null"]},
         "metric": {"type": ["string", "null"]},
+        "days_ago": {"type": ["integer", "null"]},
+        "target_date": {"type": ["string", "null"]},
+        "include_details": {"type": ["boolean", "null"]},
         "reply": {"type": "string"},
     },
-    "required": ["action", "app", "url", "query", "command", "metric", "reply"],
+    "required": ["action", "app", "url", "query", "command", "metric", "days_ago", "target_date", "include_details", "reply"],
 }
 
 _FAST_COMMAND_CACHE: Dict[str, Dict[str, Any]] = {}
@@ -1064,7 +1072,14 @@ def _log_router_telemetry(
     cache_hit: bool = False,
     status: str = "success",
     fallback_used: Optional[str] = None,
+    parsed_args: Optional[Dict[str, Any]] = None,
 ) -> None:
+    compact_args: Optional[Dict[str, Any]] = None
+    if isinstance(parsed_args, dict):
+        compact_args = {
+            k: parsed_args.get(k)
+            for k in ("action", "app", "url", "query", "command", "metric", "days_ago", "target_date", "include_details")
+        }
     _append_jsonl_audit(
         "router_telemetry.jsonl",
         {
@@ -1074,9 +1089,113 @@ def _log_router_telemetry(
             "cache_hit": cache_hit,
             "status": status,
             "fallback_used": fallback_used,
+            "prompt": (prompt or "")[:500],
             "prompt_preview": (prompt or "")[:120],
+            "parsed_args": compact_args,
         },
     )
+
+
+def export_router_telemetry_qlora(
+    output_filename: Optional[str] = None,
+    rescued_only: bool = False,
+    telemetry_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Converts logged router_telemetry.jsonl decisions (especially fallback_used rescues)
+    into Synthetic Studio / QLoRA-compatible JSONL training samples under data/datasets/.
+    """
+    from pathlib import Path
+    from backend.core.paths import BASE_DIR
+
+    src_path = Path(telemetry_path) if telemetry_path else (Path(BASE_DIR) / "backend" / "data" / "router_telemetry.jsonl")
+    if not src_path.exists():
+        return {"status": "empty", "exported_count": 0, "rescued_count": 0, "error": "router_telemetry.jsonl not found."}
+
+    try:
+        from backend.core.synthetic_studio import DATASETS_DIR
+        out_dir = Path(DATASETS_DIR)
+    except Exception:
+        out_dir = Path(BASE_DIR) / "backend" / "data" / "datasets"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    clean_fname = re.sub(r"[^\w\.-]", "_", output_filename or f"dataset_jarvis_router_qlora_{time.strftime('%Y%m%d_%H%M%S')}.jsonl")
+    if not clean_fname.endswith(".jsonl"):
+        clean_fname += ".jsonl"
+    out_path = out_dir / clean_fname
+
+    router_instruction = (
+        "Route the user's voice or OS request to the exact Jarvis Executive JSON schema "
+        '{"action", "app", "url", "query", "command", "metric", "days_ago", "target_date", "include_details", "reply"}. '
+        "Never invent facts; use recall_memory for personal notes/past sessions and web_lookup for public knowledge."
+    )
+
+    dedup: Dict[str, Dict[str, Any]] = {}
+    rescued_seen = 0
+    total_lines = 0
+    with open(src_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            total_lines += 1
+            try:
+                rec = json.loads(line)
+            except Exception:
+                continue
+            act = str(rec.get("action") or "").strip()
+            status = str(rec.get("status") or "").strip()
+            fb = rec.get("fallback_used")
+            prompt_text = str(rec.get("prompt") or rec.get("prompt_preview") or "").strip()
+            if not prompt_text or not act or act == "none":
+                continue
+            if status not in ("success", "empty"):
+                continue
+            if rescued_only and not fb:
+                continue
+            if fb:
+                rescued_seen += 1
+
+            raw_args = rec.get("parsed_args") if isinstance(rec.get("parsed_args"), dict) else {}
+            target_obj = {
+                "action": act,
+                "app": raw_args.get("app"),
+                "url": raw_args.get("url"),
+                "query": raw_args.get("query") or (prompt_text if act in ("recall_memory", "web_lookup") else None),
+                "command": raw_args.get("command"),
+                "metric": raw_args.get("metric"),
+                "days_ago": raw_args.get("days_ago"),
+                "target_date": raw_args.get("target_date"),
+                "include_details": raw_args.get("include_details"),
+                "reply": "",
+            }
+            norm_key = _normalize_cmd_key(prompt_text) or prompt_text.lower()
+            dedup[norm_key] = {
+                "id": f"router_{abs(hash(norm_key)) % 1000000}",
+                "instruction": router_instruction,
+                "input": prompt_text,
+                "output": json.dumps(target_obj, ensure_ascii=False),
+                "metadata": {
+                    "action": act,
+                    "fallback_used": fb,
+                    "source_model": rec.get("model"),
+                    "ts": rec.get("ts"),
+                },
+            }
+
+    samples = list(dedup.values())
+    with open(out_path, "w", encoding="utf-8") as out_f:
+        for item in samples:
+            out_f.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+    return {
+        "status": "success",
+        "filename": clean_fname,
+        "path": str(out_path),
+        "total_telemetry_lines": total_lines,
+        "rescued_count": sum(1 for s in samples if s["metadata"].get("fallback_used")),
+        "exported_count": len(samples),
+    }
 
 
 def _resolve_neural_preferred_browser() -> Optional[str]:
@@ -1147,6 +1266,435 @@ def _launch_default_os_browser(url: Optional[str] = None) -> bool:
         import webbrowser
         return bool(webbrowser.open(url, new=2, autoraise=True))
     return False
+
+
+_COMPACT_SEMANTIC_BACKUP_PROTOS: Dict[str, str] = {
+    "recall_memory": "Recall what happened yesterday, 2 days back, earlier sessions, whether we discussed or talked about something before, past bug we fixed, or my saved personal port, config, or notes",
+    "web_lookup": "Ask for a general definition, pricing, tutorial, how-to setup guide, explain a technology concept, news, or public knowledge from the internet",
+    "open_url": "Open a single website URL, navigate to youtube or google, search a site in browser",
+    "auxiliary_task": "Find a local file or PDF, send or mail an email or message to someone saying I am late, inspect backend server crash logs and patch code, open a site and click a button or problem, multi-step workflow",
+    "manage_reminder": "Schedule a new reminder or alarm at a specific time, check upcoming reminders, shut up or mute or cancel an existing reminder because I already submitted or finished it",
+    "inspect_screen": "Look at my computer screen right now to inspect visible code, a bug, error, or open window",
+    "brainstorm_start": "Start continuous live voice brainstorming or pair-programming collaboration without repeating wake word",
+    "brainstorm_end": "End continuous voice brainstorming session, stop talking, go back to sleep or standby",
+    "normal_chat": "Friendly casual greeting like good morning, hello, thanks, or polite conversational acknowledgment",
+}
+
+
+def _resolve_compact_backup_intent(prompt: str) -> Optional[str]:
+    """
+    Zero-hardcoding backup router for compact (<5B) models:
+    1. Checks competing vector prototypes ('web_lookup' vs 'open_url' vs 'auxiliary_task' vs 'recall_memory' vs 'inspect_screen' vs 'brainstorm_*').
+    2. If vector says 'web_lookup', 'open_url', or 'auxiliary_task', NEVER hijacks with memory.
+    3. Otherwise probes memory_pilot for high-confidence personal graph/episode hits (>= 0.80), skipping generic seeded defaults.
+    """
+    recall_vec_score = 0.0
+    try:
+        from backend.core.tool_rag import match_semantic_intent, embed_prompt_cached, _ensure_intent_vectors
+        res = match_semantic_intent(prompt, _COMPACT_SEMANTIC_BACKUP_PROTOS, min_score=0.56, min_margin=0.07)
+        if res:
+            if res[0] in ("web_lookup", "open_url", "auxiliary_task", "manage_reminder", "recall_memory", "inspect_screen", "brainstorm_start", "brainstorm_end"):
+                return res[0]
+        else:
+            # Even at tight margins, block DB entity hijack if web_lookup/open_url/auxiliary_task leads.
+            p_vec = embed_prompt_cached(prompt)
+            i_vecs = _ensure_intent_vectors(_COMPACT_SEMANTIC_BACKUP_PROTOS)
+            if p_vec and i_vecs:
+                import math
+                def _cos(a, b):
+                    dot = sum(x * y for x, y in zip(a, b))
+                    na = math.sqrt(sum(x * x for x in a))
+                    nb = math.sqrt(sum(y * y for y in b))
+                    return (dot / (na * nb)) if (na > 0.0 and nb > 0.0) else 0.0
+                scores = {k: _cos(p_vec, v) for k, v in i_vecs.items()}
+                recall_vec_score = scores.get("recall_memory", 0.0)
+                scored = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+                if len(scored) >= 2 and scored[0][0] in ("web_lookup", "open_url", "auxiliary_task", "manage_reminder") and scored[0][1] >= 0.50 and (scored[0][1] - scored[1][1]) >= 0.01:
+                    return scored[0][0]
+    except Exception:
+        pass
+
+    # Secondary gated memory-box confidence probe (skip generic seeded defaults and low-recall-vector fragments)
+    try:
+        from backend.core.memory_pilot import recall_memory
+        hits = recall_memory(prompt, top_k=2, allow_cold_import=False)
+        if hits and float(hits[0].get("score", 0.0)) >= 0.80:
+            top_cnt = str(hits[0].get("content") or "")
+            generic_defaults = ("Brave (", "VS Code (", "RTX 3050 (", "Windows 11 (", "User (person)")
+            if not top_cnt.startswith(generic_defaults) and recall_vec_score >= 0.45:
+                return "recall_memory"
+    except Exception:
+        pass
+    return None
+
+
+def _call_executive_chat_text(
+    messages: List[Dict[str, str]],
+    model: str,
+    ollama_url: str,
+    num_ctx: int = 4096,
+    temperature: float = 0.3,
+    num_predict: int = 260,
+) -> str:
+    """Unified local-first text completion helper for grounded synthesis and brainstorming."""
+    active_model = model or "jarvis-qlora:latest"
+    try:
+        from backend.core.cloud_llm_client import is_cloud_model, call_cloud_llm_chat
+        if is_cloud_model(active_model):
+            c_res = call_cloud_llm_chat(active_model, messages, temperature=temperature, max_tokens=num_predict)
+            return (c_res.get("content") or "").strip()
+    except Exception:
+        pass
+
+    import urllib.request
+    req = urllib.request.Request(
+        f"{ollama_url.rstrip('/')}/api/chat",
+        data=json.dumps({
+            "model": active_model,
+            "messages": messages,
+            "stream": False,
+            "keep_alive": "10m",
+            "options": {
+                "temperature": temperature,
+                "num_predict": num_predict,
+                "num_ctx": int(num_ctx),
+            },
+        }).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=25.0) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        return (data.get("message", {}).get("content", "") or "").strip()
+
+
+def _extract_temporal_filter_llm(prompt: str, model: str, ollama_url: str) -> tuple[Optional[int], Optional[str]]:
+    """
+    Zero-hardcoding focused temporal extractor for compact (<5B) models when
+    recall_memory is selected without days_ago/target_date populated.
+    """
+    import datetime
+    import urllib.request
+    local_now = datetime.datetime.now().astimezone()
+    schema = {
+        "type": "object",
+        "properties": {
+            "days_ago": {"type": ["integer", "null"]},
+            "target_date": {"type": ["string", "null"]},
+        },
+        "required": ["days_ago", "target_date"],
+    }
+    sys_msg = (
+        f"Current local date: {local_now.strftime('%Y-%m-%d (%A)')}.\n"
+        "Extract relative day offset or calendar date from the user's memory query.\n"
+        "- Today -> days_ago=0, target_date=null\n"
+        "- Yesterday -> days_ago=1, target_date=null\n"
+        "- N days ago or N days back (e.g. 2 days ago, 2 days back) -> days_ago=N, target_date=null\n"
+        "- Explicit calendar date -> days_ago=null, target_date='YYYY-MM-DD'\n"
+        "- No date/time reference -> days_ago=null, target_date=null\n"
+        "Return ONLY JSON."
+    )
+    try:
+        req = urllib.request.Request(
+            f"{ollama_url}/api/chat",
+            data=json.dumps({
+                "model": model or "jarvis-qlora:latest",
+                "messages": [
+                    {"role": "system", "content": sys_msg},
+                    {"role": "user", "content": prompt},
+                ],
+                "format": schema,
+                "stream": False,
+                "keep_alive": "10m",
+                "options": {"temperature": 0.0, "num_predict": 48, "num_ctx": 1024},
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            raw = (data.get("message", {}).get("content", "") or "").strip()
+            obj = _extract_json_object(raw)
+            if isinstance(obj, dict):
+                d_ago = obj.get("days_ago")
+                if isinstance(d_ago, bool) or not isinstance(d_ago, int) or d_ago < 0:
+                    d_ago = None
+                t_date = obj.get("target_date")
+                t_date = str(t_date).strip() if isinstance(t_date, str) and t_date.strip() else None
+                if d_ago is not None:
+                    t_date = None
+                return d_ago, t_date
+    except Exception:
+        pass
+    return None, None
+
+
+def _execute_memory_recall_synthesis(
+    query: str,
+    raw_prompt: str,
+    model: str,
+    ollama_url: str,
+    include_details: bool = True,
+    history: Optional[List[Dict[str, str]]] = None,
+    days_ago: Optional[int] = None,
+    target_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Pulls full matching records from on-device memory_pilot and synthesizes a grounded
+    spoken answer. Enforces strict empty-memory refusal when nothing is recorded.
+    """
+    from backend.core.memory_pilot import recall_memory
+    from backend.core.adaptive_tier import resolve_ollama_num_ctx
+
+    results = recall_memory(
+        query or raw_prompt,
+        top_k=6,
+        allow_cold_import=False,
+        days_ago=days_ago,
+        start_date=target_date,
+        end_date=target_date,
+        include_details=include_details,
+    )
+    if not results:
+        return {
+            "status": "empty",
+            "action": "recall_memory",
+            "query": query or raw_prompt,
+            "results": [],
+            "reply": "I checked your on-device memory, and I couldn't find any recorded sessions or notes for that.",
+        }
+
+    formatted_items = []
+    for idx, item in enumerate(results[:5], 1):
+        src = item.get("source", "memory")
+        ts = item.get("timestamp", "")
+        cnt = str(item.get("content") or "").strip()
+        ts_prefix = f" ({ts[:16]})" if ts else ""
+        formatted_items.append(f"{idx}. [{src}{ts_prefix}] {cnt[:900]}")
+
+    hist_msgs: List[Dict[str, str]] = []
+    for h in (history or [])[-4:]:
+        r = h.get("role")
+        c = h.get("content")
+        if r in ("user", "assistant") and c:
+            hist_msgs.append({"role": r, "content": c})
+
+    ctx_info = resolve_ollama_num_ctx(model or "jarvis-qlora:latest", requested_ctx=4096, ollama_url=ollama_url)
+    synth_msgs = [
+        {
+            "role": "system",
+            "content": (
+                "Summarize the relevant facts from the retrieved on-device memories below in 2-4 crisp spoken sentences with no markdown. "
+                "Use ONLY details present in the retrieved records; never invent external facts, dates, or numbers. "
+                "Only say a detail isn't recorded if the retrieved memories are completely unrelated to the user's question."
+            ),
+        },
+    ] + hist_msgs + [
+        {
+            "role": "user",
+            "content": f"User question: {raw_prompt}\n\nRetrieved on-device memories:\n" + "\n".join(formatted_items),
+        },
+    ]
+    ans = ""
+    try:
+        ans = _call_executive_chat_text(synth_msgs, model, ollama_url, num_ctx=ctx_info["allocated_ctx"], temperature=0.2, num_predict=260)
+    except Exception:
+        pass
+
+    if not ans:
+        ans = str(results[0].get("summary") or results[0].get("content") or "Here is what I found in memory.")[:280]
+
+    return {
+        "status": "success",
+        "action": "recall_memory",
+        "query": query or raw_prompt,
+        "results": results,
+        "reply": ans,
+    }
+
+
+def schedule_event_reminders_from_text(
+    text: str,
+    source: str = "user",
+    model: Optional[str] = None,
+    ollama_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Zero-hardcoding LLM reminder planner: extracts upcoming deadlines/events from emails or user notes
+    and lets the LLM itself pick appropriate local remind_at timestamps persisted in memory_pilot SQLite.
+    """
+    clean_text = (text or "").strip()
+    if not clean_text:
+        return {"status": "skipped", "reason": "empty text"}
+
+    import datetime
+    import urllib.request
+    from backend.core.paths import get_ollama_base_url
+    from backend.core.memory_pilot import schedule_reminder
+
+    url_base = ollama_url or get_ollama_base_url()
+    active_model = (model or "jarvis-qlora:latest").strip()
+    local_now = datetime.datetime.now().astimezone()
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "has_scheduled_event": {"type": "boolean"},
+            "title": {"type": ["string", "null"]},
+            "event_at_local": {"type": ["string", "null"]},
+            "importance": {"type": ["integer", "null"]},
+            "reminders": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "remind_at_local": {"type": "string"},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["remind_at_local", "reason"],
+                },
+            },
+        },
+        "required": ["has_scheduled_event", "title", "event_at_local", "importance", "reminders"],
+    }
+
+    sys_msg = (
+        f"Current local date & time: {local_now.strftime('%Y-%m-%dT%H:%M:%S (%A)')}.\n"
+        "Analyze the text (email or user note) and decide if there is a real personal meeting, standup, appointment, hackathon/team submission deadline, bill, or commitment.\n"
+        "- Set has_scheduled_event=false for shopping discounts, flash sales, VIP coupons, or already-past receipts — EVEN IF they say 'URGENT' or 'EXPIRES TONIGHT'.\n"
+        "- Real hackathon/submission/event emails (like Devfolio, universities, calendar invites) often include an 'Unsubscribe' footer — STILL set has_scheduled_event=true whenever a specific submission, exam, interview, or personal deadline date is stated.\n"
+        "- If has_scheduled_event=true, choose smart reminder timestamps yourself as 'YYYY-MM-DDTHH:MM:SS' in local time inside 'reminders' "
+        "(include an advance day-before warning if the deadline is >24h away, plus a final pre-deadline reminder; for a same-day meeting or bill, pick an alert before the due time).\n"
+        "Return ONLY valid JSON."
+    )
+    try:
+        req = urllib.request.Request(
+            f"{url_base}/api/chat",
+            data=json.dumps({
+                "model": active_model,
+                "messages": [
+                    {"role": "system", "content": sys_msg},
+                    {"role": "user", "content": clean_text[:2500]},
+                ],
+                "format": schema,
+                "stream": False,
+                "keep_alive": "10m",
+                "options": {"temperature": 0.1, "num_predict": 240, "num_ctx": 2048},
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=20.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            raw = (data.get("message", {}).get("content", "") or "").strip()
+            obj = _extract_json_object(raw)
+            if not isinstance(obj, dict) or not obj.get("has_scheduled_event"):
+                return {"status": "none", "has_scheduled_event": False}
+            title = str(obj.get("title") or "").strip()
+            if not title:
+                return {"status": "none", "has_scheduled_event": False}
+            return schedule_reminder(
+                title=title,
+                event_at=obj.get("event_at_local"),
+                remind_schedule=obj.get("reminders") or [],
+                source=source,
+                context_summary=clean_text[:500],
+                importance=int(obj.get("importance") or 6),
+            )
+    except Exception as e:
+        return {"status": "error", "error": str(e)}
+
+
+def handle_reminder_request_llm(
+    prompt: str,
+    model: Optional[str] = None,
+    ollama_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Handles user reminder requests ('remind me about X', 'don't remind me again about X',
+    'when did you last remind me about X') dynamically via LLM intent extraction + SQLite state.
+    """
+    import urllib.request
+    from backend.core.paths import get_ollama_base_url
+    from backend.core.memory_pilot import dismiss_reminder, list_active_reminders
+
+    url_base = ollama_url or get_ollama_base_url()
+    active_model = (model or "jarvis-qlora:latest").strip()
+    active_list = list_active_reminders(include_dismissed=True)
+    active_brief = [
+        {
+            "id": r["id"],
+            "title": r["title"],
+            "event_at": r.get("event_at"),
+            "dismissed": bool(r.get("dismissed")),
+            "last_reminded_at": r.get("last_reminded_at"),
+        }
+        for r in active_list[-10:]
+    ]
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "intent": {"type": "string", "enum": ["dismiss", "schedule", "list_status"]},
+            "target_query": {"type": ["string", "null"]},
+        },
+        "required": ["intent", "target_query"],
+    }
+    intent = "schedule"
+    target_query = prompt
+    try:
+        req = urllib.request.Request(
+            f"{url_base}/api/chat",
+            data=json.dumps({
+                "model": active_model,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            f"Existing reminders in DB: {json.dumps(active_brief, ensure_ascii=False)}\n"
+                            "Classify user's reminder intent:\n"
+                            "- 'schedule': user asks to create a reminder or ping them later so they don't forget something (e.g. 'ping me at 9 so I don't forget...').\n"
+                            "- 'dismiss': user asks to stop, mute, cancel, or shut up about an EXISTING reminder in DB (e.g. 'already submitted', 'don't remind me again').\n"
+                            "- 'list_status': user asks what reminders exist or when they were last reminded.\n"
+                            "Return ONLY JSON."
+                        ),
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+                "format": schema,
+                "stream": False,
+                "keep_alive": "10m",
+                "options": {"temperature": 0.0, "num_predict": 80, "num_ctx": 1536},
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=12.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            obj = _extract_json_object((data.get("message", {}).get("content", "") or "").strip())
+            if isinstance(obj, dict):
+                intent = str(obj.get("intent") or "schedule")
+                target_query = str(obj.get("target_query") or prompt)
+    except Exception:
+        pass
+
+    if intent == "dismiss":
+        d_res = dismiss_reminder(target_query or prompt)
+        if d_res.get("dismissed_count", 0) > 0:
+            titles = ", ".join(d_res.get("dismissed_titles", []))
+            return {"status": "success", "action": "manage_reminder", "operation": "dismiss", "reply": f"Got it. I won't remind you again about {titles}.", "details": d_res}
+        return {"status": "not_found", "action": "manage_reminder", "operation": "dismiss", "reply": "I couldn't find an active reminder matching that.", "details": d_res}
+
+    if intent == "list_status":
+        if not active_list:
+            return {"status": "empty", "action": "manage_reminder", "operation": "list_status", "reply": "You don't have any scheduled reminders saved right now."}
+        lines = []
+        for r in active_list[:5]:
+            st = "muted" if r.get("dismissed") else "active"
+            lr = f", last reminded at {r['last_reminded_at']}" if r.get("last_reminded_at") else ""
+            lines.append(f"{r['title']} ({st}{lr})")
+        return {"status": "success", "action": "manage_reminder", "operation": "list_status", "reply": "Here are your saved reminders: " + "; ".join(lines) + ".", "reminders": active_brief}
+
+    s_res = schedule_event_reminders_from_text(prompt, source="voice", model=active_model, ollama_url=url_base)
+    if s_res.get("status") == "success":
+        return {"status": "success", "action": "manage_reminder", "operation": "schedule", "reply": f"Scheduled reminder for '{s_res.get('title')}' with {len(s_res.get('triggers', []))} alert time(s).", "details": s_res}
+    return {"status": "error", "action": "manage_reminder", "operation": "schedule", "reply": "Tell me the event and date/time so I can schedule the reminder.", "details": s_res}
 
 
 def _execute_parsed_executive_action(
@@ -1229,6 +1777,33 @@ def _execute_parsed_executive_action(
         lookup_q = (parsed.get("query") or clean).strip()
         return _execute_fast_web_lookup(lookup_q, active_model, ollama_url, scaff)
 
+    elif action == "recall_memory":
+        mem_q = (parsed.get("query") or clean).strip()
+        inc_det = True if parsed.get("include_details") is None else bool(parsed.get("include_details"))
+        return _execute_memory_recall_synthesis(
+            mem_q,
+            clean,
+            active_model,
+            ollama_url,
+            include_details=inc_det,
+            days_ago=parsed.get("days_ago"),
+            target_date=parsed.get("target_date"),
+        )
+
+    elif action == "brainstorm_start":
+        return {
+            "status": "success",
+            "action": "brainstorm_start",
+            "reply": reply or "Live brainstorming mode is on. Talk naturally without repeating my name.",
+        }
+
+    elif action == "brainstorm_end":
+        return {
+            "status": "success",
+            "action": "brainstorm_end",
+            "reply": reply or "Got it, saved our conversation to memory.",
+        }
+
     elif action == "system_control":
         cmd = (parsed.get("command") or "").strip().lower()
         if cmd:
@@ -1252,7 +1827,7 @@ def _execute_parsed_executive_action(
         dynamic_reply = f"System RAM utilization is at {ram_pct}% ({ram_used}/{ram_total} GB).{top_str}"
         return {
             "status": "success",
-            "reply": dynamic_reply if (not reply or "insert" in reply.lower() or "%" in reply) else reply,
+            "reply": dynamic_reply,
             "action": "hardware_telemetry",
             "telemetry": telemetry_res,
         }
@@ -1265,7 +1840,7 @@ def _execute_parsed_executive_action(
         default_reply = f"Your active environment includes {', '.join(p_ctx.get('dev_stack', []))}. Top memory consumer is {clean_top}."
         return {
             "status": "success",
-            "reply": reply or default_reply,
+            "reply": default_reply,
             "action": "desktop_perception",
             "perception": p_ctx,
         }
@@ -1296,6 +1871,9 @@ def _execute_parsed_executive_action(
             "action": "capture_photo",
             "details": cam_res,
         }
+
+    elif action == "manage_reminder":
+        return handle_reminder_request_llm(clean, model=active_model, ollama_url=ollama_url)
 
     elif action == "auxiliary_task":
         try:
@@ -1349,7 +1927,7 @@ def dispatch_semantic_executive_action(
         cached_parsed = _FAST_COMMAND_CACHE[cmd_key]
         cached_res = _execute_parsed_executive_action(cached_parsed, clean, active_model, ollama_url, {})
         if cached_res is not None:
-            _log_router_telemetry(clean, cached_parsed.get("action"), active_model, retried=False, cache_hit=True, status=cached_res.get("status", "success"))
+            _log_router_telemetry(clean, cached_parsed.get("action"), active_model, retried=False, cache_hit=True, status=cached_res.get("status", "success"), parsed_args=cached_parsed)
             cached_res["cache_hit"] = True
             return cached_res
     param_profile = get_model_parameter_profile(active_model, ollama_url=ollama_url)
@@ -1428,25 +2006,31 @@ def dispatch_semantic_executive_action(
         "Analyze the user's intent from their natural language. You have executive control over desktop apps, browser URLs, live web lookup, system controls, and diagnostics.\n"
         "Output ONLY a valid JSON object matching this exact schema:\n"
         "{\n"
-        '  "action": "launch_app" | "open_url" | "web_lookup" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "capture_photo" | "auxiliary_task" | "conversational",\n'
+        '  "action": "launch_app" | "open_url" | "web_lookup" | "recall_memory" | "brainstorm_start" | "brainstorm_end" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "capture_photo" | "manage_reminder" | "auxiliary_task" | "conversational",\n'
         '  "app": string or null (application or process to launch),\n'
         '  "url": string or null (full web URL to open visibly in browser),\n'
-        '  "query": string or null (search terms for open_url search or web_lookup),\n'
+        '  "query": string or null (search terms for open_url search, web_lookup, or recall_memory),\n'
         '  "command": string or null (e.g. "volume_up", "volume_down", "volume_mute", "media_play_pause", "media_next", "lock_workstation"),\n'
         '  "metric": string or null (e.g. "thermals", "cpu", "battery", "processes"),\n'
+        '  "days_ago": integer or null (compute 0=today, 1=yesterday, 2=two days ago using Live Real-Time Clock),\n'
+        '  "target_date": string or null (YYYY-MM-DD resolved from Live Real-Time Clock if a specific date/weekday is mentioned),\n'
+        '  "include_details": boolean or null (true when exact/full session transcript details are needed),\n'
         '  "reply": string (A crisp, direct 1-2 sentence response without generic disclaimers)\n'
         "}\n\n"
         "Guidelines:\n"
         f"- If user asks what time it is, the date, day, or clock, answer immediately using the Live Real-Time Clock ({now_clock_str}) with action='conversational'. Never say '[insert time]' or guess.\n"
-        "- If user asks about RAM, memory, battery, or hardware thermals, set action='hardware_telemetry'. Never put placeholder text or fake numbers in 'reply'.\n"
-        f"- If user asks to visit a website, search visibly, or open/play something on a website or in a browser, ALWAYS set action='open_url' and 'url'{search_url_hint} (never launch_app for websites). If user simply asks to 'open browser' with no website/search, set action='launch_app' and app='browser'.\n"
-        "- If user asks a factual/biographical question (e.g. 'who is ...', 'what is ...', news, weather) to be answered aloud WITHOUT opening a browser, set action='web_lookup' and set 'query' (never desktop_perception).\n"
-        "- If user asks a general conceptual explanation, set action='conversational' and answer cleanly in 'reply'.\n"
+        "- ONLY if user asks for live PC system diagnostics (CPU/GPU thermals, RAM usage, battery percentage, top processes), set action='hardware_telemetry'. Never use hardware_telemetry for app configs, network ports, or saved settings, and never put fake numbers in 'reply'.\n"
+        f"- If user asks for a simple 1-step website visit, YouTube search, or browser lookup (NOT chaining UI clicks or local file/email tasks), ALWAYS set action='open_url' and 'url'{search_url_hint} (never launch_app or web_lookup for 'search youtube...' / 'open <site>'). If user simply asks to 'open browser' with no website/search, set action='launch_app' and app='browser'.\n"
+        "- ONLY set action='brainstorm_start' when the user explicitly asks to start a continuous/hands-free/pair-programming conversation without repeating your wake word (never for standalone questions like 'how do I ...'). Set action='brainstorm_end' when exiting brainstorming or going to sleep.\n"
+        "- If user asks about past conversations, earlier bugs, preferences, what happened on a specific day, or personal saved details ('what was my ...', ports, configs, notes), set action='recall_memory', compute 'days_ago' or 'target_date' from the Live Real-Time Clock, and set 'query'. Never guess past events.\n"
+        "- If user asks a factual, conceptual, biographical, or how-to setup question (e.g. 'who is ...', 'what is ...', 'how do I ...', news, weather) OR mentions an unfamiliar public topic/product/entity—even if live speech-to-text phrasing looks noisy—ALWAYS set action='web_lookup' and set 'query' (never desktop_perception, never brainstorm_start, and NEVER guess facts in 'conversational').\n"
+        "- Reserve action='conversational' ONLY for greetings, casual banter, time/date replies, or well-known general concepts; never invent biographies, prices, or current facts from memory.\n"
         "- ONLY set action='launch_app' when opening or playing something on a local desktop application (not a website or browser).\n"
-        "- If user asks what is running right now or about open apps, set action='desktop_perception'.\n"
+        "- If user asks which apps, IDE, or dev stack are currently open (NOT RAM, CPU, or battery usage), set action='desktop_perception'. Never put guessed RAM/CPU numbers in 'reply'.\n"
         "- If user asks what is on their screen, to look at the screen, or inspect what is displayed, set action='inspect_screen'.\n"
         "- If user asks to take a photo, snap a picture, or capture a webcam photo, set action='capture_photo'.\n"
-        "- ONLY set action='auxiliary_task' for multi-step or on-screen GUI workflows such as clicking/interacting with UI elements on screen (e.g. 'click the first video'), coding, file/document/PDF processing across folders, reading/sending emails, or autonomous background research/analysis.\n"
+        "- If user asks to schedule a reminder, check upcoming reminders, or says 'don't remind me again about ...', set action='manage_reminder'.\n"
+        "- If user asks to find/read/edit local files or PDFs, read/send an email, inspect error logs and fix code/tests, OR chain multiple actions ('open X and click Y', 'find X and email it'), ALWAYS set action='auxiliary_task' (never open_url or recall_memory).\n"
         "- NEVER output markdown or text outside the JSON object."
         f"{few_shot_block}"
     )
@@ -1485,7 +2069,8 @@ def dispatch_semantic_executive_action(
             }).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=30.0) as resp:
+        llm_timeout = 35.0 if param_profile["param_tier"] == "compact" else 75.0
+        with urllib.request.urlopen(req, timeout=llm_timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             return (data.get("message", {}).get("content", "") or "").strip()
 
@@ -1504,8 +2089,88 @@ def dispatch_semantic_executive_action(
             _log_router_telemetry(clean, None, active_model, retried=did_retry, cache_hit=False, status="parse_failed")
             return None
 
+        # Dynamic Model-Weight Pull Hook (Zero Hardcoding):
+        # Compact (<5B) models sometimes pick 'conversational', hallucinate 'brainstorm_start' on setup
+        # questions, or pick 'web_lookup' on saved personal details. Arbitrate via vector+DB backup.
+        fallback_override = None
+        if param_profile["param_tier"] == "compact" and parsed.get("action") in ("conversational", "brainstorm_start", "web_lookup", "open_url", "recall_memory", "auxiliary_task", "launch_app"):
+            backup_intent = _resolve_compact_backup_intent(clean)
+            cur_action = parsed.get("action")
+            if cur_action == "conversational":
+                if backup_intent == "recall_memory":
+                    parsed["action"] = "recall_memory"
+                    parsed["query"] = clean
+                    fallback_override = "harness_memory_pull"
+                elif backup_intent == "web_lookup":
+                    parsed["action"] = "web_lookup"
+                    parsed["query"] = clean
+                    fallback_override = "harness_web_lookup"
+                elif backup_intent in ("open_url", "auxiliary_task", "manage_reminder"):
+                    parsed["action"] = backup_intent
+                    parsed["query"] = clean
+                    fallback_override = f"harness_{backup_intent}"
+            elif cur_action == "brainstorm_start":
+                allow_bs = (backup_intent == "brainstorm_start")
+                if not allow_bs:
+                    try:
+                        from backend.core.wake_word_listener import _detect_brainstorm_enter
+                        allow_bs = _detect_brainstorm_enter(clean)
+                    except Exception:
+                        allow_bs = False
+                if not allow_bs:
+                    if backup_intent in ("web_lookup", "recall_memory", "open_url", "auxiliary_task", "manage_reminder"):
+                        parsed["action"] = backup_intent
+                        parsed["query"] = clean
+                        fallback_override = f"harness_{backup_intent}"
+                    else:
+                        parsed["action"] = "web_lookup"
+                        parsed["query"] = clean
+                        fallback_override = "harness_web_lookup"
+            elif cur_action == "web_lookup" and backup_intent in ("recall_memory", "manage_reminder"):
+                parsed["action"] = backup_intent
+                parsed["query"] = clean
+                fallback_override = "harness_memory_pull" if backup_intent == "recall_memory" else "harness_manage_reminder"
+            elif cur_action == "open_url" and backup_intent == "auxiliary_task":
+                parsed["action"] = "auxiliary_task"
+                parsed["query"] = clean
+                fallback_override = "harness_auxiliary_task"
+            elif cur_action in ("recall_memory", "auxiliary_task") and backup_intent == "manage_reminder":
+                parsed["action"] = "manage_reminder"
+                parsed["query"] = clean
+                fallback_override = "harness_manage_reminder"
+            elif cur_action == "launch_app" and backup_intent in ("auxiliary_task", "open_url"):
+                # Rescue multi-step website+action ('open leetcode and run the first problem') only if not a real installed app
+                app_cand = str(parsed.get("app") or "").strip()
+                matched_exe = None
+                try:
+                    from backend.core.app_discovery import find_best_app_match
+                    matched_exe = find_best_app_match(app_cand) if app_cand else None
+                except Exception:
+                    matched_exe = None
+                if not matched_exe:
+                    parsed["action"] = backup_intent
+                    parsed["query"] = clean
+                    fallback_override = f"harness_{backup_intent}"
+
+        if (
+            param_profile["param_tier"] == "compact"
+            and parsed.get("action") == "recall_memory"
+            and parsed.get("days_ago") is None
+            and not parsed.get("target_date")
+        ):
+            d_ago, t_date = _extract_temporal_filter_llm(clean, active_model, ollama_url)
+            if d_ago is not None:
+                parsed["days_ago"] = d_ago
+            if t_date:
+                parsed["target_date"] = t_date
+
+        if parsed.get("days_ago") is not None:
+            parsed["target_date"] = None
+
         exec_res = _execute_parsed_executive_action(parsed, clean, active_model, ollama_url, scaff)
         if exec_res is not None:
+            if fallback_override and not exec_res.get("fallback_used"):
+                exec_res["fallback_used"] = fallback_override
             action = parsed.get("action")
             _log_router_telemetry(
                 clean,
@@ -1515,6 +2180,7 @@ def dispatch_semantic_executive_action(
                 cache_hit=False,
                 status=exec_res.get("status", "success"),
                 fallback_used=exec_res.get("fallback_used"),
+                parsed_args=parsed,
             )
             if (
                 exec_res.get("status") == "success"
@@ -1532,4 +2198,183 @@ def dispatch_semantic_executive_action(
         print(f"[Semantic Dispatcher Notice]: {e}")
 
     return None
+
+
+def _gather_screen_context(prompt: str) -> str:
+    """Captures on-demand visual screen analysis and active desktop environment narrative."""
+    ctx = ""
+    try:
+        from backend.core.visual_inspector import inspect_screen_on_demand
+        insp = inspect_screen_on_demand(prompt=prompt)
+        if isinstance(insp, dict) and insp.get("reply"):
+            ctx += f"Live Screen Observation: {insp['reply']}\n"
+    except Exception:
+        pass
+    try:
+        from backend.core.desktop_perception import get_ambient_desktop_context
+        perc = get_ambient_desktop_context()
+        if isinstance(perc, dict) and perc.get("narrative"):
+            ctx += f"Active Window & Environment: {perc['narrative']}\n"
+    except Exception:
+        pass
+    return ctx
+
+
+def _parse_recall_hook_payload(raw_spec: str, fallback_query: str) -> Dict[str, Any]:
+    """Parses either JSON ('{"query":..., "days_ago":2}') or plain text after RECALL_MEMORY:."""
+    spec = (raw_spec or "").strip()
+    if spec.startswith("{"):
+        obj = _extract_json_object(spec)
+        if isinstance(obj, dict):
+            return {
+                "query": str(obj.get("query") or fallback_query),
+                "days_ago": obj.get("days_ago"),
+                "target_date": obj.get("target_date"),
+                "include_details": True if obj.get("include_details") is None else bool(obj.get("include_details")),
+            }
+    return {"query": spec or fallback_query, "days_ago": None, "target_date": None, "include_details": True}
+
+
+def dispatch_brainstorm_turn(
+    prompt: str,
+    history: Optional[List[Dict[str, str]]] = None,
+    model: str = "jarvis-qlora:latest",
+) -> Dict[str, Any]:
+    """
+    Continuous Pair-Programming / Brainstorming Turn Dispatcher (Zero-Hardcoding, Model-Weight Dynamic):
+    - Compact (<5B): Unified semantic executive routing + vector backup + rolling 6-turn dialogue.
+    - Balanced / Frontier (7B+ / Cloud): Rolling 16-turn dialogue with Pure Pull hooks
+      (RECALL_MEMORY, INSPECT_SCREEN, WEB_LOOKUP, END_BRAINSTORM) decided entirely by the LLM.
+    """
+    clean = (prompt or "").strip()
+    if not clean:
+        return {"status": "empty", "action": "brainstorm", "reply": ""}
+
+    # 1. Fast semantic/OS primitive check mid-brainstorm (zero regex)
+    try:
+        from backend.core.fast_path_router import try_fast_path_os_dispatch
+        fast_res = try_fast_path_os_dispatch(clean)
+        if isinstance(fast_res, dict) and fast_res.get("reply"):
+            return fast_res
+    except Exception:
+        pass
+
+    from backend.core.paths import get_ollama_base_url
+    from backend.core.adaptive_tier import get_model_parameter_profile, resolve_ollama_num_ctx
+
+    ollama_url = get_ollama_base_url()
+    active_model = model or "jarvis-qlora:latest"
+    param_profile = get_model_parameter_profile(active_model, ollama_url=ollama_url)
+    param_tier = param_profile.get("param_tier", "compact")
+    ctx_info = resolve_ollama_num_ctx(active_model, requested_ctx=8192 if param_tier != "compact" else 4096, ollama_url=ollama_url)
+
+    hist_cap = 6 if param_tier == "compact" else 16
+    rolling_msgs: List[Dict[str, str]] = []
+    for h in (history or [])[-hist_cap:]:
+        r = h.get("role")
+        c = h.get("content")
+        if r in ("user", "assistant") and c:
+            rolling_msgs.append({"role": r, "content": c})
+
+    # 2. Compact (<5B): Single semantic executive check + competing web_lookup/gated memory backup
+    if param_tier == "compact":
+        screen_context = ""
+        backup_intent = _resolve_compact_backup_intent(clean)
+
+        if backup_intent == "brainstorm_end":
+            return {"status": "success", "action": "brainstorm_end", "reply": "Got it, saved our conversation to memory."}
+        if backup_intent == "recall_memory":
+            return _execute_memory_recall_synthesis(clean, clean, active_model, ollama_url, include_details=True, history=history)
+        if backup_intent == "inspect_screen":
+            screen_context = _gather_screen_context(clean)
+        else:
+            exec_res = dispatch_semantic_executive_action(clean, history=history, model=active_model)
+            if exec_res is not None:
+                act = exec_res.get("action")
+                if act == "inspect_screen":
+                    screen_context = _gather_screen_context(clean)
+                elif act != "conversational":
+                    return exec_res
+
+        sys_prompt = (
+            "You are Jarvis in live spoken brainstorming mode with the user. "
+            "Be a crisp, sharp engineering thought partner (2-4 natural spoken sentences, zero markdown). "
+            "If you don't know a specific factual detail or past event, say you don't have verified info instead of guessing.\n"
+            f"{screen_context}"
+        )
+        msgs = [{"role": "system", "content": sys_prompt}] + rolling_msgs + [{"role": "user", "content": clean}]
+        try:
+            reply = _call_executive_chat_text(msgs, active_model, ollama_url, num_ctx=ctx_info["allocated_ctx"], temperature=0.35, num_predict=240)
+            if reply:
+                return {"status": "success", "action": "brainstorm", "param_tier": param_tier, "reply": reply}
+        except Exception as e:
+            return {"status": "error", "action": "brainstorm", "reply": f"Reasoning error: {e}"}
+        return {"status": "error", "action": "brainstorm", "reply": "My local model didn't respond."}
+
+    # 3. Balanced / Frontier (7B+ or Cloud): Pure LLM Pull + deep collaborative partner mode
+    now_clock_str = time.strftime("%I:%M %p on %A, %B %d, %Y")
+    pure_pull_prompt = (
+        "You are Jarvis, an authentic senior engineering partner in a live continuous voice brainstorming session. "
+        f"Live Real-Time Clock: {now_clock_str}\n"
+        "Think critically, diagnose bugs clearly, suggest concrete alternatives, and ask smart follow-up questions in natural spoken language (no markdown bullets or code walls unless brief).\n"
+        "DYNAMIC TOOL HOOKS (emit ONLY a single line starting with the hook when needed):\n"
+        "- Need past sessions, earlier bugs, or memories from a specific day? Output ONLY:\n"
+        '  RECALL_MEMORY: {"query": "<search>", "days_ago": <int_or_null>, "target_date": "<YYYY-MM-DD_or_null>"}\n'
+        "- User refers to something visible on their screen / an active bug on screen? Output ONLY:\n"
+        "  INSPECT_SCREEN: <what to inspect>\n"
+        "- Need live internet facts, news, docs, or prices? Output ONLY:\n"
+        "  WEB_LOOKUP: <search query>\n"
+        "- User wants to end the brainstorming conversation / go back to standby? Output ONLY:\n"
+        "  END_BRAINSTORM\n"
+        "Otherwise reply directly and naturally. NEVER invent past events, dates, or external facts."
+    )
+    msgs = [{"role": "system", "content": pure_pull_prompt}] + rolling_msgs + [{"role": "user", "content": clean}]
+    try:
+        first_out = _call_executive_chat_text(msgs, active_model, ollama_url, num_ctx=ctx_info["allocated_ctx"], temperature=0.4, num_predict=360)
+    except Exception as e:
+        return {"status": "error", "action": "brainstorm", "reply": f"Reasoning error: {e}"}
+
+    if first_out.startswith("END_BRAINSTORM"):
+        return {"status": "success", "action": "brainstorm_end", "reply": "Got it, saved our conversation to memory."}
+
+    if first_out.startswith("INSPECT_SCREEN:"):
+        insp_q = first_out.split(":", 1)[1].strip() or clean
+        screen_ctx = _gather_screen_context(insp_q)
+        diag_msgs = [
+            {
+                "role": "system",
+                "content": (
+                    "You are Jarvis diagnosing an issue visible on the user's screen during a live spoken collaboration. "
+                    "Use ONLY the live screen and active environment observations below to answer crisply in 2-4 spoken sentences.\n"
+                    f"{screen_ctx}"
+                ),
+            }
+        ] + rolling_msgs + [{"role": "user", "content": clean}]
+        diag_reply = _call_executive_chat_text(diag_msgs, active_model, ollama_url, num_ctx=ctx_info["allocated_ctx"], temperature=0.35, num_predict=320)
+        return {"status": "success", "action": "inspect_screen", "param_tier": param_tier, "reply": diag_reply or screen_ctx or "I inspected your screen."}
+
+    if first_out.startswith("RECALL_MEMORY:"):
+        spec = _parse_recall_hook_payload(first_out.split(":", 1)[1], clean)
+        return _execute_memory_recall_synthesis(
+            spec["query"],
+            clean,
+            active_model,
+            ollama_url,
+            include_details=spec["include_details"],
+            history=history,
+            days_ago=spec["days_ago"],
+            target_date=spec["target_date"],
+        )
+
+    if first_out.startswith("WEB_LOOKUP:"):
+        web_q = first_out.split(":", 1)[1].strip() or clean
+        return _execute_fast_web_lookup(web_q, active_model, ollama_url, {"executive_temperature": 0.2})
+
+    return {
+        "status": "success",
+        "action": "brainstorm",
+        "param_tier": param_tier,
+        "reply": first_out or "Go ahead, I'm listening.",
+    }
+
 

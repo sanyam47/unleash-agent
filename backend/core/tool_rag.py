@@ -298,8 +298,8 @@ def embed_prompt_cached(prompt: str, timeout: float = 6.0) -> Optional[List[floa
     return vec
 
 
-def _ensure_intent_vectors(intent_descriptions: Dict[str, str]) -> Dict[str, List[float]]:
-    """Builds or loads multi-bundle persisted prototype embeddings for dynamic intent routing."""
+def _ensure_intent_vectors(intent_descriptions: Dict[str, Any]) -> Dict[str, Any]:
+    """Builds or loads multi-bundle persisted prototype embeddings (supports 1 string or a list of prototypes per intent)."""
     proto_hash = hashlib.sha256(
         json.dumps(intent_descriptions, sort_keys=True).encode("utf-8")
     ).hexdigest()
@@ -318,13 +318,32 @@ def _ensure_intent_vectors(intent_descriptions: Dict[str, str]) -> Dict[str, Lis
             except Exception:
                 pass
 
-    names = [k for k in intent_descriptions if intent_descriptions[k]]
-    texts = [intent_descriptions[k] for k in names]
-    batch_vecs = _ollama_embed_batch(texts, timeout=12.0)
-    vectors: Dict[str, List[float]] = {}
-    if batch_vecs and len(batch_vecs) == len(names):
-        vectors = {n: v for n, v in zip(names, batch_vecs) if v}
-        if len(vectors) == len(names):
+    flat_keys: List[str] = []
+    flat_texts: List[str] = []
+    for k, desc in intent_descriptions.items():
+        if isinstance(desc, (list, tuple)):
+            for item in desc:
+                s = str(item or "").strip()
+                if s:
+                    flat_keys.append(k)
+                    flat_texts.append(s)
+        elif desc:
+            s = str(desc).strip()
+            if s:
+                flat_keys.append(k)
+                flat_texts.append(s)
+
+    batch_vecs = _ollama_embed_batch(flat_texts, timeout=12.0) if flat_texts else []
+    vectors: Dict[str, Any] = {}
+    if batch_vecs and len(batch_vecs) == len(flat_keys):
+        grouped: Dict[str, List[List[float]]] = {}
+        for k, v in zip(flat_keys, batch_vecs):
+            if v:
+                grouped.setdefault(k, []).append(v)
+        # Store single list[float] for single-string intents (backward-compatible) or list[list[float]] for multi-proto
+        for k, vec_list in grouped.items():
+            vectors[k] = vec_list[0] if (len(vec_list) == 1 and not isinstance(intent_descriptions.get(k), (list, tuple))) else vec_list
+        if vectors:
             with _LOCK:
                 _INTENT_INDEX_MEM[proto_hash] = vectors
                 if len(_INTENT_INDEX_MEM) > 8:
@@ -340,9 +359,34 @@ def _ensure_intent_vectors(intent_descriptions: Dict[str, str]) -> Dict[str, Lis
     return vectors
 
 
+def _max_intent_sim(q_vec: List[float], entry: Any) -> float:
+    """Computes max cosine similarity against either a single vector or a list of prototype vectors."""
+    if not entry:
+        return 0.0
+    if isinstance(entry[0], (int, float)):
+        return _cosine_sim(q_vec, entry)
+    return max((_cosine_sim(q_vec, v) for v in entry if v), default=0.0)
+
+
+def score_semantic_intents(prompt: str, intent_descriptions: Dict[str, Any]) -> List[Tuple[str, float]]:
+    """Returns [(intent_name, max_cosine_score), ...] sorted descending."""
+    clean = (prompt or "").strip()
+    if not clean or not intent_descriptions:
+        return []
+    q_vec = embed_prompt_cached(clean)
+    if not q_vec:
+        return []
+    proto_vecs = _ensure_intent_vectors(intent_descriptions)
+    if not proto_vecs:
+        return []
+    scored = [(name, _max_intent_sim(q_vec, entry)) for name, entry in proto_vecs.items()]
+    scored.sort(key=lambda item: item[1], reverse=True)
+    return scored
+
+
 def match_semantic_intent(
     prompt: str,
-    intent_descriptions: Dict[str, str],
+    intent_descriptions: Dict[str, Any],
     min_score: float = 0.56,
     min_margin: float = 0.07,
 ) -> Optional[Tuple[str, float]]:
@@ -351,24 +395,11 @@ def match_semantic_intent(
     Returns (best_intent, score) if confident above both threshold and runner-up margin,
     or None if embeddings are unavailable or intent is ambiguous (letting LLM decide).
     """
-    clean = (prompt or "").strip()
-    if not clean or not intent_descriptions:
-        return None
-    q_vec = embed_prompt_cached(clean)
-    if not q_vec:
-        return None
-    proto_vecs = _ensure_intent_vectors(intent_descriptions)
-    if not proto_vecs:
-        return None
-
-    scored: List[Tuple[float, str]] = []
-    for name, p_vec in proto_vecs.items():
-        scored.append((_cosine_sim(q_vec, p_vec), name))
-    scored.sort(key=lambda item: item[0], reverse=True)
+    scored = score_semantic_intents(prompt, intent_descriptions)
     if not scored:
         return None
-    best_score, best_name = scored[0]
-    second_score = scored[1][0] if len(scored) > 1 else 0.0
+    best_name, best_score = scored[0]
+    second_score = scored[1][1] if len(scored) > 1 else 0.0
     if best_score >= min_score and (best_score - second_score) >= min_margin:
         return best_name, round(best_score, 4)
     return None

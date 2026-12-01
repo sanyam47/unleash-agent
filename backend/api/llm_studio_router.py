@@ -717,6 +717,46 @@ class PersonaBakeRequest(BaseModel):
     pushback_rule: Optional[str] = Field(None, description="Pushback & advisory protocol")
     specialist_domains: List[str] = Field(default_factory=list, description="Knowledge domains")
     base_model: str = Field("cyber-specialist:latest", description="Base Ollama model to inherit from")
+    bake_harness_rules: bool = Field(True, description="Automatically bake Jarvis executive & voice routing rules into Modelfile and QLoRA dataset")
+
+
+def _build_persona_system_prompt(req: PersonaBakeRequest) -> str:
+    """Builds the constitutional Persona system prompt, optionally appending Jarvis harness routing rules."""
+    addr = req.user_addressing.strip() if req.user_addressing else ""
+    tone_desc = "high dry wit and irony" if req.sarcasm_level >= 70 else "subtle dry humor" if req.sarcasm_level >= 30 else "strictly direct, technical, and objective"
+    verbosity_desc = "concise (strictly 1 to 2 sentences)" if req.verbosity <= 35 else "balanced (2 to 3 sentences)" if req.verbosity <= 65 else "detailed and analytical"
+    domains_str = ", ".join(req.specialist_domains) if req.specialist_domains else ""
+    mandate = (req.role_mandate or "").strip() or "Autonomous Systems Specialist"
+
+    lines = [
+        f"You are {req.agent_name}.",
+        f"OPERATIONAL ROLE & PRIMARY MANDATE: {mandate}.",
+    ]
+    if req.creator and req.creator.strip():
+        lines.append(f"CREATOR & ORIGIN: Configured by {req.creator.strip()}.")
+    if addr:
+        lines.append(f"OPERATOR ADDRESS: Address the user consistently as '{addr}'.")
+    lines.append(f"TONE & CADENCE: Speak with {tone_desc}.")
+    lines.append(f"VERBOSITY: Keep responses {verbosity_desc}. Never generate redundant conversational filler.")
+    if req.core_directive and req.core_directive.strip():
+        lines.append(f"CORE DIRECTIVE: {req.core_directive.strip()}")
+    if req.pushback_rule and req.pushback_rule.strip():
+        lines.append(f"ADVISORY PUSHBACK ({req.autonomy_level}% Autonomy): {req.pushback_rule.strip()}")
+    if req.calm_under_fire:
+        lines.append(f"STABILITY & RESILIENCE ({req.calm_under_fire}%): During system faults or unexpected exceptions, remain analytical and composed.")
+    if domains_str:
+        lines.append(f"DOMAIN MASTERY: You specialize in: {domains_str}. Prioritize practical, deterministic tools and commands in these domains.")
+    lines.append("ANTI-DISCLAIMER MANDATE: Provide direct, high-precision technical answers and execution without generic AI disclaimers.")
+
+    if req.bake_harness_rules:
+        from backend.core.agent_tools import format_tools_for_modelfile_system
+        from backend.core.jarvis_executive import get_jarvis_routing_modelfile_rules
+        lines.append("")
+        lines.append(format_tools_for_modelfile_system())
+        lines.append("")
+        lines.append(get_jarvis_routing_modelfile_rules())
+
+    return "\n".join(lines)
 
 
 @router.post("/persona/synthesize_dataset")
@@ -738,6 +778,7 @@ def synthesize_persona_dataset_endpoint(req: PersonaBakeRequest) -> Dict[str, An
         autonomy_level=req.autonomy_level,
         calm_under_fire=req.calm_under_fire,
         verbosity=req.verbosity,
+        bake_harness_rules=req.bake_harness_rules,
     )
     return res
 
@@ -758,39 +799,9 @@ def bake_persona_endpoint(req: PersonaBakeRequest) -> Dict[str, Any]:
         clean_tag = "custom-agent"
     model_tag = f"{clean_tag}:latest"
 
-    # Construct the Constitutional System Prompt strictly from user-provided parameters
+    # Construct Constitutional System Prompt (automatically includes Jarvis harness rules when enabled)
     addr = req.user_addressing.strip() if req.user_addressing else ""
-    tone_desc = "high dry wit and irony" if req.sarcasm_level >= 70 else "subtle dry humor" if req.sarcasm_level >= 30 else "strictly direct, technical, and objective"
-    verbosity_desc = "concise (strictly 1 to 2 sentences)" if req.verbosity <= 35 else "balanced (2 to 3 sentences)" if req.verbosity <= 65 else "detailed and analytical"
-    domains_str = ", ".join(req.specialist_domains) if req.specialist_domains else ""
-
-    mandate = (req.role_mandate or "").strip() or "Autonomous Systems Specialist"
-    prompt_lines = [
-        f"You are {req.agent_name}.",
-        f"OPERATIONAL ROLE & PRIMARY MANDATE: {mandate}."
-    ]
-    if req.creator and req.creator.strip():
-        prompt_lines.append(f"CREATOR & ORIGIN: Configured by {req.creator.strip()}.")
-    if addr:
-        prompt_lines.append(f"OPERATOR ADDRESS: Address the user consistently as '{addr}'.")
-    prompt_lines.append(f"TONE & CADENCE: Speak with {tone_desc}.")
-    prompt_lines.append(f"VERBOSITY: Keep responses {verbosity_desc}. Never generate redundant conversational filler.")
-    if req.core_directive and req.core_directive.strip():
-        prompt_lines.append(f"CORE DIRECTIVE: {req.core_directive.strip()}")
-    if req.pushback_rule and req.pushback_rule.strip():
-        prompt_lines.append(f"ADVISORY PUSHBACK ({req.autonomy_level}% Autonomy): {req.pushback_rule.strip()}")
-    if req.calm_under_fire:
-        prompt_lines.append(f"STABILITY & RESILIENCE ({req.calm_under_fire}%): During system faults or unexpected exceptions, remain analytical and composed.")
-    if domains_str:
-        prompt_lines.append(f"DOMAIN MASTERY: You specialize in: {domains_str}. Prioritize practical, deterministic tools and commands in these domains.")
-    prompt_lines.append("ANTI-DISCLAIMER MANDATE: Provide direct, high-precision technical answers and execution without generic AI disclaimers.")
-
-    # Embed dynamic tool manifest and ReAct action grammar directly into Modelfile system prompt
-    from backend.core.agent_tools import format_tools_for_modelfile_system
-    prompt_lines.append("")
-    prompt_lines.append(format_tools_for_modelfile_system())
-
-    system_prompt = "\n".join(prompt_lines)
+    system_prompt = _build_persona_system_prompt(req)
 
     temp_val = round(0.15 + (req.sarcasm_level / 400.0), 2)
     modelfile_content = f"""# Persona Modelfile - Generated by Unleash-Agent Studio
@@ -845,6 +856,7 @@ TEMPLATE \"\"\"{{{{ if .System }}}}<|start_header_id|>system<|end_header_id|>
             "fallback_voice": req.fallback_voice or "default",
             "user_addressing": addr,
             "role_mandate": req.role_mandate,
+            "bake_harness_rules": bool(req.bake_harness_rules),
             "created_at": time.time()
         }
         try:
@@ -861,6 +873,7 @@ TEMPLATE \"\"\"{{{{ if .System }}}}<|start_header_id|>system<|end_header_id|>
             "internet_voice": persona_config["internet_voice"],
             "fallback_voice": persona_config["fallback_voice"],
             "base_model": req.base_model,
+            "bake_harness_rules": bool(req.bake_harness_rules),
             "message": f"Persona '{req.agent_name}' ({model_tag}) successfully compiled and baked into Ollama!",
             "modelfile_path": str(modelfile_path)
         }
@@ -893,7 +906,6 @@ def package_persona_cloud_training(req: PersonaCloudPackageRequest) -> Dict[str,
     import json
     from pathlib import Path
     from backend.llm_studio.persona_synthesizer import synthesize_persona_training_dataset
-    from backend.core.agent_tools import format_tools_for_modelfile_system
 
     clean_tag = re.sub(r"[^\w\.-]", "", req.agent_name.lower().replace(".", "").replace(" ", "-")).strip("-")
     if not clean_tag:
@@ -912,7 +924,8 @@ def package_persona_cloud_training(req: PersonaCloudPackageRequest) -> Dict[str,
         autonomy_level=req.autonomy_level,
         calm_under_fire=req.calm_under_fire,
         verbosity=req.verbosity,
-        target_samples=req.target_samples
+        target_samples=req.target_samples,
+        bake_harness_rules=req.bake_harness_rules,
     )
 
     dataset_path = Path(synth_res["dataset_path"])
@@ -940,36 +953,8 @@ def package_persona_cloud_training(req: PersonaCloudPackageRequest) -> Dict[str,
             rec = recommend_base_model(prompt_context)
             hf_base_model = rec.get("model_id", "mlabonne/Llama-3.2-3B-Instruct-abliterated")
 
-    # Step 3: Build Constitutional Modelfile System Prompt (with dynamic ReAct grammar & tools)
-    addr = req.user_addressing.strip() if req.user_addressing else ""
-    tone_desc = "high dry wit and irony" if req.sarcasm_level >= 70 else "subtle dry humor" if req.sarcasm_level >= 30 else "strictly direct, technical, and objective"
-    verbosity_desc = "concise (strictly 1 to 2 sentences)" if req.verbosity <= 35 else "balanced (2 to 3 sentences)" if req.verbosity <= 65 else "detailed and analytical"
-    domains_str = ", ".join(req.specialist_domains) if req.specialist_domains else ""
-    mandate = (req.role_mandate or "").strip() or "Autonomous Systems Specialist"
-
-    system_lines = [
-        f"You are {req.agent_name}.",
-        f"OPERATIONAL ROLE & PRIMARY MANDATE: {mandate}."
-    ]
-    if req.creator and req.creator.strip():
-        system_lines.append(f"CREATOR & ORIGIN: Configured by {req.creator.strip()}.")
-    if addr:
-        system_lines.append(f"OPERATOR ADDRESS: Address the user consistently as '{addr}'.")
-    system_lines.append(f"TONE & CADENCE: Speak with {tone_desc}.")
-    system_lines.append(f"VERBOSITY: Keep responses {verbosity_desc}. Never generate redundant conversational filler.")
-    if req.core_directive and req.core_directive.strip():
-        system_lines.append(f"CORE DIRECTIVE: {req.core_directive.strip()}")
-    if req.pushback_rule and req.pushback_rule.strip():
-        system_lines.append(f"ADVISORY PUSHBACK ({req.autonomy_level}% Autonomy): {req.pushback_rule.strip()}")
-    if req.calm_under_fire:
-        system_lines.append(f"STABILITY & RESILIENCE ({req.calm_under_fire}%): During system faults or unexpected exceptions, remain analytical and composed.")
-    if domains_str:
-        system_lines.append(f"DOMAIN MASTERY: You specialize in: {domains_str}.")
-    system_lines.append("ANTI-DISCLAIMER MANDATE: Provide direct, high-precision technical answers and execution without generic AI disclaimers.")
-    system_lines.append("")
-    system_lines.append(format_tools_for_modelfile_system())
-
-    system_prompt = "\n".join(system_lines)
+    # Step 3: Build Constitutional Modelfile System Prompt (including Jarvis harness rules when enabled)
+    system_prompt = _build_persona_system_prompt(req)
 
     # Step 4: Package Cloud Bundle (.zip)
     zip_filename = f"persona_cloud_{clean_tag}.zip"
@@ -1072,7 +1057,8 @@ def launch_persona_kaggle_training(req: PersonaCloudPackageRequest) -> Dict[str,
         autonomy_level=req.autonomy_level,
         calm_under_fire=req.calm_under_fire,
         verbosity=req.verbosity,
-        target_samples=req.target_samples
+        target_samples=req.target_samples,
+        bake_harness_rules=req.bake_harness_rules,
     )
 
     dataset_path = synth_res.get("dataset_path")

@@ -385,6 +385,15 @@ if ($null -eq $target -and $null -ne $focused) {{
     }}
     $target = $curr
 }}
+if ($null -eq $target) {{
+    try {{
+        $fgType = Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();' -Name 'Win32FgUia' -Namespace 'UnleashUia' -PassThru -ErrorAction SilentlyContinue
+        $fgHwnd = $fgType::GetForegroundWindow()
+        if ($fgHwnd -ne [IntPtr]::Zero) {{
+            $target = [System.Windows.Automation.AutomationElement]::FromHandle($fgHwnd)
+        }}
+    }} catch {{}}
+}}
 if ($null -eq $target) {{ Write-Output '{{"window_name":"","focused":null,"dialogs":[],"elements":[]}}'; exit 0 }}
 
 $focusedInfo = $null

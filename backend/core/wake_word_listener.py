@@ -1135,15 +1135,6 @@ def dispatch_complex_background_task(text: str) -> str:
             from backend.core.agent_engine import run_agentic_react_loop
             env_agent_model = os.environ.get("UNLEASH_AGENT_MODEL", "").strip()
             model_name = (env_agent_model or _get_active_voice_model() or "jarvis-qlora:latest").strip()
-            if not env_agent_model:
-                try:
-                    from backend.core.privacy_mode import is_frontier_allowed
-                    if is_frontier_allowed():
-                        from backend.core.gemini_client import gemini_available
-                        if gemini_available():
-                            model_name = "gemini-3.5-flash"
-                except Exception:
-                    pass
 
             res = run_agentic_react_loop(model=model_name, user_prompt=text, max_steps=12)
             summary = ""

@@ -1198,6 +1198,136 @@ def export_router_telemetry_qlora(
     }
 
 
+def get_jarvis_routing_modelfile_rules() -> str:
+    """
+    Concise Jarvis Executive & Voice Routing Contract embedded into Persona
+    Modelfiles when Bake Jarvis Harness Rules is enabled.
+    """
+    return (
+        "### JARVIS EXECUTIVE & VOICE ROUTING CONTRACT\n"
+        "When handling Jarvis voice/OS requests (keep normal conversational chat natural unless routing an action):\n"
+        "- recall_memory: Personal past sessions, saved ports/configs/notes, or what we discussed earlier (never guess personal facts).\n"
+        "- web_lookup: General definitions, tech concepts, pricing, tutorials, or public facts from the internet.\n"
+        "- open_url: Open a single website or search a site directly (e.g., search YouTube or open Google).\n"
+        "- auxiliary_task: Multi-step OS/browser workflows, clicking UI buttons or typing into app inputs, finding local files/PDFs, sending emails/messages, or inspecting logs & patching code.\n"
+        "- manage_reminder: Schedule a new reminder/alarm, check upcoming reminders, or cancel/mute an existing reminder.\n"
+        "- inspect_screen: Look at the live computer screen right now for visible code, bugs, errors, or open windows.\n"
+        "- brainstorm_start / brainstorm_end: Enter or exit continuous hands-free brainstorming mode.\n"
+        "- Never fabricate saved personal data, tool results, or completed actions; emit exact JSON/tool arguments when routing."
+    )
+
+
+def build_jarvis_qlora_routing_scenarios(
+    max_samples: int = 8,
+    telemetry_path: Optional[str] = None,
+) -> List[Dict[str, str]]:
+    """
+    Builds balanced Jarvis Executive routing alignment scenarios (prioritizing
+    real rescued routes from router_telemetry.jsonl alongside core boundary
+    examples) for inclusion in Persona QLoRA datasets.
+    """
+    from pathlib import Path
+    from backend.core.paths import BASE_DIR
+
+    budget = max(1, int(max_samples or 8))
+    core_scenarios: List[Dict[str, str]] = [
+        {
+            "user": "I forgot my AWS port number that we saved earlier.",
+            "thought": "Personal saved config/note query. Route to recall_memory rather than guessing or web_lookup.",
+            "assistant": json.dumps({"action": "recall_memory", "query": "AWS port number", "include_details": True}, ensure_ascii=False),
+        },
+        {
+            "user": "Have we discussed Postgres indexing 2 days ago?",
+            "thought": "Past conversation recall with a relative time window (days_ago=2). Route to recall_memory.",
+            "assistant": json.dumps({"action": "recall_memory", "query": "Postgres indexing", "days_ago": 2, "include_details": True}, ensure_ascii=False),
+        },
+        {
+            "user": "What is AWS?",
+            "thought": "General public technology definition. Route to web_lookup, not recall_memory.",
+            "assistant": json.dumps({"action": "web_lookup", "query": "What is AWS"}, ensure_ascii=False),
+        },
+        {
+            "user": "Search YouTube for lofi beats.",
+            "thought": "Single-site browser search request. Route to open_url.",
+            "assistant": json.dumps({"action": "open_url", "url": "https://www.youtube.com/results?search_query=lofi+beats"}, ensure_ascii=False),
+        },
+        {
+            "user": "Open LeetCode and run the first problem.",
+            "thought": "Multi-step browser UI interaction (navigate, select item, click run). Route to auxiliary_task.",
+            "assistant": json.dumps({"action": "auxiliary_task", "query": "Open LeetCode and run the first problem"}, ensure_ascii=False),
+        },
+        {
+            "user": "Type hello world into the search bar.",
+            "thought": "Interactive desktop/browser UI typing action. Route to auxiliary_task.",
+            "assistant": json.dumps({"action": "auxiliary_task", "query": "Type hello world into the search bar"}, ensure_ascii=False),
+        },
+        {
+            "user": "Remind me at 6 PM today to submit the hackathon form.",
+            "thought": "Time-based reminder scheduling request. Route to manage_reminder.",
+            "assistant": json.dumps({"action": "manage_reminder", "query": "submit the hackathon form at 6 PM today"}, ensure_ascii=False),
+        },
+        {
+            "user": "Look at my screen and tell me why this error is happening.",
+            "thought": "Live visual screen diagnostic request. Route to inspect_screen.",
+            "assistant": json.dumps({"action": "inspect_screen", "query": "Inspect current screen error"}, ensure_ascii=False),
+        },
+    ]
+
+    telemetry_scenarios: List[Dict[str, str]] = []
+    src_path = Path(telemetry_path) if telemetry_path else (Path(BASE_DIR) / "backend" / "data" / "router_telemetry.jsonl")
+    if src_path.exists():
+        seen = set()
+        rescued_quota = max(2, budget // 2)
+        try:
+            with open(src_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    if len(telemetry_scenarios) >= rescued_quota:
+                        break
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    act = str(rec.get("action") or "").strip()
+                    prompt_text = str(rec.get("prompt") or rec.get("prompt_preview") or "").strip()
+                    if not prompt_text or not act or act == "none" or prompt_text.lower() in seen:
+                        continue
+                    if str(rec.get("status") or "").strip() not in ("success", "empty"):
+                        continue
+                    raw_args = rec.get("parsed_args") if isinstance(rec.get("parsed_args"), dict) else {}
+                    payload: Dict[str, Any] = {"action": act}
+                    for k in ("app", "url", "query", "command", "metric", "days_ago", "target_date", "include_details"):
+                        if raw_args.get(k) is not None:
+                            payload[k] = raw_args.get(k)
+                    seen.add(prompt_text.lower())
+                    telemetry_scenarios.append({
+                        "user": f"[Jarvis Executive] {prompt_text}",
+                        "thought": f"Telemetry-backed Jarvis route: classify request cleanly as '{act}'.",
+                        "assistant": json.dumps(payload, ensure_ascii=False),
+                    })
+        except Exception:
+            pass
+
+    selected: List[Dict[str, str]] = []
+    selected.extend(telemetry_scenarios)
+    seen_users = {s["user"].replace("[Jarvis Executive] ", "").strip().lower() for s in selected}
+    for s in core_scenarios:
+        if len(selected) >= budget:
+            break
+        if s["user"].strip().lower() in seen_users:
+            continue
+        selected.append({
+            "user": f"[Jarvis Executive] {s['user']}",
+            "thought": s["thought"],
+            "assistant": s["assistant"],
+        })
+        seen_users.add(s["user"].strip().lower())
+
+    return selected[:budget]
+
+
 def _resolve_neural_preferred_browser() -> Optional[str]:
     """Queries the Neural Memory Graph (memory_pilot) for the user's preferred_browser entity."""
     try:
@@ -1268,12 +1398,26 @@ def _launch_default_os_browser(url: Optional[str] = None) -> bool:
     return False
 
 
-_COMPACT_SEMANTIC_BACKUP_PROTOS: Dict[str, str] = {
-    "recall_memory": "Recall what happened yesterday, 2 days back, earlier sessions, whether we discussed or talked about something before, past bug we fixed, or my saved personal port, config, or notes",
-    "web_lookup": "Ask for a general definition, pricing, tutorial, how-to setup guide, explain a technology concept, news, or public knowledge from the internet",
-    "open_url": "Open a single website URL, navigate to youtube or google, search a site in browser",
-    "auxiliary_task": "Find a local file or PDF, send or mail an email or message to someone saying I am late, inspect backend server crash logs and patch code, click a UI button or type text into an app search bar or input box, multi-step workflow",
-    "manage_reminder": "Schedule a new reminder or alarm at a specific time, check upcoming reminders, shut up or mute or cancel an existing reminder because I already submitted or finished it",
+_COMPACT_SEMANTIC_BACKUP_PROTOS: Dict[str, Any] = {
+    "recall_memory": [
+        "Recall what happened yesterday, 2 days back, earlier sessions, or whether we discussed or talked about something before",
+        "Recall my saved personal port number, config, password, notes, or a past bug we fixed together",
+    ],
+    "web_lookup": [
+        "Ask for a general definition, what is AWS or Docker, explain an acronym, technology concept, or public knowledge",
+        "Look up pricing, tutorial, documentation, how-to setup guide, or latest news online",
+    ],
+    "open_url": "Open a single website URL, navigate to youtube or google, or search a site in browser like search youtube for music",
+    "auxiliary_task": [
+        "Find a local file or PDF on disk, or send an email or message to someone saying I am late",
+        "Inspect backend server crash logs, read code files, edit and patch code, or fix failing unit tests",
+        "Click a UI button, type text into an app search bar or input box, or control a desktop window",
+        "Open a website and perform an action inside it, like open leetcode and run the first problem, or fill a web form",
+    ],
+    "manage_reminder": [
+        "Schedule a new reminder or alarm at a specific time or date, or check upcoming reminders",
+        "Cancel, mute, delete, or shut up an existing reminder because I already submitted or finished it",
+    ],
     "inspect_screen": "Look at my computer screen right now to inspect visible code, a bug, error, or open window",
     "brainstorm_start": "Start continuous live voice brainstorming or pair-programming collaboration without repeating wake word",
     "brainstorm_end": "End continuous voice brainstorming session, stop talking, go back to sleep or standby",
@@ -1290,26 +1434,20 @@ def _resolve_compact_backup_intent(prompt: str) -> Optional[str]:
     """
     recall_vec_score = 0.0
     try:
-        from backend.core.tool_rag import match_semantic_intent, embed_prompt_cached, _ensure_intent_vectors
+        from backend.core.tool_rag import match_semantic_intent, score_semantic_intents
         res = match_semantic_intent(prompt, _COMPACT_SEMANTIC_BACKUP_PROTOS, min_score=0.56, min_margin=0.07)
         if res:
             if res[0] in ("web_lookup", "open_url", "auxiliary_task", "manage_reminder", "recall_memory", "inspect_screen", "brainstorm_start", "brainstorm_end"):
                 return res[0]
         else:
-            # Even at tight margins, block DB entity hijack if web_lookup/open_url/auxiliary_task leads.
-            p_vec = embed_prompt_cached(prompt)
-            i_vecs = _ensure_intent_vectors(_COMPACT_SEMANTIC_BACKUP_PROTOS)
-            if p_vec and i_vecs:
-                import math
-                def _cos(a, b):
-                    dot = sum(x * y for x, y in zip(a, b))
-                    na = math.sqrt(sum(x * x for x in a))
-                    nb = math.sqrt(sum(y * y for y in b))
-                    return (dot / (na * nb)) if (na > 0.0 and nb > 0.0) else 0.0
-                scores = {k: _cos(p_vec, v) for k, v in i_vecs.items()}
-                recall_vec_score = scores.get("recall_memory", 0.0)
-                scored = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-                if len(scored) >= 2 and scored[0][0] in ("web_lookup", "open_url", "auxiliary_task", "manage_reminder") and scored[0][1] >= 0.50 and (scored[0][1] - scored[1][1]) >= 0.01:
+            # Even at tight margins, block DB entity hijack if web_lookup/open_url/auxiliary_task/manage_reminder leads.
+            scored = score_semantic_intents(prompt, _COMPACT_SEMANTIC_BACKUP_PROTOS)
+            if scored:
+                recall_vec_score = dict(scored).get("recall_memory", 0.0)
+                if len(scored) >= 2 and scored[0][1] >= 0.50 and (
+                    (scored[0][0] in ("web_lookup", "open_url", "auxiliary_task", "manage_reminder") and (scored[0][1] - scored[1][1]) >= 0.01)
+                    or (scored[0][0] == "recall_memory" and (scored[0][1] - scored[1][1]) >= 0.07)
+                ):
                     return scored[0][0]
     except Exception:
         pass

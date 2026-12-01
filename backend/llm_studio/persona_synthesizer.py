@@ -29,7 +29,8 @@ def synthesize_persona_training_dataset(
     autonomy_level: int = 50,
     calm_under_fire: int = 100,
     verbosity: int = 30,
-    target_samples: int = 25
+    target_samples: int = 25,
+    bake_harness_rules: bool = True,
 ) -> Dict[str, Any]:
     """
     Dynamically synthesizes a structured JSONL dataset tailored for QLoRA fine-tuning.
@@ -185,9 +186,23 @@ def synthesize_persona_training_dataset(
                 "assistant": f"Analyzing metrics for {dom}{salutation}. Pipeline throughput is nominal and awaiting dispatch."
             })
 
+    # Optional balanced ~20-25% slice of Jarvis Executive routing + telemetry examples
+    final_scenarios = list(expanded_scenarios[:max(target_samples, len(scenarios))])
+    harness_scenarios: List[Dict[str, str]] = []
+    if bake_harness_rules:
+        try:
+            from backend.core.jarvis_executive import build_jarvis_qlora_routing_scenarios
+            # ~20-25% of total combined samples regardless of whether domains padded expanded_scenarios
+            harness_budget = max(2, min(10, round(len(final_scenarios) * 0.30)))
+            harness_scenarios = build_jarvis_qlora_routing_scenarios(max_samples=harness_budget)
+        except Exception:
+            harness_scenarios = []
+
+    final_scenarios.extend(harness_scenarios)
+
     # Format into ShareGPT / QLoRA structure
     samples = []
-    for idx, s in enumerate(expanded_scenarios[:max(target_samples, len(scenarios))], start=1):
+    for idx, s in enumerate(final_scenarios, start=1):
         samples.append({
             "id": idx,
             "system": system_prompt,
@@ -206,7 +221,15 @@ def synthesize_persona_training_dataset(
         "status": "success",
         "agent_name": agent_name,
         "sample_count": len(samples),
+        "persona_sample_count": len(samples) - len(harness_scenarios),
+        "harness_sample_count": len(harness_scenarios),
+        "bake_harness_rules": bool(bake_harness_rules),
         "dataset_path": str(dataset_file),
         "format": "ShareGPT / Unsloth QLoRA Format",
-        "message": f"Dynamically synthesized {len(samples)} reasoning pairs for {agent_name} based on user configuration."
+        "message": (
+            f"Dynamically synthesized {len(samples)} reasoning pairs for {agent_name} "
+            f"({len(harness_scenarios)} Jarvis harness routing pairs included)."
+            if harness_scenarios
+            else f"Dynamically synthesized {len(samples)} reasoning pairs for {agent_name} based on user configuration."
+        ),
     }

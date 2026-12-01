@@ -446,6 +446,17 @@
                         </div>
                     </div>
 
+                    <!-- Jarvis Harness Baking Toggle -->
+                    <div style="margin-bottom: 14px; padding: 10px 12px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 6px;">
+                        <label for="chkBakeHarnessRules" style="display: flex; align-items: flex-start; gap: 10px; cursor: pointer; margin: 0;">
+                            <input type="checkbox" id="chkBakeHarnessRules" checked style="margin-top: 3px; width: 15px; height: 15px; accent-color: #10b981; cursor: pointer;">
+                            <div>
+                                <div style="font-size: 0.8rem; font-weight: 600; color: var(--text-primary);">Bake Jarvis Harness Rules</div>
+                                <div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">Embeds Jarvis executive OS/voice routing rules into the Modelfile and mixes a balanced ~25% slice of routing &amp; telemetry rescues into QLoRA training.</div>
+                            </div>
+                        </label>
+                    </div>
+
                     <!-- Action Bar -->
                     <div style="display: flex; justify-content: space-between; align-items: center; padding-top: 16px; border-top: 1px solid var(--border-subtle); flex-wrap: wrap; gap: 12px;">
                         <div style="font-size: 0.78rem; color: var(--text-muted);">
@@ -5588,6 +5599,34 @@ async function initPersonaForge() {
     }
 }
 
+function buildPersonaForgePayload({ defaultName = 'Custom Agent', defaultAddressing = '', defaultCreator = '', includeVoiceAndBase = false, targetSamples = null } = {}) {
+    const chkHarness = document.getElementById('chkBakeHarnessRules');
+    const payload = {
+        agent_name: document.getElementById('forgeAgentName')?.value.trim() || defaultName,
+        role_mandate: document.getElementById('forgeRoleMandate')?.value.trim() || 'Autonomous Systems Specialist',
+        user_addressing: document.getElementById('forgeAddressing')?.value.trim() || defaultAddressing,
+        creator: document.getElementById('forgeCreator')?.value.trim() || defaultCreator,
+        sarcasm_level: parseInt(document.getElementById('sliderSarcasm')?.value || '20'),
+        autonomy_level: parseInt(document.getElementById('sliderAutonomy')?.value || '50'),
+        calm_under_fire: parseInt(document.getElementById('sliderCalm')?.value || '100'),
+        verbosity: parseInt(document.getElementById('sliderVerbosity')?.value || '30'),
+        core_directive: document.getElementById('forgeCoreDirective')?.value || '',
+        pushback_rule: document.getElementById('forgePushbackRule')?.value || '',
+        specialist_domains: personaDomainTags,
+        bake_harness_rules: chkHarness ? Boolean(chkHarness.checked) : true
+    };
+    if (includeVoiceAndBase) {
+        const rawInternetVoice = document.getElementById('forgeInternetVoiceSelect')?.value;
+        payload.base_model = document.getElementById('forgeBaseModelSelect')?.value || 'cyber-specialist:latest';
+        payload.internet_voice = (rawInternetVoice && rawInternetVoice !== 'none') ? rawInternetVoice : (rawInternetVoice === 'none' ? 'none' : null);
+        payload.fallback_voice = document.getElementById('forgeFallbackVoiceSelect')?.value || 'default';
+    }
+    if (targetSamples !== null) {
+        payload.target_samples = targetSamples;
+    }
+    return payload;
+}
+
 async function synthesizePersonaDataset() {
     const btn = document.getElementById('btnSynthesizeDataset');
     const consoleBox = document.getElementById('personaBakeConsole');
@@ -5600,25 +5639,7 @@ async function synthesizePersonaDataset() {
         `;
     }
 
-    const rawInternetVoice = document.getElementById('forgeInternetVoiceSelect')?.value;
-    const internetVoiceVal = (rawInternetVoice && rawInternetVoice !== 'none') ? rawInternetVoice : (rawInternetVoice === 'none' ? 'none' : null);
-
-    const payload = {
-        agent_name: document.getElementById('forgeAgentName')?.value.trim() || 'Custom Agent',
-        role_mandate: document.getElementById('forgeRoleMandate')?.value.trim() || 'Autonomous Systems Specialist',
-        user_addressing: document.getElementById('forgeAddressing')?.value.trim() || '',
-        creator: document.getElementById('forgeCreator')?.value.trim() || '',
-        sarcasm_level: parseInt(document.getElementById('sliderSarcasm')?.value || '20'),
-        autonomy_level: parseInt(document.getElementById('sliderAutonomy')?.value || '50'),
-        calm_under_fire: parseInt(document.getElementById('sliderCalm')?.value || '100'),
-        verbosity: parseInt(document.getElementById('sliderVerbosity')?.value || '30'),
-        core_directive: document.getElementById('forgeCoreDirective')?.value || '',
-        pushback_rule: document.getElementById('forgePushbackRule')?.value || '',
-        specialist_domains: personaDomainTags,
-        base_model: document.getElementById('forgeBaseModelSelect')?.value || 'cyber-specialist:latest',
-        internet_voice: internetVoiceVal,
-        fallback_voice: document.getElementById('forgeFallbackVoiceSelect')?.value || 'default'
-    };
+    const payload = buildPersonaForgePayload({ includeVoiceAndBase: true });
 
     try {
         const res = await fetch('/api/llm/persona/synthesize_dataset', {
@@ -5662,20 +5683,12 @@ async function launchPersonaKaggle() {
         `;
     }
 
-    const payload = {
-        agent_name: document.getElementById('forgeAgentName')?.value.trim() || 'Jarvis',
-        role_mandate: document.getElementById('forgeRoleMandate')?.value.trim() || 'Autonomous Systems Specialist',
-        user_addressing: document.getElementById('forgeAddressing')?.value.trim() || 'Sir',
-        creator: document.getElementById('forgeCreator')?.value.trim() || 'Sanyam',
-        sarcasm_level: parseInt(document.getElementById('sliderSarcasm')?.value || '20'),
-        autonomy_level: parseInt(document.getElementById('sliderAutonomy')?.value || '50'),
-        calm_under_fire: parseInt(document.getElementById('sliderCalm')?.value || '100'),
-        verbosity: parseInt(document.getElementById('sliderVerbosity')?.value || '30'),
-        core_directive: document.getElementById('forgeCoreDirective')?.value || '',
-        pushback_rule: document.getElementById('forgePushbackRule')?.value || '',
-        specialist_domains: personaDomainTags,
-        target_samples: 30
-    };
+    const payload = buildPersonaForgePayload({
+        defaultName: 'Jarvis',
+        defaultAddressing: 'Sir',
+        defaultCreator: 'Sanyam',
+        targetSamples: 30
+    });
 
     try {
         const res = await fetch('/api/llm/persona/kaggle_launch', {
@@ -5738,20 +5751,12 @@ async function packagePersonaCloudBundle() {
     }
 
     const agentName = document.getElementById('forgeAgentName')?.value.trim() || 'Jarvis';
-    const payload = {
-        agent_name: agentName,
-        role_mandate: document.getElementById('forgeRoleMandate')?.value.trim() || 'Autonomous Systems Specialist',
-        user_addressing: document.getElementById('forgeAddressing')?.value.trim() || 'Sir',
-        creator: document.getElementById('forgeCreator')?.value.trim() || 'Sanyam',
-        sarcasm_level: parseInt(document.getElementById('sliderSarcasm')?.value || '20'),
-        autonomy_level: parseInt(document.getElementById('sliderAutonomy')?.value || '50'),
-        calm_under_fire: parseInt(document.getElementById('sliderCalm')?.value || '100'),
-        verbosity: parseInt(document.getElementById('sliderVerbosity')?.value || '30'),
-        core_directive: document.getElementById('forgeCoreDirective')?.value || '',
-        pushback_rule: document.getElementById('forgePushbackRule')?.value || '',
-        specialist_domains: personaDomainTags,
-        target_samples: 30
-    };
+    const payload = buildPersonaForgePayload({
+        defaultName: 'Jarvis',
+        defaultAddressing: 'Sir',
+        defaultCreator: 'Sanyam',
+        targetSamples: 30
+    });
 
     try {
         const res = await fetch('/api/llm/persona/package_cloud_training', {
@@ -5793,25 +5798,7 @@ async function bakePersonaModel() {
         `;
     }
 
-    const rawInternetVoice = document.getElementById('forgeInternetVoiceSelect')?.value;
-    const internetVoiceVal = (rawInternetVoice && rawInternetVoice !== 'none') ? rawInternetVoice : (rawInternetVoice === 'none' ? 'none' : null);
-
-    const payload = {
-        agent_name: document.getElementById('forgeAgentName')?.value.trim() || 'Custom Agent',
-        role_mandate: document.getElementById('forgeRoleMandate')?.value.trim() || 'Autonomous Systems Specialist',
-        user_addressing: document.getElementById('forgeAddressing')?.value.trim() || '',
-        creator: document.getElementById('forgeCreator')?.value.trim() || '',
-        sarcasm_level: parseInt(document.getElementById('sliderSarcasm')?.value || '20'),
-        autonomy_level: parseInt(document.getElementById('sliderAutonomy')?.value || '50'),
-        calm_under_fire: parseInt(document.getElementById('sliderCalm')?.value || '100'),
-        verbosity: parseInt(document.getElementById('sliderVerbosity')?.value || '30'),
-        core_directive: document.getElementById('forgeCoreDirective')?.value || '',
-        pushback_rule: document.getElementById('forgePushbackRule')?.value || '',
-        specialist_domains: personaDomainTags,
-        base_model: document.getElementById('forgeBaseModelSelect')?.value || 'cyber-specialist:latest',
-        internet_voice: internetVoiceVal,
-        fallback_voice: document.getElementById('forgeFallbackVoiceSelect')?.value || 'default'
-    };
+    const payload = buildPersonaForgePayload({ includeVoiceAndBase: true });
 
     try {
         if (consoleBox) {

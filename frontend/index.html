@@ -1540,14 +1540,10 @@
                                     <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
                                 </button>
                                 <div id="voiceMenuPopover" style="display: none; position: absolute; top: calc(100% + 6px); right: 0; min-width: 210px; background: var(--bg-surface); border: 1px solid var(--border-medium); border-radius: 8px; box-shadow: 0 12px 28px rgba(0,0,0,0.45); z-index: 1000; padding: 8px; flex-direction: column; gap: 6px;">
-                                    <span id="jarvisWakeWordBadge" style="display: flex; font-size: 0.73rem; font-family: var(--font-mono); padding: 6px 10px; border-radius: 6px; background: rgba(16, 185, 129, 0.1); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.25); align-items: center; gap: 6px; cursor: pointer;" onclick="onWakeWordBadgeClick()" title="Wake Word Status. Click to activate microphone or configure.">
+                                    <span id="jarvisWakeWordBadge" style="display: flex; font-size: 0.73rem; font-family: var(--font-mono); padding: 6px 10px; border-radius: 6px; background: rgba(16, 185, 129, 0.1); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.25); align-items: center; gap: 6px; cursor: pointer;" onclick="onWakeWordBadgeClick()" title="Wake Word Status. Click to toggle microphone.">
                                         <span style="display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #10b981;"></span>
                                         <span id="jarvisWakeWordText">Wake: "Hey Jarvis"</span>
                                     </span>
-                                    <button type="button" id="btnJarvisVoiceMode" onclick="toggleJarvisVoiceMode()" class="btn-quiet" style="font-size: 0.73rem; font-family: var(--font-mono); padding: 6px 10px; display: flex; align-items: center; gap: 6px; color: var(--text-primary); border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated); width: 100%; justify-content: flex-start;" title="Click to toggle Voice Mode">
-                                        <span id="jarvisVoiceModeIcon" style="width:6px;height:6px;border-radius:50%;background:#10b981;display:inline-block;"></span>
-                                        <span id="jarvisVoiceModeText">Neural Mode</span>
-                                    </button>
                                     <button type="button" id="btnToggleChatSpeech" onclick="toggleChatSpeech()" class="btn-quiet" style="font-size: 0.73rem; font-family: var(--font-mono); padding: 6px 10px; display: flex; align-items: center; gap: 6px; color: var(--text-secondary); border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated); cursor: pointer; width: 100%; justify-content: flex-start;" title="Toggle text chat speech">
                                         <span id="chatSpeechIcon" style="width:6px;height:6px;border-radius:50%;background:var(--text-muted);display:inline-block;"></span>
                                         <span id="chatSpeechText">Chat Speech: OFF</span>
@@ -2752,21 +2748,6 @@
                         </div>
                     </div>
 
-                    <!-- Jarvis Model Preset Cadence -->
-                    <div style="margin-top: 4px;">
-                        <div style="font-size: 0.78rem; font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">Jarvis Model Tuning</div>
-                        <div style="display: flex; gap: 8px;">
-                            <button type="button" id="btnSettingsWorkMode" onclick="setJarvisVoiceModeFromSettings('work')" class="btn-quiet" style="flex: 1; padding: 6px 10px; font-size: 0.75rem; border-radius: 6px; border: 1px solid #10b981; background: rgba(16, 185, 129, 0.1); color: #10b981; display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer;">
-                                <span></span>
-                                <span>Work Mode (Fast Butler)</span>
-                            </button>
-                            <button type="button" id="btnSettingsCinemaMode" onclick="setJarvisVoiceModeFromSettings('cinema')" class="btn-quiet" style="flex: 1; padding: 6px 10px; font-size: 0.75rem; border-radius: 6px; border: 1px solid var(--border-medium); color: var(--text-secondary); display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer;">
-                                <span></span>
-                                <span>Cinema Mode (Movie Jarvis)</span>
-                            </button>
-                        </div>
-                    </div>
-
                     <div style="height: 1px; background: var(--border-subtle);"></div>
 
                     <!-- Wake Word Toggle -->
@@ -3816,9 +3797,11 @@ function updateWakeWordBadge(active, customText = '') {
 }
 
 async function onWakeWordBadgeClick() {
-    if (isWakeWordListening) {
+    if (isWakeWordListening || window._nativeHostMicActive) {
         // User explicitly clicked to turn OFF the microphone
+        window._nativeHostMicActive = false;
         stopWakeWordListening();
+        updateWakeWordBadge(false, 'Mic Off - Click to Listen');
         try {
             await fetch('/api/voice/toggle_mic', {
                 method: 'POST',
@@ -3828,13 +3811,13 @@ async function onWakeWordBadgeClick() {
         } catch(e) {
             console.warn('Failed to sync mic off to backend:', e);
         }
-        updateWakeWordBadge(false, 'Mic Off - Click to Listen');
     } else {
         // User clicked to turn ON the microphone
         try {
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
             stream.getTracks().forEach(t => t.stop());
             startWakeWordListening();
+            window.isWakeWordListening = isWakeWordListening;
             await fetch('/api/voice/toggle_mic', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
@@ -3849,8 +3832,10 @@ async function onWakeWordBadgeClick() {
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({ active: true })
                 });
+                window._nativeHostMicActive = true;
                 updateWakeWordBadge(true, 'Native Host Mic Online (Browser WebSpeech Blocked)');
             } catch(err) {
+                window._nativeHostMicActive = false;
                 updateWakeWordBadge(false, 'Mic Blocked in Browser (Click Lock in URL bar to Allow)');
             }
         }
@@ -4551,6 +4536,8 @@ function startWakeWordListening() {
 
 function stopWakeWordListening() {
     isWakeWordListening = false;
+    window.isWakeWordListening = false;
+    window._nativeHostMicActive = false;
     if (window._jarvisWakeWatchdog) {
         clearInterval(window._jarvisWakeWatchdog);
         window._jarvisWakeWatchdog = null;
@@ -4562,67 +4549,11 @@ function stopWakeWordListening() {
     updateWakeWordBadge(false);
 }
 
-function updateJarvisVoiceUI(mode) {
-    const isCinema = mode === 'cinema';
-    const icon = document.getElementById('jarvisVoiceModeIcon');
-    const txt = document.getElementById('jarvisVoiceModeText');
-    const btn = document.getElementById('btnJarvisVoiceMode');
+function updateJarvisVoiceUI(_mode) {
     const settingsBadge = document.getElementById('settingsVoiceModeBadge');
-    if (icon && txt && btn) {
-        if (isCinema) {
-            icon.textContent = '';
-            icon.style.background = '#d4d4d8';
-            txt.textContent = 'Cinema Mode';
-            btn.style.color = 'var(--text-primary)';
-            btn.title = 'Resonant Studio Mode - Click to switch to Neural Mode';
-            if (settingsBadge) {
-                settingsBadge.textContent = 'Studio Mode';
-                settingsBadge.style.color = 'var(--text-primary)';
-            }
-        } else {
-            icon.textContent = '';
-            icon.style.background = '#10b981';
-            txt.textContent = 'Neural Mode';
-            btn.style.color = 'var(--text-primary)';
-            btn.title = 'Low-Latency Neural Mode - Click to switch to Studio Mode';
-            if (settingsBadge) {
-                settingsBadge.textContent = 'Neural Mode';
-                settingsBadge.style.color = '#10b981';
-            }
-        }
-    }
-    const btnWork = document.getElementById('btnSettingsWorkMode');
-    const btnCinema = document.getElementById('btnSettingsCinemaMode');
-    if (btnWork && btnCinema) {
-        if (isCinema) {
-            btnWork.style.border = '1px solid var(--border-medium)';
-            btnWork.style.background = 'transparent';
-            btnWork.style.color = 'var(--text-secondary)';
-            btnCinema.style.border = '1px solid #e4e4e7';
-            btnCinema.style.background = 'rgba(255, 255, 255, 0.08)';
-            btnCinema.style.color = 'var(--text-primary)';
-        } else {
-            btnWork.style.border = '1px solid #10b981';
-            btnWork.style.background = 'rgba(16, 185, 129, 0.1)';
-            btnWork.style.color = '#10b981';
-            btnCinema.style.border = '1px solid var(--border-medium)';
-            btnCinema.style.background = 'transparent';
-            btnCinema.style.color = 'var(--text-secondary)';
-        }
-    }
-}
-
-async function setJarvisVoiceModeFromSettings(mode) {
-    try {
-        const updateRes = await fetch('/api/voice/mode', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ mode: mode })
-        });
-        const updateData = await updateRes.json();
-        updateJarvisVoiceUI(updateData.mode);
-    } catch(e) {
-        console.error('Failed to set voice mode from settings:', e);
+    if (settingsBadge) {
+        settingsBadge.textContent = 'Neural + Offline Fallback';
+        settingsBadge.style.color = '#10b981';
     }
 }
 
@@ -4637,23 +4568,6 @@ window.closeStandardSettings = function() {
         closeChatSettingsModal();
     }
 };
-
-async function toggleJarvisVoiceMode() {
-    try {
-        const currentRes = await fetch('/api/voice/mode');
-        const currentData = await currentRes.json();
-        const nextMode = currentData.mode === 'work' ? 'cinema' : 'work';
-        const updateRes = await fetch('/api/voice/mode', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ mode: nextMode })
-        });
-        const updateData = await updateRes.json();
-        updateJarvisVoiceUI(updateData.mode);
-    } catch(e) {
-        console.error('Failed to toggle voice mode:', e);
-    }
-}
 
 let jarvisSpeechRec = null;
 let jarvisMediaRec = null;

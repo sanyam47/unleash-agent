@@ -360,20 +360,22 @@ def get_operator_salutation() -> str:
     except Exception:
         pass
 
-    return "Sir"
+    return ""
 
 
 def format_polite_alert(context_message: str, urgency: str = "normal") -> str:
     """
-    Wraps workstation advisories in cultured, polite executive phrasing:
-    'Pardon the interruption, Sir...', 'Excuse me, Sir, sorry to interrupt...'
-    Adapts dynamically to the user's configured salutation.
+    Wraps workstation advisories cleanly, adapting dynamically to the user's configured
+    salutation only if explicitly set in voice/persona config.
     """
     salutation = get_operator_salutation()
-    if urgency == "critical":
-        prefix = f"Excuse me, {salutation}, sorry to interrupt — "
+    if salutation:
+        if urgency == "critical":
+            prefix = f"Excuse me, {salutation}, sorry to interrupt — "
+        else:
+            prefix = f"Pardon the interruption, {salutation}. "
     else:
-        prefix = f"Pardon the interruption, {salutation}. "
+        prefix = "Attention: " if urgency == "critical" else "Update: "
     return f"{prefix}{context_message}"
 
 

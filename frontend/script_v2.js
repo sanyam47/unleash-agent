@@ -4878,7 +4878,7 @@ window.sendChatArenaMessage = async function() {
                 window._chatTimedOut = false;
                 appendMessageElement('assistant', `**Response Timeout:** Local inference timed out. Please retry with a concise prompt.`);
             } else {
-                appendMessageElement('assistant', `**Execution Halted:** Operations were cancelled upon your directive, Sir.`);
+                appendMessageElement('assistant', `**Execution Halted:** Operations were cancelled.`);
             }
         } else {
             appendMessageElement('assistant', `**Local Engine Error:** ${err.message}\n\nPlease verify that Ollama is online.`);
@@ -8465,7 +8465,7 @@ window.confirmEnableAgenticAndRetry = async function(btn) {
                 window._chatTimedOut = false;
                 appendMessageElement('assistant', `**Response Timeout:** Local inference timed out. Please retry with a concise prompt.`);
             } else {
-                appendMessageElement('assistant', `**Execution Halted:** Operations were cancelled upon your directive, Sir.`);
+                appendMessageElement('assistant', `**Execution Halted:** Operations were cancelled.`);
             }
         } else {
             appendMessageElement('assistant', `**Local Engine Error:** ${err.message}\n\nPlease verify that Ollama is online.`);
@@ -8565,7 +8565,7 @@ window.dismissAgenticProposal = async function(btn) {
                 window._chatTimedOut = false;
                 appendMessageElement('assistant', `**Response Timeout:** Local inference timed out. Please retry with a concise prompt.`);
             } else {
-                appendMessageElement('assistant', `**Execution Halted:** Operations were cancelled upon your directive, Sir.`);
+                appendMessageElement('assistant', `**Execution Halted:** Operations were cancelled.`);
             }
         } else {
             appendMessageElement('assistant', `**Local Engine Error:** ${err.message}\n\nPlease verify that Ollama is online.`);
@@ -9622,7 +9622,7 @@ window.stopAllJarvisOperations = async function(reason = "Stop command") {
 
     // 6 & 7. Only speak and append status bubble IF there was actually an active generation in flight!
     if (hadActiveGeneration) {
-        const spokenReply = "Stopping operations right away, Sir. Execution halted.";
+        const spokenReply = "Stopping operations right away. Execution halted.";
         try {
             fetch('/api/voice/speak', {
                 method: 'POST',
@@ -9632,7 +9632,7 @@ window.stopAllJarvisOperations = async function(reason = "Stop command") {
         } catch(e) {}
 
         if (typeof appendMessageElement === 'function') {
-            appendMessageElement('assistant', `**Execution Halted:** Active operations have been cancelled upon your directive, Sir.`);
+            appendMessageElement('assistant', `**Execution Halted:** Active operations have been cancelled.`);
         }
     }
 
@@ -9640,7 +9640,7 @@ window.stopAllJarvisOperations = async function(reason = "Stop command") {
     const inputArea = document.getElementById('chatInputMessage');
     if (inputArea) {
         inputArea.value = '';
-        inputArea.placeholder = 'Type an instruction or command for Jarvis...';
+        inputArea.placeholder = 'Type an instruction, question, or command...';
     }
     if (typeof updateWakeWordBadge === 'function') {
         updateWakeWordBadge(true, 'Jarvis Online (Standing By)');

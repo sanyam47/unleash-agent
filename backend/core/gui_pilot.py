@@ -353,6 +353,160 @@ def desktop_scroll(amount: int = 3, direction: str = "down") -> Dict[str, Any]:
     }
 
 
+def _configure_win32_clipboard_fns():
+    if os.name != "nt" or user32 is None:
+        return None, None
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.SetClipboardData.argtypes = [wintypes.UINT, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    return kernel32, user32
+
+
+def get_desktop_clipboard() -> Optional[str]:
+    """Reads current CF_UNICODETEXT clipboard string safely on Windows (or None)."""
+    if os.name != "nt":
+        return None
+    kernel32, u32 = _configure_win32_clipboard_fns()
+    if not kernel32 or not u32:
+        return None
+    CF_UNICODETEXT = 13
+    for _ in range(3):
+        if u32.OpenClipboard(None):
+            try:
+                handle = u32.GetClipboardData(CF_UNICODETEXT)
+                if not handle:
+                    return None
+                ptr = kernel32.GlobalLock(handle)
+                if not ptr:
+                    return None
+                try:
+                    return ctypes.wstring_at(ptr)
+                finally:
+                    kernel32.GlobalUnlock(handle)
+            finally:
+                u32.CloseClipboard()
+        time.sleep(0.025)
+    return None
+
+
+def set_desktop_clipboard(text: str) -> Dict[str, Any]:
+    """Sets Unicode text into the Windows clipboard safely without keystroke mangling."""
+    if os.name != "nt":
+        return {"success": False, "error": "Clipboard paste requires Windows desktop runtime."}
+    _ensure_desktop_station()
+    normalized = str(text or "").replace("\r\n", "\n").replace("\n", "\r\n")
+    kernel32, u32 = _configure_win32_clipboard_fns()
+    if kernel32 and u32:
+        CF_UNICODETEXT = 13
+        GMEM_MOVEABLE = 0x0002
+        encoded = normalized.encode("utf-16-le") + b"\x00\x00"
+        for _ in range(3):
+            if u32.OpenClipboard(None):
+                hmem = None
+                try:
+                    u32.EmptyClipboard()
+                    hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(encoded))
+                    if not hmem:
+                        raise MemoryError("GlobalAlloc failed")
+                    ptr = kernel32.GlobalLock(hmem)
+                    if not ptr:
+                        raise RuntimeError("GlobalLock failed")
+                    try:
+                        ctypes.memmove(ptr, encoded, len(encoded))
+                    finally:
+                        kernel32.GlobalUnlock(hmem)
+                    if not u32.SetClipboardData(CF_UNICODETEXT, hmem):
+                        raise RuntimeError("SetClipboardData failed")
+                    hmem = None  # Owned by Windows after SetClipboardData succeeds
+                    return {"success": True, "chars": len(text)}
+                except Exception as exc:
+                    if hmem:
+                        kernel32.GlobalFree(hmem)
+                    last_err = str(exc)
+                finally:
+                    u32.CloseClipboard()
+            else:
+                last_err = "OpenClipboard busy"
+            time.sleep(0.025)
+    else:
+        last_err = "Win32 clipboard unavailable"
+
+    # Fallback via PowerShell stdin (zero shell quoting issues)
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "$raw = [Console]::In.ReadToEnd(); Set-Clipboard -Value $raw"],
+            input=normalized,
+            text=True,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return {"success": True, "chars": len(text)}
+        return {"success": False, "error": proc.stderr.strip() or last_err}
+    except Exception as exc:
+        return {"success": False, "error": f"{last_err}; PowerShell fallback failed: {exc}"}
+
+
+def desktop_paste(
+    text: str,
+    clear_existing: bool = False,
+    press_enter: bool = False,
+    restore_clipboard: bool = True,
+) -> Dict[str, Any]:
+    """
+    Pastes multi-line text or code cleanly into the focused window via Clipboard + Ctrl+V,
+    avoiding web-IDE auto-closing brackets and auto-indentation corruption.
+    """
+    _ensure_desktop_station()
+    if text is None or (text == "" and not clear_existing):
+        return {"success": False, "error": "No text provided to paste."}
+
+    prev_clip = get_desktop_clipboard() if restore_clipboard else None
+    clip_res = set_desktop_clipboard(text)
+    if not clip_res.get("success"):
+        return {"success": False, "error": clip_res.get("error", "Failed to set clipboard")}
+
+    try:
+        if clear_existing:
+            desktop_hotkey("ctrl+a")
+            time.sleep(0.04)
+        hotkey_res = desktop_hotkey("ctrl+v")
+        if not hotkey_res.get("success"):
+            return {"success": False, "error": hotkey_res.get("error", "Ctrl+V failed")}
+        time.sleep(0.06)
+        if press_enter:
+            desktop_hotkey("enter")
+        preview = (text[:40] + "...") if len(text) > 40 else text
+        return {
+            "success": True,
+            "pasted_chars": len(text),
+            "cleared_existing": bool(clear_existing),
+            "pressed_enter": bool(press_enter),
+            "message": f"Pasted '{preview}' via clipboard{' (replaced existing)' if clear_existing else ''}",
+        }
+    finally:
+        if restore_clipboard and prev_clip is not None:
+            time.sleep(0.05)
+            set_desktop_clipboard(prev_clip)
+
+
 def list_ui_elements(window_title: Optional[str] = None, limit: int = 35) -> Dict[str, Any]:
     """
     Inspects real native desktop UI controls via Windows UI Automation:
@@ -707,6 +861,7 @@ def execute_self_healing_gui_action(
     window_title: Optional[str] = None,
     amount: int = 3,
     press_enter: bool = False,
+    clear_existing: bool = False,
 ) -> Dict[str, Any]:
     """
     Top-tier Self-Healing Desktop Execution Engine:
@@ -766,6 +921,12 @@ def execute_self_healing_gui_action(
                 desktop_click(x=cx, y=cy, button="left", clicks=1)
                 time.sleep(0.05)
             return desktop_type(str(text or ""), press_enter=press_enter)
+        if run_act in ("paste", "paste_target", "paste_code", "replace_code"):
+            if cx is not None and cy is not None:
+                desktop_click(x=cx, y=cy, button="left", clicks=1)
+                time.sleep(0.06)
+            should_clear = bool(clear_existing or run_act == "replace_code")
+            return desktop_paste(str(text or ""), clear_existing=should_clear, press_enter=press_enter)
         if run_act == "press" and key:
             return desktop_hotkey(str(key))
         if run_act == "scroll":
@@ -774,7 +935,7 @@ def execute_self_healing_gui_action(
             return desktop_scroll(amount=max(1, min(abs(raw_amt), 10)), direction=direction)
         return {"success": False, "error": f"Unsupported action '{run_act}'"}
 
-    if act in ("click_target", "double_click_target") or (act == "type_target" and target_desc):
+    if act in ("click_target", "double_click_target") or (act in ("type_target", "paste_target", "paste_code", "replace_code") and target_desc):
         resolved_x, resolved_y, resolved_el, resolution_strategy = _resolve_target()
         if resolved_x is None or resolved_y is None:
             return {
@@ -786,8 +947,8 @@ def execute_self_healing_gui_action(
             }
     elif act in ("click", "double_click", "right_click", "move") and (resolved_x is None or resolved_y is None):
         return {"status": "error", "action": act, "error": "x and y coordinates are required for coordinate mouse actions."}
-    elif act == "type" and not text:
-        return {"status": "error", "action": act, "error": "text is required for type action."}
+    elif act in ("type", "paste", "paste_code", "replace_code") and not text:
+        return {"status": "error", "action": act, "error": f"text is required for {act} action."}
     elif act == "press" and not key:
         return {"status": "error", "action": act, "error": "key is required for press action."}
 

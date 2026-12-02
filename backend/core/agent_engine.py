@@ -40,7 +40,7 @@ JARVIS_EXECUTIVE_TOOLS = {
     "send_desktop_notification", "run_host_cli", "browser_navigate",
     "browser_click", "browser_type", "browser_extract",
     "browser_screenshot", "browser_scroll", "browser_search_and_read", "browser_close",
-    "capture_desktop_screen", "list_open_windows", "focus_window", "analyze_screen_vision",
+    "capture_desktop_screen", "list_open_windows", "focus_window", "analyze_screen_vision", "read_scrollable_screen",
     "gui_computer_use", "prepare_desktop_message",
     "desktop_click", "desktop_type", "desktop_hotkey", "desktop_move", "desktop_scroll", "desktop_cursor_pos",
     "speak_aloud", "set_voice_mode", "get_voice_mode", "configure_wake_word",
@@ -102,6 +102,13 @@ Action: tool_name({{"param": "value"}})
 When all steps in your plan are verified and `"done"`, conclude with:
 Thought: <confirmation of observed verification results>
 Final Answer: <concise, accurate markdown summary of what was done and verified>"""
+
+    if pro_tools:
+        instructions += """
+
+=== CLOUD FRONTIER SCREEN & WEB-IDE WORKFLOW ===
+- READING LONG SCREEN PROBLEMS / PAGES: Do NOT burn turns manually alternating screenshots and scrolls. Use `read_scrollable_screen` (or `browser_extract` for agent browser tabs) to capture and stitch the full problem statement, constraints, examples, and starter signature cleanly before writing code.
+- WRITING CODE INTO WEB / DESKTOP IDEs (Monaco, CodeMirror, VS Code): NEVER use character-by-character `type` or `type_target` for multi-line code (auto-closing brackets and auto-indent corrupt keystrokes). First click/focus the editor (`gui_computer_use` with `target="code editor"` or coordinates), then use `gui_computer_use(action="paste_code", ...)` (or `action="replace_code"` to Ctrl+A replace starter boilerplate cleanly via clipboard Ctrl+V)."""
 
     if skills_prompt:
         instructions += f"\n\n=== ATTACHED SKILL INSTRUCTIONS ===\n{skills_prompt}"
@@ -1286,7 +1293,7 @@ def run_agentic_react_loop(
         retrieved_tools_text = _fmt_tools(rag_res["retrieved_schemas"])
 
         # Fixed Static Prefix (byte-identical across requests -> Ollama KV-cache hit)
-        system_prompt = f"""You are Jarvis, an autonomous AI assistant and Executive OS Pilot running directly on the user's Windows workstation.
+        system_prompt = f"""You are Unleash-Agent, an autonomous AI assistant and Executive OS Pilot running directly on the user's Windows workstation.
 You have native executive access to host tools, real-time hardware telemetry, browser automation, screen vision, and desktop GUI control.
 
 Core Hot Tools (Always Available):
@@ -1424,11 +1431,16 @@ Final Answer: <clear 1-2 sentence spoken response>"""
         set_project_progress(clean_proj, phase="analyzing", headline=f"Architecture & {len(goals)} Goals Formulated ({scout_res['elapsed_ms']}ms)", detail=f"Target files: {', '.join(target_files)}", step=1)
 
         if is_new_app_creation:
+            flat_hint = (
+                " Keep the structure simple and flat in the workspace root (`index.html`, `styles.css`, `app.js`) — do NOT invent nested `./src/components/` React/JSX folder trees unless explicitly asked."
+                if tier_profile.get("tier") == "lite_edge"
+                else ""
+            )
             system_prompt += (
                 f"\n\n=== CRITICAL NEW PROJECT SCOPE ===\n"
                 f"The user has explicitly requested to build: '{user_prompt}'.\n"
                 f"Do NOT generate game loops or canvas elements unless a game was requested. "
-                f"Build a complete, responsive application strictly matching the user's prompt specifications and requested features!\n"
+                f"Build a complete, responsive application strictly matching the user's prompt specifications and requested features!{flat_hint}\n"
             )
 
 
@@ -1602,6 +1614,7 @@ Final Answer: <clear 1-2 sentence spoken response>"""
             hard_step_ceiling = min(60, max_steps + 16)
 
         verification_prompts_sent = 0
+        plan_gate_prompts_sent = 0
         last_error_sig: Optional[str] = None
         same_error_streak = 0
         made_forward_progress = False
@@ -2280,16 +2293,8 @@ Final Answer: <clear 1-2 sentence spoken response>"""
             # Case C: All core files exist and model provided Final Answer -> Run Dual Gate (Acceptance + Goal Stepper)
 
             elif final_ans:
-                if is_jarvis_action:
-                    from backend.core.agent_progress import set_project_progress
-                    set_project_progress(clean_proj, phase="completed", headline="Jarvis Action Complete", detail="Executed OS task successfully", step=step_num+1)
-                    step_record["status"] = "completed"
-                    step_record["observation"] = "Jarvis executive action completed."
-                    steps.append(step_record)
-                    final_reply = final_ans
-                    break
                 max_verify_prompts = 1 if is_compact_tier else 2
-                if is_frontier_mode or (not is_build_request):
+                if is_frontier_mode or is_jarvis_action or (not is_build_request):
                     if edited_since_last_cmd and (not token_saver) and verification_prompts_sent < max_verify_prompts:
                         if step_num >= max_steps:
                             _maybe_extend_step_budget("Post-edit verification gate", increment=2)
@@ -2302,6 +2307,39 @@ Final Answer: <clear 1-2 sentence spoken response>"""
                             messages.append({"role": "assistant", "content": content})
                             messages.append({"role": "user", "content": f"Observation: VERIFICATION GATE: You modified [{unverified_list}] without a passing `run_command` check afterward. Run a syntax check or test suite via `run_command` and confirm exit_code == 0 before giving your Final Answer:."})
                             continue
+                if (is_frontier_mode or is_jarvis_action) and (not token_saver):
+                    max_plan_prompts = 2 if is_compact_tier else 3
+                    if plan_gate_prompts_sent < max_plan_prompts:
+                        try:
+                            from backend.core.agent_progress import get_project_progress
+                            _prog = get_project_progress(clean_proj)
+                            _incomplete = [
+                                str(st.get("title") or "").strip()
+                                for st in (_prog.get("plan_steps") or [])
+                                if str(st.get("status") or "").strip().lower() in ("pending", "in_progress")
+                            ]
+                        except Exception:
+                            _incomplete = []
+                        if _incomplete:
+                            if step_num >= max_steps:
+                                _maybe_extend_step_budget("Incomplete plan gate", increment=4)
+                            if step_num < max_steps:
+                                plan_gate_prompts_sent += 1
+                                preview_titles = ", ".join(_incomplete[:4]) + ("..." if len(_incomplete) > 4 else "")
+                                step_record["status"] = "re-prompted"
+                                step_record["observation"] = f"Plan gate blocked premature exit with {len(_incomplete)} unfinished step(s): {preview_titles}"
+                                steps.append(step_record)
+                                messages.append({"role": "assistant", "content": content})
+                                messages.append({"role": "user", "content": f"Observation: PLAN GATE: You still have {len(_incomplete)} unfinished step(s) in your plan ({preview_titles}). Do NOT give Final Answer: while work remains unexecuted. Execute the next pending step now using your tools (`write_file`, `edit_file`, `run_command`, `analyze_screen_vision`, etc.) and update your plan with `update_plan` as steps complete."})
+                                continue
+                if is_jarvis_action:
+                    from backend.core.agent_progress import set_project_progress
+                    set_project_progress(clean_proj, phase="completed", headline="Jarvis Action Complete", detail="Executed OS task successfully", step=step_num+1)
+                    step_record["status"] = "completed"
+                    step_record["observation"] = "Jarvis executive action completed."
+                    steps.append(step_record)
+                    final_reply = final_ans
+                    break
                 if is_frontier_mode:
                     from backend.core.agent_progress import set_project_progress
                     set_project_progress(clean_proj, phase="completed", headline="Task Complete", detail="Deliberative execution verified", step=step_num+1)
@@ -2314,6 +2352,7 @@ Final Answer: <clear 1-2 sentence spoken response>"""
                 set_project_progress(clean_proj, phase="validating", headline="Verifying Dual Acceptance Gate...", detail="Auditing compiler integrity and feature milestones", step=step_num+1)
 
                 from backend.core.workspace_validator import validate_workspace
+                from backend.core.goal_stepper import verify_milestones
 
                 health = validate_workspace(clean_proj, required_entities=scout_res.get("entities"), viewports=viewports)
 
@@ -2341,11 +2380,12 @@ Final Answer: <clear 1-2 sentence spoken response>"""
                         step_record["observation"] = f"Self-repair triggered (attempt {self_repair_attempts}): {health.get('summary')}"
                         steps.append(step_record)
 
-                        action_hint = "edit_project_file" if (proj_dir / repair_target).exists() else "write_project_file"
+                        use_full_rewrite = (self_repair_attempts >= 2) or not (proj_dir / repair_target).exists()
+                        action_hint = "write_project_file" if use_full_rewrite else "edit_project_file"
                         repair_reminder = (
                             f"Observation: AUTOMATED COMPILER & ACCEPTANCE GATE VALIDATION FAILED!\n\n"
                             f"{health.get('summary')}\n\n"
-                            f"MANDATORY SELF-REPAIR: Call '{action_hint}' specifically on '{repair_target}' to fix all errors above. Do NOT rewrite unrelated files!"
+                            f"MANDATORY SELF-REPAIR: Call '{action_hint}' specifically on '{repair_target}' to fix all errors cleanly. Do NOT rewrite unrelated files!"
                         )
 
                         messages.append({"role": "assistant", "content": content})

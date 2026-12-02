@@ -86,9 +86,9 @@ def test_path_security_and_tools():
     assert prog["plan_steps"][1]["status"] == "in_progress"
     print("-> PASS: update_plan live checklist propagated to agent_progress.")
 
-    # FRONTIER_TOOLS_SCHEMA count (9 core + 4 general browser tools)
+    # FRONTIER_TOOLS_SCHEMA count (9 core + 4 general browser tools + analyze_screen_vision)
     ft = get_tool_schemas("frontier")
-    assert len(ft) == 13
+    assert len(ft) == 14 and "analyze_screen_vision" in {t["name"] for t in ft}
     print(f"-> PASS: Frontier schema exposes clean {len(ft)}-tool primitive set.")
 
 

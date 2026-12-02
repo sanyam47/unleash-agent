@@ -2147,6 +2147,7 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
             window_title=str(args["window_title"]) if args.get("window_title") else None,
             amount=int(args.get("amount")) if args.get("amount") is not None else -3,
             press_enter=bool(args.get("press_enter", False)),
+            clear_existing=bool(args.get("clear_existing", False)),
         )
 
     elif tool_name in ("capture_desktop_screen", "capture_screen", "capture_desktop", "take_desktop_screenshot", "screen_capture"):
@@ -2190,6 +2191,27 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         res = analyze_screen_vision(image_path=str(img_path) if img_path else None, prompt=str(prompt_val) if prompt_val else None, region=region)
         if isinstance(res, dict) and res.get("analysis"):
             res["analysis"] = wrap_untrusted_content(str(res["analysis"]), source="screen_vision")
+        return res
+
+    elif tool_name in ("read_scrollable_screen", "scroll_and_read_screen", "capture_scrollable_screen"):
+        from backend.core.vision_pilot import read_scrollable_screen
+        from backend.core.prompt_injection_guard import wrap_untrusted_content
+        prompt_val = args.get("prompt") or args.get("question") or None
+        w_title = args.get("window_title") or args.get("window") or None
+        max_sc = int(args.get("max_scrolls") if args.get("max_scrolls") is not None else 3)
+        sc_amt = int(args.get("scroll_amount") if args.get("scroll_amount") is not None else 5)
+        direction = str(args.get("direction") or "down")
+        region = args.get("region") or None
+        res = read_scrollable_screen(
+            prompt=str(prompt_val) if prompt_val else None,
+            max_scrolls=max_sc,
+            scroll_amount=sc_amt,
+            window_title=str(w_title) if w_title else None,
+            region=region,
+            direction=direction,
+        )
+        if isinstance(res, dict) and res.get("analysis"):
+            res["analysis"] = wrap_untrusted_content(str(res["analysis"]), source="scrollable_screen")
         return res
 
     elif tool_name in ("desktop_click", "mouse_click", "click_desktop"):
@@ -2643,6 +2665,13 @@ FRONTIER_TOOLS_SCHEMA = [
         "name": "browser_extract",
         "description": "Read the visible text content and top links from the currently open browser page.",
         "parameters": {}
+    },
+    {
+        "name": "analyze_screen_vision",
+        "description": "Capture the live desktop screen and inspect visible windows, UI text, errors, or active browser/editor content.",
+        "parameters": {
+            "prompt": "Optional specific question about what is on the screen"
+        }
     }
 ]
 
@@ -2726,17 +2755,29 @@ FRONTIER_PRO_EXTRA_TOOLS = [
     },
     {
         "name": "gui_computer_use",
-        "description": "Self-healing desktop GUI control: UIA tree first, vision fallback, before/after state verification & popup detection, plus procedural habit caching.",
+        "description": "Self-healing desktop GUI control: UIA tree first, vision fallback, before/after state verification & popup detection, plus procedural habit caching. Use paste_code / replace_code (clipboard Ctrl+V) instead of raw type for multi-line code editors.",
         "parameters": {
-            "action": "move | click | double_click | right_click | click_target | double_click_target | type_target | type | press | scroll",
-            "target": "Optional UI element description for click_target/type_target",
+            "action": "move | click | double_click | right_click | click_target | double_click_target | type_target | type | paste | paste_target | paste_code | replace_code | press | scroll",
+            "target": "Optional UI element description for click_target/type_target/paste_code",
             "x": "Optional screen X coordinate",
             "y": "Optional screen Y coordinate",
-            "text": "Optional text to type or target description",
+            "text": "Optional text/code to type or paste cleanly",
             "key": "Optional key/hotkey to press",
             "window_title": "Optional window filter",
             "press_enter": "Optional boolean to press Enter",
+            "clear_existing": "Optional boolean to Ctrl+A before pasting",
             "amount": "Optional scroll amount"
+        }
+    },
+    {
+        "name": "read_scrollable_screen",
+        "description": "Capture and stitch visible text/code across multiple bounded viewport scrolls in one call, removing duplicate overlap and stopping early at page bottom.",
+        "parameters": {
+            "prompt": "Optional extraction question (defaults to verbatim problem, constraints, examples, starter code)",
+            "max_scrolls": "Optional integer scroll count 0..6 (default 3)",
+            "scroll_amount": "Optional scroll wheel units per step (default 5)",
+            "window_title": "Optional window title to focus first",
+            "direction": "Optional 'down' (default) or 'up'"
         }
     },
     {

@@ -441,13 +441,16 @@ def analyze_screen_vision(
     except Exception as e:
         pass
 
-    # Tier 2: Local Moondream VLM on Ollama
+    # Tier 2: Dynamic Local VLM on Ollama (moondream, llava, qwen2.5vl, etc.)
     try:
         import urllib.request
         from backend.core.llm_service import get_ollama_base_url
+        from backend.core.visual_inspector import _resolve_vision_model
+        ollama_url = get_ollama_base_url()
+        vlm_model = _resolve_vision_model(ollama_url) or "moondream:latest"
         b64_img = base64.b64encode(img_bytes).decode("utf-8")
         payload = {
-            "model": "moondream:latest",
+            "model": vlm_model,
             "messages": [
                 {
                     "role": "user",
@@ -458,11 +461,11 @@ def analyze_screen_vision(
             "stream": False
         }
         req = urllib.request.Request(
-            f"{get_ollama_base_url()}/api/chat",
+            f"{ollama_url}/api/chat",
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"}
         )
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with urllib.request.urlopen(req, timeout=12) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             content = data.get("message", {}).get("content", "").strip()
             if content:
@@ -470,13 +473,142 @@ def analyze_screen_vision(
                     "success": True,
                     "analysis": content,
                     "image_path": actual_path,
-                    "model_used": "Local Moondream VLM"
+                    "model_used": f"Local VLM ({vlm_model})"
                 }
-    except Exception as e:
+    except Exception:
         pass
 
+    # Tier 3: Grounded Windows Desktop & Window Title Fallback (never return blind failure)
+    try:
+        from backend.core.desktop_perception import get_ambient_desktop_context
+        ambient = get_ambient_desktop_context()
+        win_res = list_open_windows()
+        win_titles = [w.get("title", "") for w in (win_res.get("windows") or [])[:8] if w.get("title")]
+        summary = (
+            f"Captured screen to '{actual_path}'. No multimodal VLM (Gemini Vision / Ollama VLM) was active to read pixels verbatim, "
+            f"so live OS context was inspected directly: {ambient.get('narrative', '')}"
+        )
+        if win_titles:
+            summary += f" Open windows: {'; '.join(win_titles)}."
+        return {
+            "success": True,
+            "analysis": summary.strip(),
+            "image_path": actual_path,
+            "model_used": "desktop_perception_fallback",
+            "vlm_available": False,
+        }
+    except Exception:
+        return {
+            "success": False,
+            "error": "Both Cloud Gemini Vision and Local VLM were unavailable.",
+            "image_path": actual_path
+        }
+
+
+def _stitch_scroll_segments(segments: List[str]) -> str:
+    """
+    Joins sequential scroll captures while removing duplicated overlapping lines
+    between consecutive viewport frames so long problems read as one clean document.
+    """
+    stitched_lines: List[str] = []
+    seen_tail: List[str] = []
+    for seg in segments:
+        raw_lines = [ln.rstrip() for ln in str(seg or "").splitlines()]
+        lines = [ln for ln in raw_lines if ln.strip()]
+        if not lines:
+            continue
+        if not stitched_lines:
+            stitched_lines.extend(lines)
+            seen_tail = [ln.strip().lower() for ln in stitched_lines[-12:]]
+            continue
+
+        norm_lines = [ln.strip().lower() for ln in lines]
+        overlap_len = 0
+        max_check = min(len(seen_tail), len(norm_lines), 12)
+        for k in range(max_check, 0, -1):
+            if seen_tail[-k:] == norm_lines[:k]:
+                overlap_len = k
+                break
+
+        new_part = lines[overlap_len:] if overlap_len > 0 else [
+            ln for ln in lines if ln.strip().lower() not in set(seen_tail[-5:])
+        ]
+        if new_part:
+            stitched_lines.extend(new_part)
+            seen_tail = [ln.strip().lower() for ln in stitched_lines[-12:]]
+    return "\n".join(stitched_lines).strip()
+
+
+def read_scrollable_screen(
+    prompt: Optional[str] = None,
+    max_scrolls: int = 3,
+    scroll_amount: int = 5,
+    window_title: Optional[str] = None,
+    region: Optional[List[int]] = None,
+    direction: str = "down",
+) -> Dict[str, Any]:
+    """
+    Captures and extracts text across multiple bounded viewport scrolls in one call,
+    deduplicating overlap and stopping early when reaching page bottom.
+    """
+    if window_title:
+        foc = focus_window(window_title)
+        if not foc.get("success"):
+            return {"success": False, "error": foc.get("error", f"Could not focus window '{window_title}'")}
+        time.sleep(0.15)
+
+    extract_prompt = prompt or (
+        "Transcribe ALL visible problem statement text, constraints, input/output examples, "
+        "starter code signatures, or UI instructions verbatim from this screen capture."
+    )
+    bounded_scrolls = max(0, min(int(max_scrolls or 0), 6))
+    scroll_units = max(1, min(int(scroll_amount or 5), 15))
+    scroll_dir = "up" if str(direction or "down").strip().lower() == "up" else "down"
+
+    segments: List[str] = []
+    image_paths: List[str] = []
+    model_used: Optional[str] = None
+    stopped_early_reason = ""
+
+    from backend.core.gui_pilot import desktop_scroll
+
+    for step_idx in range(bounded_scrolls + 1):
+        res = analyze_screen_vision(prompt=extract_prompt, region=region)
+        if not isinstance(res, dict) or not res.get("success"):
+            if step_idx == 0:
+                return res if isinstance(res, dict) else {"success": False, "error": "Screen analysis failed"}
+            stopped_early_reason = f"vision_stopped_at_scroll_{step_idx}"
+            break
+
+        text = str(res.get("analysis") or "").strip()
+        if res.get("image_path"):
+            image_paths.append(str(res["image_path"]))
+        if not model_used and res.get("model_used"):
+            model_used = str(res["model_used"])
+
+        if text:
+            norm_curr = " ".join(text.lower().split())
+            norm_prev = " ".join(segments[-1].lower().split()) if segments else ""
+            if segments and norm_curr == norm_prev:
+                stopped_early_reason = "reached_scroll_boundary"
+                break
+            segments.append(text)
+
+        if step_idx < bounded_scrolls:
+            sc_res = desktop_scroll(amount=scroll_units, direction=scroll_dir)
+            if not sc_res.get("success"):
+                stopped_early_reason = "scroll_failed"
+                break
+            time.sleep(0.25)
+
+    stitched = _stitch_scroll_segments(segments)
     return {
-        "success": False,
-        "error": "Both Cloud Gemini Vision and Local Moondream VLM were unavailable.",
-        "image_path": actual_path
+        "success": bool(stitched),
+        "frames_captured": len(segments),
+        "scrolls_executed": max(0, len(segments) - 1),
+        "direction": scroll_dir,
+        "stopped_early": stopped_early_reason or None,
+        "model_used": model_used,
+        "image_paths": image_paths,
+        "analysis": stitched,
     }

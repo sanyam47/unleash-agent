@@ -524,6 +524,180 @@ def test_7_telemetry_qlora_bake_ux_and_watermark():
     print("-> PASS: Small-local <=8B eligibility, unique threshold, persona_config persistence, clean rebase upgrade & watermark verified.")
 
 
+def test_8_cloud_frontier_screen_scroll_and_paste_code():
+    print("\n=== [8] Testing Cloud Frontier Scroll-Read Stitcher & Clipboard Code Paste ===")
+    import os
+    from backend.core import vision_pilot as vp
+    from backend.core import gui_pilot as gp
+    from backend.core.agent_tools import dispatch_tool, get_tool_schemas
+    from backend.core.agent_engine import format_frontier_system_prompt
+
+    # 8a. Schema & Frontier Pro playbook wiring
+    pro_tools = {t["name"]: t for t in get_tool_schemas("frontier_pro")}
+    assert "read_scrollable_screen" in pro_tools
+    assert "paste_code" in pro_tools["gui_computer_use"]["parameters"]["action"]
+    lite_tools = {t["name"] for t in get_tool_schemas("frontier")}
+    assert "read_scrollable_screen" not in lite_tools
+
+    prompt_pro = format_frontier_system_prompt("", "faeprep_ws", pro_tools=True)
+    prompt_lite = format_frontier_system_prompt("", "faeprep_ws", pro_tools=False)
+    assert "CLOUD FRONTIER SCREEN & WEB-IDE WORKFLOW" in prompt_pro
+    assert "paste_code" in prompt_pro and "read_scrollable_screen" in prompt_pro
+    assert "CLOUD FRONTIER SCREEN & WEB-IDE WORKFLOW" not in prompt_lite
+
+    # 8b. Overlap stitching across viewport scrolls + early bottom stop
+    stitched = vp._stitch_scroll_segments([
+        "Problem: Two Sum\nGiven an array nums\nReturn indices of two numbers",
+        "Given an array nums\nReturn indices of two numbers\nConstraints:\n2 <= nums.length <= 10^4",
+        "Constraints:\n2 <= nums.length <= 10^4\nStarter:\ndef twoSum(nums, target):",
+    ])
+    assert stitched.count("Given an array nums") == 1
+    assert stitched.count("Constraints:") == 1
+    assert "def twoSum(nums, target):" in stitched
+
+    frames = [
+        {"success": True, "analysis": "Problem Header\nLine A", "image_path": "f1.png", "model_used": "Gemini Vision"},
+        {"success": True, "analysis": "Line A\nConstraints: N <= 10^5", "image_path": "f2.png", "model_used": "Gemini Vision"},
+        {"success": True, "analysis": "Line A\nConstraints: N <= 10^5", "image_path": "f3.png", "model_used": "Gemini Vision"},
+    ]
+    call_idx = {"i": 0}
+    def fake_vision(prompt=None, region=None, image_path=None):
+        out = frames[min(call_idx["i"], len(frames) - 1)]
+        call_idx["i"] += 1
+        return out
+
+    with mock.patch.object(vp, "focus_window", return_value={"success": True}) as m_focus, \
+         mock.patch.object(vp, "analyze_screen_vision", side_effect=fake_vision), \
+         mock.patch.object(gp, "desktop_scroll", return_value={"success": True}) as m_scroll, \
+         mock.patch("time.sleep"):
+        obs = dispatch_tool(
+            "read_scrollable_screen",
+            {"window_title": "Chrome - FaePrep", "max_scrolls": 4},
+            {"project_name": "faeprep_ws"},
+        )
+        assert obs["success"] is True
+        assert obs["frames_captured"] == 2  # stopped early when 3rd frame matched 2nd frame!
+        assert obs["stopped_early"] == "reached_scroll_boundary"
+        assert m_focus.call_count == 1 and m_scroll.call_count == 2
+        assert "Problem Header" in obs["analysis"] and "Constraints: N <= 10^5" in obs["analysis"]
+        assert "untrusted_external_content" in obs["analysis"]
+
+    # 8c. Real Win32 CF_UNICODETEXT clipboard round-trip (Windows desktop only, preserves existing clipboard)
+    if os.name == "nt":
+        orig_clip = gp.get_desktop_clipboard()
+        try:
+            probe_code = "def solve(nums):\n    return [i for i in range(len(nums))]\n"
+            set_res = gp.set_desktop_clipboard(probe_code)
+            assert set_res.get("success") is True, set_res
+            got_clip = gp.get_desktop_clipboard()
+            assert got_clip is not None and "def solve(nums):" in got_clip, repr(got_clip)
+        finally:
+            if orig_clip is not None:
+                gp.set_desktop_clipboard(orig_clip)
+
+    # 8d. Clipboard paste_code & replace_code inside gui_computer_use
+    clip_state = {"val": "ORIGINAL_CLIP"}
+    hotkeys_sent = []
+    clicks_sent = []
+
+    with mock.patch.object(gp, "get_ui_state_snapshot", return_value={"window_title": "Chrome", "process": "chrome.exe", "elements": [], "dialogs": [], "ui_signature": "sig1", "focused": "editor"}), \
+         mock.patch.object(gp, "desktop_click", side_effect=lambda x=None, y=None, **kw: clicks_sent.append((x, y)) or {"success": True, "x": x, "y": y}), \
+         mock.patch.object(gp, "get_desktop_clipboard", side_effect=lambda: clip_state["val"]), \
+         mock.patch.object(gp, "set_desktop_clipboard", side_effect=lambda txt: clip_state.__setitem__("val", txt) or {"success": True, "chars": len(txt)}), \
+         mock.patch.object(gp, "desktop_hotkey", side_effect=lambda k: hotkeys_sent.append(k) or {"success": True}), \
+         mock.patch("time.sleep"):
+        err_empty = gp.execute_self_healing_gui_action(action="paste_code", text="")
+        assert err_empty["status"] == "error"
+
+        res_paste = gp.execute_self_healing_gui_action(action="paste_code", x=600, y=420, text="def solve():\n    return 42\n")
+        assert res_paste["status"] == "success"
+        assert clicks_sent == [(600, 420)]
+        assert hotkeys_sent == ["ctrl+v"]
+        assert clip_state["val"] == "ORIGINAL_CLIP"
+
+        hotkeys_sent.clear()
+        clicks_sent.clear()
+        res_replace = gp.execute_self_healing_gui_action(action="replace_code", x=600, y=420, text="print('clean')", press_enter=True)
+        assert res_replace["status"] == "success"
+        assert hotkeys_sent == ["ctrl+a", "ctrl+v", "enter"]
+        assert clip_state["val"] == "ORIGINAL_CLIP"
+
+    print("-> PASS: Cloud Frontier scroll-stitch reader, boundary stop, clipboard paste_code/replace_code & prompt verified.")
+
+
+def test_9_plan_completion_gate_and_screen_vision_tier():
+    print("\n=== [9] Testing Plan-Completion Gate & 8B Screen Vision Tier ===")
+    from backend.core.agent_engine import run_agentic_react_loop
+    from backend.core import vision_pilot as vp
+
+    with tempfile.TemporaryDirectory() as td:
+        idx_file = Path(td) / "app.py"
+        turns = [
+            f'Thought: Plan steps.\nAction: update_plan({{"steps": [{{"title": "Create app.py", "status": "in_progress"}}, {{"title": "Verify syntax", "status": "pending"}}]}})',
+            'Thought: Analyzing task requirements...\nFinal Answer: Plan created cleanly (0/2 done).',
+            f'Thought: Must finish plan steps.\nAction: write_file({json.dumps({"file_path": idx_file.as_posix(), "content": "STORE_TITLE = \'Accessories Store\'\n"})})',
+            f'Thought: Verify Python syntax.\nAction: run_command({json.dumps({"command": f"python -m py_compile {idx_file.as_posix()}"})})',
+            'Thought: Mark done.\nAction: update_plan({"steps": [{"title": "Create app.py", "status": "done"}, {"title": "Verify syntax", "status": "done"}]})',
+            'Thought: Verified everything.\nFinal Answer: Built app.py and verified all 2/2 steps.',
+        ]
+        call_n = {"i": 0}
+        def fake_plan_chat(model, messages, **kwargs):
+            out = turns[min(call_n["i"], len(turns) - 1)]
+            call_n["i"] += 1
+            return {"content": out, "eval_count": 30, "duration_sec": 0.02}
+
+        with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_plan_chat):
+            res = run_agentic_react_loop(
+                model="dolphin3:latest",
+                user_prompt=f"Create an e-commerce store config in {idx_file.as_posix()}",
+                project_name="plan_gate_ws",
+                agent_mode="frontier",
+                token_saver=False,
+            )
+            assert res["status"] == "completed", res
+            assert idx_file.exists() and "Accessories Store" in idx_file.read_text(encoding="utf-8")
+            assert any("Plan gate blocked premature exit" in str(s.get("observation", "")) for s in res["steps"]), res["steps"]
+
+    # 9b. Local VLM missing -> analyze_screen_vision gracefully uses desktop_perception_fallback
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+        tf.write(b"fake_png")
+        tmp_png = tf.name
+    try:
+        with mock.patch("backend.core.gemini_client.gemini_available", return_value=False), \
+             mock.patch("urllib.request.urlopen", side_effect=RuntimeError("Ollama offline")), \
+             mock.patch("backend.core.desktop_perception.get_ambient_desktop_context", return_value={"narrative": "Active Window: 'Brave Browser'."}), \
+             mock.patch.object(vp, "list_open_windows", return_value={"windows": [{"title": "Brave - FaePrep"}]}):
+            v_res = vp.analyze_screen_vision(image_path=tmp_png, prompt="What am I doing?")
+            assert v_res["success"] is True and v_res["model_used"] == "desktop_perception_fallback", v_res
+            assert "Brave Browser" in v_res["analysis"] and "Brave - FaePrep" in v_res["analysis"]
+    finally:
+        Path(tmp_png).unlink(missing_ok=True)
+
+    # 9c. is_jarvis_action screen-inspection path in agent_mode='auto' must complete cleanly without UnboundLocalError on verify_milestones
+    jarvis_turns = [
+        'Thought: Inspect screen.\nAction: analyze_screen_vision({"prompt": "Summarize active windows"})',
+        'Thought: Done inspecting.\nFinal Answer: Active screen inspected cleanly (no missing apps).',
+    ]
+    j_idx = {"i": 0}
+    def fake_jarvis_chat(model, messages, **kwargs):
+        out = jarvis_turns[min(j_idx["i"], len(jarvis_turns) - 1)]
+        j_idx["i"] += 1
+        return {"content": out, "eval_count": 20, "duration_sec": 0.02}
+
+    with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_jarvis_chat), \
+         mock.patch.object(vp, "analyze_screen_vision", return_value={"success": True, "analysis": "Brave Browser open", "model_used": "desktop_perception_fallback"}):
+        j_res = run_agentic_react_loop(
+            model="dolphin3:latest",
+            user_prompt="Jarvis, inspect my active screen windows right now.",
+            project_name="jarvis_screen_ws",
+            agent_mode="executive",
+            token_saver=False,
+        )
+        assert j_res["status"] == "completed" and "Active screen inspected" in j_res["reply"], j_res
+
+    print("-> PASS: Plan-Completion Gate blocked 0/2 exit, Jarvis action completed cleanly, and screen vision fallback grounded cleanly.")
+
+
 def main():
     test_1_parallel_batch_reads_and_safety()
     test_2_progress_extender_and_deadlock_stop()
@@ -532,7 +706,9 @@ def main():
     test_5_hardware_aware_subagent_fanout()
     test_6_api_and_ui_token_saver_wiring()
     test_7_telemetry_qlora_bake_ux_and_watermark()
-    print("\n=== ALL 7 FRONTIER HARNESS V2 STRESS TESTS PASSED PERFECTLY! ===")
+    test_8_cloud_frontier_screen_scroll_and_paste_code()
+    test_9_plan_completion_gate_and_screen_vision_tier()
+    print("\n=== ALL 9 FRONTIER HARNESS V2 STRESS TESTS PASSED PERFECTLY! ===")
 
 
 if __name__ == "__main__":

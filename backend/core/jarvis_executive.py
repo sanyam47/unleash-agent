@@ -2674,7 +2674,7 @@ def dispatch_brainstorm_turn(
                     return exec_res
 
         sys_prompt = (
-            "You are Jarvis in live spoken brainstorming mode with the user. "
+            "You are Unleash-Agent in live spoken brainstorming mode with the user. "
             "Be a crisp, sharp engineering thought partner (2-4 natural spoken sentences, zero markdown). "
             "If you don't know a specific factual detail or past event, say you don't have verified info instead of guessing.\n"
             f"{screen_context}"
@@ -2691,7 +2691,7 @@ def dispatch_brainstorm_turn(
     # 3. Balanced / Frontier (7B+ or Cloud): Pure LLM Pull + deep collaborative partner mode
     now_clock_str = time.strftime("%I:%M %p on %A, %B %d, %Y")
     pure_pull_prompt = (
-        "You are Jarvis, an authentic senior engineering partner in a live continuous voice brainstorming session. "
+        "You are Unleash-Agent, an authentic senior engineering partner in a live continuous voice brainstorming session. "
         f"Live Real-Time Clock: {now_clock_str}\n"
         "Think critically, diagnose bugs clearly, suggest concrete alternatives, and ask smart follow-up questions in natural spoken language (no markdown bullets or code walls unless brief).\n"
         "DYNAMIC TOOL HOOKS (emit ONLY a single line starting with the hook when needed):\n"
@@ -2721,7 +2721,7 @@ def dispatch_brainstorm_turn(
             {
                 "role": "system",
                 "content": (
-                    "You are Jarvis diagnosing an issue visible on the user's screen during a live spoken collaboration. "
+                    "You are Unleash-Agent diagnosing an issue visible on the user's screen during a live spoken collaboration. "
                     "Use ONLY the live screen and active environment observations below to answer crisply in 2-4 spoken sentences.\n"
                     f"{screen_ctx}"
                 ),

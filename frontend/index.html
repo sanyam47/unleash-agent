@@ -1542,7 +1542,7 @@
                                 <div id="voiceMenuPopover" style="display: none; position: absolute; top: calc(100% + 6px); right: 0; min-width: 210px; background: var(--bg-surface); border: 1px solid var(--border-medium); border-radius: 8px; box-shadow: 0 12px 28px rgba(0,0,0,0.45); z-index: 1000; padding: 8px; flex-direction: column; gap: 6px;">
                                     <span id="jarvisWakeWordBadge" style="display: flex; font-size: 0.73rem; font-family: var(--font-mono); padding: 6px 10px; border-radius: 6px; background: rgba(16, 185, 129, 0.1); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.25); align-items: center; gap: 6px; cursor: pointer;" onclick="onWakeWordBadgeClick()" title="Wake Word Status. Click to toggle microphone.">
                                         <span style="display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #10b981;"></span>
-                                        <span id="jarvisWakeWordText">Wake: "Hey Jarvis"</span>
+                                        <span id="jarvisWakeWordText">Wake: Custom Phrase</span>
                                     </span>
                                     <button type="button" id="btnToggleChatSpeech" onclick="toggleChatSpeech()" class="btn-quiet" style="font-size: 0.73rem; font-family: var(--font-mono); padding: 6px 10px; display: flex; align-items: center; gap: 6px; color: var(--text-secondary); border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated); cursor: pointer; width: 100%; justify-content: flex-start;" title="Toggle text chat speech">
                                         <span id="chatSpeechIcon" style="width:6px;height:6px;border-radius:50%;background:var(--text-muted);display:inline-block;"></span>
@@ -1631,10 +1631,7 @@
                                         <span>Cancel</span>
                                     </button>
                                 </div>
-                                <button type="button" id="btnInspectScreen" onclick="triggerScreenInspection()" title="Jarvis Visual Screen Inspector (Inspect active display & errors)" class="btn-quiet" style="padding: 7px 10px; border-radius: 8px; color: var(--text-secondary); display: inline-flex; align-items: center; justify-content: center; cursor: pointer;">
-                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-                                </button>
-                                <button type="button" id="btnJarvisMic" onclick="toggleJarvisVoiceRecording()" title="Speak to Jarvis (Voice Input)" class="btn-quiet" style="padding: 7px 10px; border-radius: 8px; color: var(--text-secondary); display: inline-flex; align-items: center; justify-content: center; cursor: pointer;">
+                                <button type="button" id="btnJarvisMic" onclick="toggleJarvisVoiceRecording()" title="Voice Input" class="btn-quiet" style="padding: 7px 10px; border-radius: 8px; color: var(--text-secondary); display: inline-flex; align-items: center; justify-content: center; cursor: pointer;">
                                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
                                 </button>
                                 <button id="btnSendChat" onclick="sendChatArenaMessage()" class="btn-primary-quiet" style="padding: 8px 16px; border-radius: 12px; display: flex; align-items: center; gap: 6px; font-weight: 600; background: #ffffff; color: #000000; border: none; cursor: pointer;">
@@ -1885,15 +1882,6 @@
                                 if (p) {
                                     p.value = '';
                                     p.click();
-                                }
-                            }
-                            function triggerScreenInspection() {
-                                var inputArea = document.getElementById('chatInputMessage');
-                                if (inputArea) {
-                                    inputArea.value = "Jarvis, please inspect my screen and check what I am doing.";
-                                    if (typeof sendChatArenaMessage === 'function') {
-                                        sendChatArenaMessage();
-                                    }
                                 }
                             }
                             async function toggleStudioGyroSphere(forceVisible) {
@@ -4046,7 +4034,7 @@ function _cancelFollowUpListening() {
     if (jarvisSilenceTimer) { clearTimeout(jarvisSilenceTimer); jarvisSilenceTimer = null; }
     const inputArea = document.getElementById('chatInputMessage');
     if (inputArea && inputArea.placeholder && inputArea.placeholder.includes('Jarvis is listening')) {
-        inputArea.placeholder = 'Type an instruction or command for Jarvis...';
+        inputArea.placeholder = 'Type an instruction, question, or command...';
     }
     const micBtn = document.getElementById('btnJarvisMic');
     if (micBtn) micBtn.style.color = 'var(--text-secondary)';
@@ -4061,7 +4049,7 @@ window.activateJarvisConversationalWindow = function(durationMs = 20000) {
     updateWakeWordBadge(true, 'Jarvis Attentive (Hands-free)');
     const inputArea = document.getElementById('chatInputMessage');
     if (inputArea) {
-        inputArea.placeholder = 'Jarvis is listening... (speak hands-free, no need to say "Hey Jarvis")';
+        inputArea.placeholder = 'Listening... (speak hands-free)';
     }
     const micBtn = document.getElementById('btnJarvisMic');
     if (micBtn) micBtn.style.color = '#10b981';
@@ -4170,7 +4158,7 @@ window.executeConcurrentJarvisExecutive = async function(commandText) {
 
         if (!res.ok) throw new Error("Executive endpoint returned status " + res.status);
         const data = await res.json();
-        const reply = data.reply || "Directive executed, Sir.";
+        const reply = data.reply || "Directive executed.";
 
         window.showJarvisExecutiveHUD("Jarvis Executive", reply, 8000);
 
@@ -4218,7 +4206,7 @@ function _executeJarvisVoiceCommand(commandText) {
                 isProcessingCommand = false;
                 updateWakeWordBadge(isWakeWordListening);
                 if (micBtn) micBtn.style.color = 'var(--text-secondary)';
-                if (inputArea) inputArea.placeholder = 'Type an instruction or command for Jarvis...';
+                if (inputArea) inputArea.placeholder = 'Type an instruction, question, or command...';
             }, 1200);
         }, 150);
     } else {
@@ -4659,7 +4647,7 @@ async function _startMediaRecorderFallback(micBtn, inputArea) {
                 } catch(err) {
                     console.warn('Transcription failed:', err);
                 } finally {
-                    if (inputArea) inputArea.placeholder = 'Type an instruction or command for Jarvis...';
+                    if (inputArea) inputArea.placeholder = 'Type an instruction, question, or command...';
                 }
             }
         };
@@ -5826,7 +5814,7 @@ async function launchPersonaKaggle() {
 
     const payload = buildPersonaForgePayload({
         defaultName: 'Jarvis',
-        defaultAddressing: 'Sir',
+        defaultAddressing: '',
         defaultCreator: 'Sanyam',
         includeVoiceAndBase: true,
         targetSamples: 30
@@ -5897,7 +5885,7 @@ async function packagePersonaCloudBundle() {
     const agentName = document.getElementById('forgeAgentName')?.value.trim() || 'Jarvis';
     const payload = buildPersonaForgePayload({
         defaultName: 'Jarvis',
-        defaultAddressing: 'Sir',
+        defaultAddressing: '',
         defaultCreator: 'Sanyam',
         includeVoiceAndBase: true,
         targetSamples: 30

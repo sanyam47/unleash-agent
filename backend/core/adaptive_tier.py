@@ -53,11 +53,15 @@ def get_realtime_gpu_headroom_mb() -> Dict[str, Any]:
                     status_label = "Mid-VRAM (16K Context)"
                     num_gpu = 1
                 elif total_mb <= 6500:
-                    # 6GB Consumer GPU (e.g. RTX 3050): keep consistent 4096 ctx so KV cache stays in VRAM
-                    # and never force num_gpu=0 when Ollama itself holds the resident weights in VRAM.
-                    ctx_rec = 4096
-                    clamped = True
-                    status_label = "6GB VRAM (4K Stable)"
+                    # 6GB Consumer GPU (e.g. RTX 3050): allow 6K when plenty of VRAM is free, else clamp to 4K
+                    if free_mb >= 4200:
+                        ctx_rec = 6144
+                        clamped = False
+                        status_label = "6GB VRAM (6K Coding Headroom)"
+                    else:
+                        ctx_rec = 4096
+                        clamped = True
+                        status_label = "6GB VRAM (4K Stable)"
                     num_gpu = 1
                 elif free_mb >= 2500:
                     ctx_rec = 8192
@@ -609,8 +613,8 @@ def _query_ollama_model_info(model_name: str, ollama_url: Optional[str] = None) 
 def get_model_parameter_profile(model_name: Optional[str], ollama_url: Optional[str] = None) -> Dict[str, Any]:
     """
     Parameter-Adaptive Model Profiler:
-    Classifies any local or cloud model into COMPACT (<=4B), BALANCED (5B-15B), or
-    FRONTIER (>=16B / Cloud) and dynamically enables or drops scaffolding features so
+    Classifies any local or cloud model into COMPACT (<=4B), BALANCED (5B-29B), or
+    FRONTIER (>=30B / Cloud) and dynamically enables or drops scaffolding features so
     every model operates at its maximum output ceiling.
     """
     import time
@@ -642,7 +646,7 @@ def get_model_parameter_profile(model_name: Optional[str], ollama_url: Optional[
         trained_max_ctx = ollama_meta.get("trained_max_ctx")
 
     # Determine capability tier cleanly from parameter count (unknown custom local defaults to balanced)
-    if is_cloud or (param_b is not None and param_b >= 16.0):
+    if is_cloud or (param_b is not None and param_b >= 30.0):
         param_tier = "frontier"
         tier_label = f"FRONTIER ({param_b:.0f}B+ / Cloud)" if param_b else "FRONTIER (Cloud)"
         scaffolding = {
@@ -706,7 +710,10 @@ def resolve_ollama_num_ctx(
     """
     headroom = get_realtime_gpu_headroom_mb()
     hw_limit = int(headroom.get("dynamic_context_window", 4096) or 4096)
-    if not headroom.get("context_clamped") and float(headroom.get("vram_free_gb", 8.0) or 8.0) < 6.5:
+    free_gb = float(headroom.get("vram_free_gb", 8.0) or 8.0)
+    if not headroom.get("context_clamped") and hw_limit > 6144 and free_gb < 6.5:
+        hw_limit = min(hw_limit, 6144 if free_gb >= 4.1 else 4096)
+    elif not headroom.get("context_clamped") and free_gb < 4.1:
         hw_limit = min(hw_limit, 4096)
 
     param_prof = get_model_parameter_profile(model_name, ollama_url=ollama_url)
@@ -725,3 +732,59 @@ def resolve_ollama_num_ctx(
         "vram_clamped": bool(int(allocated) < int(requested_ctx) and int(hw_limit) < int(requested_ctx)),
         "headroom": headroom,
     }
+
+
+_CAPABILITIES_CACHE: Optional[tuple[float, Dict[str, Any]]] = None
+_CAPABILITIES_TTL = 60.0
+
+
+def get_runtime_capabilities(force_refresh: bool = False) -> Dict[str, Any]:
+    """
+    Probes host OS, shell, GPU headroom, local VLM, Playwright browser, and GUI automation availability.
+    Returns a compact dictionary + a 1-line `env_header` string safe for prompt injection across Windows/macOS/Linux.
+    """
+    import platform
+    import sys
+    import time
+    import importlib.util
+
+    global _CAPABILITIES_CACHE
+    now = time.monotonic()
+    if not force_refresh and _CAPABILITIES_CACHE and (now - _CAPABILITIES_CACHE[0]) < _CAPABILITIES_TTL:
+        return dict(_CAPABILITIES_CACHE[1])
+
+    sys_name = platform.system() or "Unknown"
+    os_label = f"{sys_name} {platform.release()}".strip()
+    shell_name = "PowerShell" if sys_name == "Windows" else os.path.basename(os.environ.get("SHELL", "/bin/bash"))
+    win32_gui = (sys_name == "Windows")
+    hw = get_realtime_gpu_headroom_mb()
+    gpu_summary = hw.get("pill_display") or hw.get("gpu_name", "CPU")
+    playwright_ok = importlib.util.find_spec("playwright") is not None
+
+    vlm_model: Optional[str] = None
+    try:
+        from backend.core.visual_inspector import _resolve_vision_model
+        from backend.core.paths import get_ollama_base_url
+        vlm_model = _resolve_vision_model(get_ollama_base_url())
+    except Exception:
+        vlm_model = None
+
+    gui_tag = "Win32 UIA/Clipboard" if win32_gui else "Headless/Non-Win32 (use terminal & Playwright)"
+    vlm_tag = vlm_model or "none (ambient fallback)"
+    pw_tag = "Playwright" if playwright_ok else "unavailable"
+    env_header = (
+        f"[ENV: OS={os_label} | Shell={shell_name} | Python={sys.version_info.major}.{sys.version_info.minor} "
+        f"| Compute={gpu_summary} | GUI={gui_tag} | Browser={pw_tag} | LocalVLM={vlm_tag}]"
+    )
+    caps = {
+        "os": sys_name,
+        "os_label": os_label,
+        "shell": shell_name,
+        "win32_gui": win32_gui,
+        "playwright_ok": playwright_ok,
+        "vlm_model": vlm_model,
+        "gpu_summary": gpu_summary,
+        "env_header": env_header,
+    }
+    _CAPABILITIES_CACHE = (now, caps)
+    return dict(caps)

@@ -18,9 +18,20 @@ echo.
 cd /d "%~dp0"
 set "PYTHONPATH=%~dp0"
 
-:: 2. Pre-flight Python Check
+:: 2. Pre-flight Python Check (prefer local .venv if present)
 echo [*] Checking Python runtime environment...
-python --version >nul 2>&1
+set "PY_BIN=python"
+set "PYW_BIN=pythonw"
+if exist "%~dp0venv\Scripts\python.exe" (
+    set "PY_BIN=%~dp0venv\Scripts\python.exe"
+    if exist "%~dp0venv\Scripts\pythonw.exe" (
+        set "PYW_BIN=%~dp0venv\Scripts\pythonw.exe"
+    ) else (
+        set "PYW_BIN=%~dp0venv\Scripts\python.exe"
+    )
+    echo [OK] Using local virtual environment: %PY_BIN%
+)
+"%PY_BIN%" --version >nul 2>&1
 if %errorlevel% neq 0 (
     echo [ERROR] Python is not installed or not in your system PATH!
     echo Please install Python 3.10+ from python.org and check "Add to PATH".
@@ -47,11 +58,13 @@ for /f "tokens=5" %%a in ('netstat -aon ^| findstr :8001 ^| findstr LISTENING') 
 )
 
 :: 5. Arm Floating Gyro Sphere Hotkey in Standby (Ctrl+Shift+Space to show/hide)
-where pythonw >nul 2>&1
+where "%PYW_BIN%" >nul 2>&1
 if %errorlevel% equ 0 (
-    start /B "" pythonw backend\scripts\jarvis_desktop_hud.py --hidden
+    start /B "" "%PYW_BIN%" backend\scripts\jarvis_desktop_hud.py --hidden
+) else if exist "%PYW_BIN%" (
+    start /B "" "%PYW_BIN%" backend\scripts\jarvis_desktop_hud.py --hidden
 ) else (
-    start /B "" python backend\scripts\jarvis_desktop_hud.py --hidden
+    start /B "" "%PY_BIN%" backend\scripts\jarvis_desktop_hud.py --hidden
 )
 
 :: 6. Launch Browser in background
@@ -61,6 +74,6 @@ start "" http://localhost:8001
 :: 7. Launch FastAPI Server
 echo [*] Booting Air-Gapped Executive API & Sensory Telemetry Engine...
 echo =====================================================================
-python -m uvicorn backend.api.main:app --port 8001 --reload
+"%PY_BIN%" -m uvicorn backend.api.main:app --port 8001 --reload
 
 pause

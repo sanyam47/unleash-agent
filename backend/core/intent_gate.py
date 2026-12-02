@@ -183,6 +183,50 @@ def classify_user_action_intent(prompt: str) -> Tuple[bool, str]:
     return False, "general_chat"
 
 
+def classify_user_action_intent_adaptive(prompt: str, is_frontier_tier: bool = False) -> Tuple[bool, str]:
+    """
+    Tier-Adaptive Intent Gate:
+    - Small & mid local models (<=29B / is_frontier_tier=False): keeps the full fast regex gate
+      to block conversational prompts from entering expensive tool loops and steer OS actions.
+    - Cloud / Frontier models (>=30B / Cloud / is_frontier_tier=True): drops brittle phrase-matching
+      regexes (no jarvis_os_action hijack) and keeps only minimal trivial chat/stop guards so the
+      frontier model itself decides cleanly via tools or direct text.
+    """
+    if not is_frontier_tier:
+        return classify_user_action_intent(prompt)
+
+    clean = (normalize_voice_phonetics(prompt) or "").strip().lower()
+    if not clean:
+        return False, "empty"
+
+    # Emergency stop / abort must still intercept in 0ms on all tiers
+    is_negated_stop = bool(re.search(r"\b(never|didn['’]?t|did\s+not|don['’]?t|do\s+not|haven['’]?t|have\s+not|why|who|not|without|stop\s+repeating)\b", clean))
+    stop_patterns = (
+        r"^(?:stop(?:\s+the\s+process|\s+everything|\s+execution|\s+it|\s+task|\s+running|\s+generation)?|cancel(?:\s+execution|\s+task|\s+the\s+process)?|abort|halt|pause\s+execution|terminate\s+task|kill\s+task|stop\s+it)[.?!]*$",
+        r"\b(?:stop\s+the\s+process|stop\s+execution|cancel\s+execution|abort\s+mission|kill\s+task|terminate\s+process|halt\s+execution)\b",
+    )
+    if not is_negated_stop and any(re.search(pat, clean) for pat in stop_patterns):
+        return True, "jarvis_stop"
+
+    # Obvious trivial greeting / 1-2 char typo fast-path (avoid wasting an agent turn on "hi" or "9")
+    if len(clean) <= 2 and not re.search(r"[./\\]", clean):
+        return False, "general_chat"
+    if re.match(r"^(?:hey|hello|hi|yo|ok|okay|thanks|thank\s+you|bye|good\s+(?:morning|afternoon|evening))[.?!]*$", clean):
+        return False, "general_chat"
+
+    # Pure conceptual inquiry without file, build, screen, browser, or tool cues -> direct chat
+    has_action_surface = bool(re.search(
+        r"\b(?:build|create|make|code|implement|write|fix|edit|refactor|run|test|debug|open|click|paste|scroll|read|inspect|search|find|screen|browser|file|repo|workspace|clipboard)\b|[a-zA-Z]:[\\/]",
+        clean,
+    ))
+    starts_as_question = any(clean.startswith(q) for q in ("what is", "what are", "why ", "how does", "explain ", "describe ", "compare ", "difference between"))
+    if starts_as_question and not has_action_surface:
+        return False, "inquiry"
+
+    is_pure_build = bool(re.search(r"\b(?:build|create|make|code|implement|generate|develop|scaffold)\b", clean))
+    return True, ("build_task" if is_pure_build else "frontier_task")
+
+
 def is_daemon_task_request(prompt: str) -> bool:
     """
     Detects whether a user directive requests asynchronous, unbounded background execution.

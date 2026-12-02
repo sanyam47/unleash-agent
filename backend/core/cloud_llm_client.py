@@ -103,6 +103,20 @@ CLOUD_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "auth_type": "bearer",
         "doc_url": "https://console.groq.com/keys"
     },
+    "gemini": {
+        "id": "gemini",
+        "name": "Google Gemini Direct",
+        "display_title": "Google Gemini Direct (AI Studio — Gemini 2.5 Pro & Flash)",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/models",
+        "default_model": "gemini-2.5-pro",
+        "popular_models": [
+            {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro (Frontier Reasoning & Coding)"},
+            {"id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash (Fast Multimodal Agent)"},
+            {"id": "gemini-2.5-flash-lite", "name": "Gemini 2.5 Flash-Lite (Ultra-Low Latency)"}
+        ],
+        "auth_type": "gemini",
+        "doc_url": "https://aistudio.google.com/apikey"
+    },
     "custom": {
         "id": "custom",
         "name": "Custom OpenAI-Compatible",
@@ -188,6 +202,9 @@ def fast_preflight_auth_check(provider_id: str, api_key: str, custom_url: Option
     elif pid == "deepseek":
         probe_url = "https://api.deepseek.com/models"
         headers["Authorization"] = f"Bearer {api_key.strip()}"
+    elif pid == "gemini":
+        probe_url = "https://generativelanguage.googleapis.com/v1beta/models"
+        headers["x-goog-api-key"] = api_key.strip()
 
     if not probe_url:
         # Custom or unsupported direct probe -> assume valid (fail-open)
@@ -381,6 +398,16 @@ class CloudLlmManager:
                     "anthropic-version": "2023-06-01",
                     "content-type": "application/json"
                 }
+            elif meta["auth_type"] == "gemini":
+                target_url = f"{target_url.rstrip('/')}/{target_model}:generateContent"
+                payload = {
+                    "contents": [{"role": "user", "parts": [{"text": "Respond with 'OK'."}]}],
+                    "generationConfig": {"temperature": 0.1, "maxOutputTokens": 8},
+                }
+                headers = {
+                    "x-goog-api-key": key_to_use,
+                    "content-type": "application/json"
+                }
             else:
                 # Standard OpenAI-Compatible API
                 payload = {
@@ -418,6 +445,9 @@ class CloudLlmManager:
                 reply_text = msg.get("content") or msg.get("reasoning") or ""
             elif "content" in res_body and isinstance(res_body["content"], list):
                 reply_text = res_body["content"][0].get("text", "")
+            elif "candidates" in res_body and res_body["candidates"]:
+                parts = ((res_body["candidates"][0] or {}).get("content") or {}).get("parts") or []
+                reply_text = "".join(str(p.get("text", "")) for p in parts if "text" in p)
 
             return {
                 "status": "success",
@@ -540,16 +570,308 @@ def parse_cloud_model_string(model_name: str) -> Tuple[str, str]:
     return provider_id, actual_model
 
 
+def _parse_tool_arguments(raw_args: Any) -> Dict[str, Any]:
+    """Parses OpenAI/Anthropic/Ollama tool arguments into a dict safely."""
+    if isinstance(raw_args, dict):
+        return raw_args
+    if isinstance(raw_args, str):
+        txt = raw_args.strip()
+        if not txt:
+            return {}
+        try:
+            loaded = json.loads(txt)
+            if isinstance(loaded, dict):
+                return loaded
+        except Exception:
+            pass
+    return {}
+
+
+def _to_openai_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Normalizes internal tool_calls / tool messages into strict OpenAI Chat Completions format."""
+    out: List[Dict[str, Any]] = []
+    for msg in messages:
+        role = msg.get("role", "user")
+        if role == "assistant" and msg.get("tool_calls"):
+            oa_tcs = []
+            for idx, tc in enumerate(msg["tool_calls"]):
+                if "function" in tc:
+                    oa_tcs.append(tc)
+                else:
+                    tc_id = str(tc.get("id") or f"call_{idx}_{int(time.time() * 1000) % 100000}")
+                    args_obj = tc.get("arguments") or {}
+                    args_str = json.dumps(args_obj) if isinstance(args_obj, dict) else str(args_obj)
+                    oa_tcs.append({
+                        "id": tc_id,
+                        "type": "function",
+                        "function": {"name": str(tc.get("name") or ""), "arguments": args_str},
+                    })
+            out.append({
+                "role": "assistant",
+                "content": msg.get("content") or "",
+                "tool_calls": oa_tcs,
+            })
+        elif role == "tool":
+            out.append({
+                "role": "tool",
+                "tool_call_id": str(msg.get("tool_call_id") or "call_0"),
+                "content": str(msg.get("content") or ""),
+            })
+        else:
+            out.append({"role": role, "content": msg.get("content", "")})
+    return out
+
+
+def _to_anthropic_payload(
+    messages: List[Dict[str, Any]],
+    tools: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[str, List[Dict[str, Any]], Optional[List[Dict[str, Any]]]]:
+    """Converts internal messages + OpenAI tool defs into Anthropic Messages API shape."""
+    system_parts: List[str] = []
+    anth_msgs: List[Dict[str, Any]] = []
+
+    for msg in messages:
+        role = msg.get("role", "user")
+        content = msg.get("content", "")
+        if role == "system":
+            if content:
+                system_parts.append(str(content))
+            continue
+
+        if role == "assistant" and msg.get("tool_calls"):
+            blocks: List[Dict[str, Any]] = []
+            if str(content or "").strip():
+                blocks.append({"type": "text", "text": str(content)})
+            for idx, tc in enumerate(msg["tool_calls"]):
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                tc_id = str(tc.get("id") or f"toolu_{idx}")
+                tc_name = str(tc.get("name") or fn.get("name") or "")
+                tc_args = _parse_tool_arguments(tc.get("arguments") if "arguments" in tc else fn.get("arguments"))
+                blocks.append({
+                    "type": "tool_use",
+                    "id": tc_id,
+                    "name": tc_name,
+                    "input": tc_args,
+                })
+            anth_msgs.append({"role": "assistant", "content": blocks})
+        elif role == "tool":
+            tr_block = {
+                "type": "tool_result",
+                "tool_use_id": str(msg.get("tool_call_id") or "toolu_0"),
+                "content": str(content or ""),
+            }
+            if anth_msgs and anth_msgs[-1].get("role") == "user" and isinstance(anth_msgs[-1].get("content"), list):
+                anth_msgs[-1]["content"].append(tr_block)
+            else:
+                anth_msgs.append({"role": "user", "content": [tr_block]})
+        else:
+            if anth_msgs and anth_msgs[-1].get("role") == role and isinstance(anth_msgs[-1].get("content"), str):
+                anth_msgs[-1]["content"] = f"{anth_msgs[-1]['content']}\n\n{content}".strip()
+            else:
+                anth_msgs.append({"role": role, "content": str(content or "")})
+
+    if not anth_msgs:
+        anth_msgs = [{"role": "user", "content": "Proceed."}]
+
+    anth_tools = None
+    if tools:
+        anth_tools = []
+        for t in tools:
+            fn = t.get("function") if t.get("type") == "function" else t
+            if not isinstance(fn, dict) or not fn.get("name"):
+                continue
+            anth_tools.append({
+                "name": str(fn["name"]),
+                "description": str(fn.get("description") or ""),
+                "input_schema": fn.get("parameters") or {"type": "object", "properties": {}},
+            })
+
+    return "\n\n".join(system_parts).strip(), anth_msgs, anth_tools
+
+
+def _sanitize_gemini_schema(schema: Any) -> Any:
+    """Recursively strips unsupported keys so OpenAI JSON schemas validate under Gemini REST."""
+    if isinstance(schema, list):
+        return [_sanitize_gemini_schema(x) for x in schema]
+    if not isinstance(schema, dict):
+        return schema
+    cleaned: Dict[str, Any] = {}
+    for k, v in schema.items():
+        if k in ("$schema", "additionalProperties", "default"):
+            continue
+        cleaned[k] = _sanitize_gemini_schema(v)
+    return cleaned
+
+
+def _to_gemini_payload(
+    messages: List[Dict[str, Any]],
+    tools: Optional[List[Dict[str, Any]]] = None,
+    temperature: float = 0.35,
+    max_tokens: int = 8192,
+) -> Dict[str, Any]:
+    """Converts internal messages + OpenAI tool defs into Google Gemini v1beta generateContent payload."""
+    system_parts: List[str] = []
+    contents: List[Dict[str, Any]] = []
+    id_to_name: Dict[str, str] = {}
+
+    for msg in messages:
+        role = msg.get("role", "user")
+        content = str(msg.get("content") or "")
+        if role == "system":
+            if content.strip():
+                system_parts.append(content.strip())
+            continue
+
+        if role == "assistant":
+            parts: List[Dict[str, Any]] = []
+            if content.strip():
+                parts.append({"text": content})
+            for idx, tc in enumerate(msg.get("tool_calls") or []):
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                tc_id = str(tc.get("id") or f"gem_{idx}")
+                tc_name = str(tc.get("name") or fn.get("name") or "")
+                if tc_name:
+                    id_to_name[tc_id] = tc_name
+                    tc_args = _parse_tool_arguments(tc.get("arguments") if "arguments" in tc else fn.get("arguments"))
+                    parts.append({"functionCall": {"name": tc_name, "args": tc_args}})
+            if not parts:
+                parts.append({"text": ""})
+            contents.append({"role": "model", "parts": parts})
+        elif role == "tool":
+            tc_id = str(msg.get("tool_call_id") or "")
+            fn_name = str(msg.get("name") or id_to_name.get(tc_id) or "tool")
+            fr_part = {"functionResponse": {"name": fn_name, "response": {"output": content}}}
+            if contents and contents[-1].get("role") == "user" and any("functionResponse" in p for p in contents[-1].get("parts", [])):
+                contents[-1]["parts"].append(fr_part)
+            else:
+                contents.append({"role": "user", "parts": [fr_part]})
+        else:
+            if contents and contents[-1].get("role") == "user" and all("text" in p for p in contents[-1].get("parts", [])):
+                contents[-1]["parts"].append({"text": content})
+            else:
+                contents.append({"role": "user", "parts": [{"text": content or "Proceed."}]})
+
+    if not contents:
+        contents = [{"role": "user", "parts": [{"text": "Proceed."}]}]
+
+    payload: Dict[str, Any] = {
+        "contents": contents,
+        "generationConfig": {
+            "temperature": temperature,
+            "maxOutputTokens": max_tokens,
+        },
+    }
+    if system_parts:
+        payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
+    if tools:
+        decls = []
+        for t in tools:
+            fn = t.get("function") if t.get("type") == "function" else t
+            if not isinstance(fn, dict) or not fn.get("name"):
+                continue
+            params = _sanitize_gemini_schema(fn.get("parameters") or {"type": "object", "properties": {}})
+            decl: Dict[str, Any] = {
+                "name": str(fn["name"]),
+                "description": str(fn.get("description") or ""),
+            }
+            if isinstance(params, dict) and params.get("properties"):
+                decl["parameters"] = params
+            decls.append(decl)
+        if decls:
+            payload["tools"] = [{"functionDeclarations": decls}]
+    return payload
+
+
+def _extract_normalized_response(res_data: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]], int]:
+    """Extracts unified (content, normalized_tool_calls, output_tokens) across OpenAI, Anthropic & Gemini responses."""
+    content = ""
+    token_count = 0
+    tool_calls: List[Dict[str, Any]] = []
+
+    if "choices" in res_data and res_data["choices"]:
+        choice = res_data["choices"][0]
+        msg = choice.get("message", {})
+        raw_content = msg.get("content")
+        if raw_content is None:
+            raw_content = msg.get("reasoning") or msg.get("reasoning_content") or choice.get("text", "")
+        content = str(raw_content or "")
+        token_count = int(res_data.get("usage", {}).get("completion_tokens", 0) or 0)
+        for idx, tc in enumerate(msg.get("tool_calls") or []):
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+            name = str(fn.get("name") or tc.get("name") or "").strip()
+            if not name:
+                continue
+            raw_args = fn.get("arguments") if "arguments" in fn else tc.get("arguments")
+            tool_calls.append({
+                "id": str(tc.get("id") or f"call_{idx}"),
+                "name": name,
+                "arguments": _parse_tool_arguments(raw_args),
+            })
+    elif "content" in res_data and isinstance(res_data["content"], list):
+        text_parts: List[str] = []
+        for block in res_data["content"]:
+            b_type = block.get("type")
+            if b_type == "text":
+                text_parts.append(str(block.get("text", "")))
+            elif b_type == "tool_use" and block.get("name"):
+                tool_calls.append({
+                    "id": str(block.get("id") or f"toolu_{len(tool_calls)}"),
+                    "name": str(block["name"]),
+                    "arguments": _parse_tool_arguments(block.get("input")),
+                })
+        content = "".join(text_parts)
+        token_count = int(res_data.get("usage", {}).get("output_tokens", 0) or 0)
+    elif "candidates" in res_data and res_data["candidates"]:
+        cand = res_data["candidates"][0] or {}
+        parts = (cand.get("content") or {}).get("parts") or []
+        text_parts = []
+        for idx, part in enumerate(parts):
+            if "text" in part and part["text"]:
+                text_parts.append(str(part["text"]))
+            elif "functionCall" in part and isinstance(part["functionCall"], dict):
+                fc = part["functionCall"]
+                fc_name = str(fc.get("name") or "").strip()
+                if fc_name:
+                    tool_calls.append({
+                        "id": f"gem_{idx}_{fc_name}",
+                        "name": fc_name,
+                        "arguments": _parse_tool_arguments(fc.get("args")),
+                    })
+        content = "".join(text_parts)
+        token_count = int((res_data.get("usageMetadata") or {}).get("candidatesTokenCount", 0) or 0)
+
+    return content, tool_calls, token_count
+
+
+_THREAD_STREAM_STATE = __import__("threading").local()
+
+
+def set_thread_token_callback(cb: Optional[Any]) -> Optional[Any]:
+    """Sets a thread-local streaming token callback and returns the previous callback."""
+    prev = getattr(_THREAD_STREAM_STATE, "on_token", None)
+    _THREAD_STREAM_STATE.on_token = cb
+    return prev
+
+
+def get_thread_token_callback() -> Optional[Any]:
+    """Returns the active thread-local streaming token callback if any."""
+    return getattr(_THREAD_STREAM_STATE, "on_token", None)
+
+
 def call_cloud_llm_chat(
     model: str,
     messages: List[Dict[str, Any]],
     temperature: float = 0.35,
-    max_tokens: int = 4096
+    max_tokens: int = 4096,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    tool_choice: Optional[Any] = None,
+    on_token: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Executes a chat completion against the configured Cloud LLM API.
-    Normalizes response to match Unleash-Agent ReAct output schema:
-      {"content": ..., "eval_count": ..., "duration_sec": ...}
+    Supports native structured `tools` / `tool_calls` across OpenAI-compatible
+    endpoints (OpenAI, OpenRouter, DeepSeek, Groq) and Anthropic Messages API,
+    with automatic transient retries and zero-crash fallback if tools are unsupported.
     """
     try:
         from backend.core.privacy_mode import is_air_gapped
@@ -575,31 +897,23 @@ def call_cloud_llm_chat(
             f"Please save your API key in the UI under Connect Cloud LLM."
         )
 
+    if on_token is None:
+        on_token = get_thread_token_callback()
+
     start_t = time.perf_counter()
 
     if meta["auth_type"] == "anthropic":
-        # Anthropic format: separate system prompt from conversational messages
-        system_content = ""
-        anthropic_messages = []
-        for msg in messages:
-            role = msg.get("role", "user")
-            content = msg.get("content", "")
-            if role == "system":
-                system_content += (content + "\n\n")
-            else:
-                anthropic_messages.append({"role": role, "content": content})
-
-        if not anthropic_messages:
-            anthropic_messages = [{"role": "user", "content": "Proceed."}]
-
-        payload = {
+        system_content, anthropic_messages, anth_tools = _to_anthropic_payload(messages, tools=tools)
+        payload: Dict[str, Any] = {
             "model": actual_model,
             "max_tokens": max_tokens,
             "messages": anthropic_messages,
             "temperature": temperature
         }
-        if system_content.strip():
-            payload["system"] = system_content.strip()
+        if system_content:
+            payload["system"] = system_content
+        if anth_tools:
+            payload["tools"] = anth_tools
 
         headers = {
             "x-api-key": api_key,
@@ -607,14 +921,27 @@ def call_cloud_llm_chat(
             "content-type": "application/json",
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) UnleashAgent/1.0"
         }
+    elif meta["auth_type"] == "gemini":
+        payload = _to_gemini_payload(messages, tools=tools, temperature=temperature, max_tokens=max_tokens)
+        action_verb = "streamGenerateContent" if (callable(on_token) and not tools) else "generateContent"
+        target_url = f"{target_url.rstrip('/')}/{actual_model}:{action_verb}"
+        if action_verb == "streamGenerateContent":
+            target_url += "?alt=sse"
+        headers = {
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) UnleashAgent/1.0"
+        }
     else:
-        # Standard OpenAI-Compatible format
         payload = {
             "model": actual_model,
-            "messages": messages,
+            "messages": _to_openai_messages(messages),
             "temperature": temperature,
             "max_tokens": max_tokens
         }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = tool_choice or "auto"
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -624,20 +951,12 @@ def call_cloud_llm_chat(
             headers["HTTP-Referer"] = "https://github.com/sanyam47/unleash-agent"
             headers["X-Title"] = "Unleash-Agent"
 
-    # -----------------------------------------------------------------------
-    # Step A: Instant Pre-Flight Auth Verification (< 1s Fail-Fast)
-    # -----------------------------------------------------------------------
     if provider_id != "custom":
         is_valid, auth_msg = fast_preflight_auth_check(provider_id, api_key, target_url)
         if not is_valid:
             print(f"[CloudLLM Pre-Flight Rejection]: Provider '{provider_id}' rejected auth: {auth_msg}")
             raise RuntimeError(f"Cloud LLM Authentication Failed: {auth_msg}. Please update key in Settings or switch to Ollama.")
 
-    # -----------------------------------------------------------------------
-    # Step B: Granular Multi-Stage Timeouts & Intelligent Retry Handling
-    # - Connect Timeout: 10s (fails fast if network or socket is dead/unreachable)
-    # - Read Timeout: 180s (ample room for deep reasoning & multi-file generation)
-    # -----------------------------------------------------------------------
     cloud_timeout = httpx.Timeout(
         connect=10.0,
         read=180.0,
@@ -649,18 +968,59 @@ def call_cloud_llm_chat(
     backoff = 2.0
     res_data = None
     last_err = None
+    native_tools_unsupported = False
 
     for attempt in range(max_retries):
         try:
             with httpx.Client(timeout=cloud_timeout, follow_redirects=True) as client:
+                if callable(on_token) and not tools:
+                    if meta["auth_type"] != "gemini":
+                        payload["stream"] = True
+                    streamed_parts: List[str] = []
+                    streamed_tokens = 0
+                    with client.stream("POST", target_url, json=payload, headers=headers) as resp:
+                        if resp.status_code >= 400:
+                            resp.read()
+                            resp.raise_for_status()
+                        for raw_line in resp.iter_lines():
+                            line = (raw_line or "").strip()
+                            if not line.startswith("data:"):
+                                continue
+                            data_str = line[5:].strip()
+                            if not data_str or data_str == "[DONE]":
+                                continue
+                            try:
+                                chunk = json.loads(data_str)
+                            except Exception:
+                                continue
+                            delta = ""
+                            if "choices" in chunk and chunk["choices"]:
+                                delta = str((chunk["choices"][0].get("delta") or {}).get("content") or "")
+                            elif chunk.get("type") == "content_block_delta":
+                                delta = str((chunk.get("delta") or {}).get("text") or "")
+                            elif "candidates" in chunk and chunk["candidates"]:
+                                parts = ((chunk["candidates"][0] or {}).get("content") or {}).get("parts") or []
+                                delta = "".join(str(p.get("text", "")) for p in parts if "text" in p)
+                            if delta:
+                                streamed_parts.append(delta)
+                                streamed_tokens += max(1, len(delta) // 4)
+                                try:
+                                    on_token(delta)
+                                except Exception:
+                                    pass
+                    set_cached_auth(provider_id, api_key, True, "Authentication verified.")
+                    return {
+                        "content": "".join(streamed_parts),
+                        "tool_calls": [],
+                        "native_tools_unsupported": False,
+                        "eval_count": streamed_tokens,
+                        "duration_sec": time.perf_counter() - start_t,
+                    }
+
                 response = client.post(target_url, json=payload, headers=headers)
-                
-                # Check for HTTP errors
                 if response.status_code >= 400:
                     response.raise_for_status()
-                
                 res_data = response.json()
-                # Mark key as verified in cache on successful response
                 set_cached_auth(provider_id, api_key, True, "Authentication verified.")
                 break
 
@@ -673,20 +1033,34 @@ def call_cloud_llm_chat(
             except Exception:
                 err_detail = err_body
 
-            # Immediate abort on terminal auth/credit failures (Never retry 401/402/403)
             if code in (401, 403):
                 set_cached_auth(provider_id, api_key, False, f"HTTP {code}: {err_detail[:80]}")
                 raise RuntimeError(f"Cloud LLM API error (HTTP {code}): {err_detail[:200]}") from e
             elif code == 402:
                 set_cached_auth(provider_id, api_key, False, "HTTP 402: Insufficient credits")
                 raise RuntimeError("Cloud LLM API error (HTTP 402): Insufficient credits or quota exhausted.") from e
-            elif code == 429 and attempt < max_retries - 1:
-                print(f"[CloudLLM] HTTP 429 Rate Limit (attempt {attempt+1}/{max_retries}). Backing off for {backoff:.1f}s...")
+            elif code in (400, 422) and "tools" in payload and any(tok in err_detail.lower() for tok in ("tool", "function", "unsupported", "schema")):
+                print(f"[CloudLLM] Model '{actual_model}' rejected native tools (HTTP {code}); retrying without tools fallback.")
+                payload.pop("tools", None)
+                payload.pop("tool_choice", None)
+                native_tools_unsupported = True
+                continue
+            elif code in (429, 502, 503, 504) and attempt < max_retries - 1:
+                print(f"[CloudLLM] Transient HTTP {code} (attempt {attempt+1}/{max_retries}). Backing off for {backoff:.1f}s...")
                 time.sleep(backoff)
                 backoff *= 2.0
                 continue
-            
+
             raise RuntimeError(f"Cloud LLM API error (HTTP {code}): {err_detail[:200]}") from e
+
+        except (httpx.ConnectError, httpx.RemoteProtocolError) as e:
+            last_err = e
+            if attempt < max_retries - 1:
+                print(f"[CloudLLM] Transient network error (attempt {attempt+1}/{max_retries}): {e}. Retrying in {backoff:.1f}s...")
+                time.sleep(backoff)
+                backoff *= 2.0
+                continue
+            raise RuntimeError(f"Cloud LLM network failure after {max_retries} attempts: {e}") from e
 
         except httpx.ConnectTimeout as e:
             last_err = e
@@ -706,25 +1080,12 @@ def call_cloud_llm_chat(
         raise RuntimeError(f"Cloud LLM request failed after {max_retries} retries: {last_err}")
 
     dur = time.perf_counter() - start_t
-
-    content = ""
-    token_count = 0
-
-    if "choices" in res_data and res_data["choices"]:
-        choice = res_data["choices"][0]
-        msg = choice.get("message", {})
-        # Robustly extract content from standard, reasoning, or text fields
-        raw_content = msg.get("content")
-        if raw_content is None:
-            raw_content = msg.get("reasoning") or msg.get("reasoning_content") or choice.get("text", "")
-        content = str(raw_content or "")
-        token_count = res_data.get("usage", {}).get("completion_tokens", 0)
-    elif "content" in res_data and isinstance(res_data["content"], list):
-        content = "".join([str(c.get("text", "")) for c in res_data["content"] if c.get("type") == "text"])
-        token_count = res_data.get("usage", {}).get("output_tokens", 0)
+    content, tool_calls, token_count = _extract_normalized_response(res_data)
 
     return {
         "content": content,
+        "tool_calls": tool_calls,
+        "native_tools_unsupported": native_tools_unsupported,
         "eval_count": token_count,
-        "duration_sec": dur
+        "duration_sec": dur,
     }

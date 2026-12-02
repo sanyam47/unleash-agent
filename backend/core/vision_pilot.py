@@ -546,16 +546,45 @@ def read_scrollable_screen(
     window_title: Optional[str] = None,
     region: Optional[List[int]] = None,
     direction: str = "down",
+    extract_mode: str = "auto",
 ) -> Dict[str, Any]:
     """
     Captures and extracts text across multiple bounded viewport scrolls in one call,
-    deduplicating overlap and stopping early when reaching page bottom.
+    trying lossless clipboard text extraction first when extract_mode is 'auto' or
+    'clipboard', and falling back to multi-scroll VLM capture with overlap deduplication.
     """
     if window_title:
         foc = focus_window(window_title)
         if not foc.get("success"):
             return {"success": False, "error": foc.get("error", f"Could not focus window '{window_title}'")}
         time.sleep(0.15)
+
+    mode_norm = str(extract_mode or "auto").strip().lower()
+    if mode_norm in ("auto", "clipboard") and region is None:
+        try:
+            from backend.core.gui_pilot import extract_active_window_text
+            clip_res = extract_active_window_text(window_title=None)
+            clip_text = str(clip_res.get("text") or "")
+            if clip_res.get("success") and len(clip_text) >= 60:
+                return {
+                    "success": True,
+                    "method": "clipboard_lossless",
+                    "extract_mode": mode_norm,
+                    "scrolls_performed": 0,
+                    "reached_bottom": True,
+                    "char_count": len(clip_text),
+                    "analysis": clip_text,
+                }
+            if mode_norm == "clipboard":
+                return {
+                    "success": False,
+                    "method": "clipboard_lossless",
+                    "extract_mode": mode_norm,
+                    "error": clip_res.get("error", "Clipboard text extraction yielded < 60 chars"),
+                }
+        except Exception as e:
+            if mode_norm == "clipboard":
+                return {"success": False, "method": "clipboard_lossless", "error": str(e)}
 
     extract_prompt = prompt or (
         "Transcribe ALL visible problem statement text, constraints, input/output examples, "

@@ -1,9 +1,10 @@
 import os
 import re
 import json
+import subprocess
 import time
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 
 # Root directory for default agent-generated projects
 PROJECTS_ROOT = Path(__file__).resolve().parent.parent / "data" / "projects"
@@ -330,6 +331,19 @@ def write_project_file(project_name: str, file_path: str, content: str) -> Dict[
                     f"{js_val.get('error')}\n"
                     "Please self-repair syntax or unsafe storage calls."
                 )
+        elif file_path.lower().endswith(".py"):
+            from backend.core.workspace_validator import validate_python_syntax
+            py_val = validate_python_syntax(content, file_path)
+            if not py_val.get("valid"):
+                warning_note = (
+                    f"Python static diagnostic in '{file_path}': {py_val.get('error')}. "
+                    "Fix this syntax error immediately before concluding."
+                )
+        elif file_path.lower().endswith(".json"):
+            try:
+                json.loads(content)
+            except Exception as je:
+                warning_note = f"JSON syntax diagnostic in '{file_path}': {je}"
 
         target = resolve_safe_project_path(project_name, file_path)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -2201,6 +2215,7 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         max_sc = int(args.get("max_scrolls") if args.get("max_scrolls") is not None else 3)
         sc_amt = int(args.get("scroll_amount") if args.get("scroll_amount") is not None else 5)
         direction = str(args.get("direction") or "down")
+        extract_mode = str(args.get("extract_mode") or "auto")
         region = args.get("region") or None
         res = read_scrollable_screen(
             prompt=str(prompt_val) if prompt_val else None,
@@ -2209,6 +2224,7 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
             window_title=str(w_title) if w_title else None,
             region=region,
             direction=direction,
+            extract_mode=extract_mode,
         )
         if isinstance(res, dict) and res.get("analysis"):
             res["analysis"] = wrap_untrusted_content(str(res["analysis"]), source="scrollable_screen")
@@ -2482,13 +2498,34 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         ws_dir = str(get_project_dir(clean_p))
         sub_max_steps = max(4, min(int(args.get("max_steps") or 8), 12))
 
-        def _exec_sub(idx_task):
+        _write_intent_re = re.compile(r"\b(write|edit|create|implement|fix|refactor|modify|update|build|patch|add)\b", re.IGNORECASE)
+        wants_isolated_writes = bool(args.get("isolate_writes")) or any(_write_intent_re.search(t) for t in scoped_tasks)
+
+        git_repo_root: Optional[Path] = None
+        if use_parallel and len(scoped_tasks) > 1 and wants_isolated_writes:
+            try:
+                g_chk = subprocess.run(
+                    ["git", "-C", ws_dir, "rev-parse", "--show-toplevel"],
+                    capture_output=True, text=True, timeout=3.0,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                )
+                if g_chk.returncode == 0 and g_chk.stdout.strip():
+                    git_repo_root = Path(g_chk.stdout.strip()).resolve()
+            except Exception:
+                git_repo_root = None
+
+        def _exec_sub(idx_task, override_ws: Optional[str] = None):
             idx, sub_prompt = idx_task
-            scoped_prompt = f"[SUBAGENT #{idx + 1} | WORKSPACE: {ws_dir}]\n{sub_prompt}"
+            target_ws = override_ws or ws_dir
+            sub_proj = clean_p
+            if override_ws:
+                sub_proj = sanitize_project_name(f"{clean_p}_wt_{idx + 1}")
+                register_custom_workspace(sub_proj, target_ws)
+            scoped_prompt = f"[SUBAGENT #{idx + 1} | WORKSPACE: {target_ws}]\n{sub_prompt}"
             sub_res = run_agentic_react_loop(
                 model=active_model,
                 user_prompt=scoped_prompt,
-                project_name=clean_p,
+                project_name=sub_proj,
                 max_steps=sub_max_steps,
                 agent_mode="frontier",
                 token_saver=bool(context.get("token_saver", False)),
@@ -2500,18 +2537,102 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
                 "status": sub_res.get("status"),
                 "reply": (sub_res.get("reply") or "")[:1200],
                 "steps_used": len(sub_res.get("steps") or []),
+                "created_files": list(sub_res.get("created_files") or []),
             }
 
         results = []
-        if use_parallel and len(scoped_tasks) > 1:
+        if use_parallel and len(scoped_tasks) > 1 and git_repo_root is not None:
+            import tempfile
+            import shutil
             from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=min(4, len(scoped_tasks))) as pool:
-                results = list(pool.map(_exec_sub, enumerate(scoped_tasks)))
-            exec_mode = "parallel"
-        else:
-            for pair in enumerate(scoped_tasks):
-                results.append(_exec_sub(pair))
-            exec_mode = "sequential_vram_safe"
+
+            ws_resolved = Path(ws_dir).resolve()
+            try:
+                rel_ws = ws_resolved.relative_to(git_repo_root)
+            except ValueError:
+                rel_ws = Path(".")
+
+            tmp_base = Path(tempfile.mkdtemp(prefix="unleash_wt_"))
+            wt_entries: List[Tuple[int, Path, Path]] = []
+            repo_root_str = str(git_repo_root)
+            try:
+                for idx in range(len(scoped_tasks)):
+                    wt_path = tmp_base / f"worker_{idx + 1}"
+                    add_proc = subprocess.run(
+                        ["git", "-C", repo_root_str, "worktree", "add", "--detach", str(wt_path), "HEAD"],
+                        capture_output=True, text=True, timeout=15.0,
+                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                    )
+                    if add_proc.returncode == 0:
+                        wt_entries.append((idx, wt_path, (wt_path / rel_ws)))
+
+                if len(wt_entries) == len(scoped_tasks):
+                    def _exec_wt(entry):
+                        w_idx, w_root, w_ws = entry
+                        out = _exec_sub((w_idx, scoped_tasks[w_idx]), override_ws=str(w_ws))
+                        st_proc = subprocess.run(
+                            ["git", "-C", str(w_root), "status", "--porcelain"],
+                            capture_output=True, text=True, timeout=5.0,
+                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                        )
+                        changed = []
+                        if st_proc.returncode == 0:
+                            for ln in st_proc.stdout.splitlines():
+                                if len(ln) > 3:
+                                    changed.append(ln[3:].strip().strip('"'))
+                        out["_wt_root"] = w_root
+                        out["changed_files"] = changed
+                        return out
+
+                    with ThreadPoolExecutor(max_workers=min(4, len(wt_entries))) as pool:
+                        wt_results = list(pool.map(_exec_wt, wt_entries))
+
+                    claimed_files: Dict[str, int] = {}
+                    conflicts: List[str] = []
+                    for r in wt_results:
+                        w_root = r.pop("_wt_root")
+                        merged_here: List[str] = []
+                        for rel_f in r.get("changed_files") or []:
+                            if rel_f in claimed_files:
+                                conflicts.append(f"{rel_f} (workers #{claimed_files[rel_f]} & #{r['task_index']})")
+                                continue
+                            src_f = w_root / rel_f
+                            dst_f = git_repo_root / rel_f
+                            if src_f.exists() and src_f.is_file():
+                                dst_f.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(src_f, dst_f)
+                                claimed_files[rel_f] = r["task_index"]
+                                merged_here.append(rel_f)
+                        r["merged_files"] = merged_here
+                        results.append(r)
+
+                    exec_mode = "parallel_worktree"
+                    if conflicts:
+                        exec_mode = "parallel_worktree_with_conflicts"
+                else:
+                    git_repo_root = None
+            finally:
+                for _, w_root, _ in wt_entries:
+                    try:
+                        subprocess.run(
+                            ["git", "-C", repo_root_str, "worktree", "remove", "--force", str(w_root)],
+                            capture_output=True, text=True, timeout=10.0,
+                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                        )
+                    except Exception:
+                        pass
+                shutil.rmtree(tmp_base, ignore_errors=True)
+
+        if not results:
+            if use_parallel and len(scoped_tasks) > 1:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=min(4, len(scoped_tasks))) as pool:
+                    results = list(pool.map(_exec_sub, enumerate(scoped_tasks)))
+                exec_mode = "parallel"
+            else:
+                for pair in enumerate(scoped_tasks):
+                    results.append(_exec_sub(pair))
+                exec_mode = "sequential_vram_safe"
 
         return {
             "status": "success",
@@ -2771,13 +2892,14 @@ FRONTIER_PRO_EXTRA_TOOLS = [
     },
     {
         "name": "read_scrollable_screen",
-        "description": "Capture and stitch visible text/code across multiple bounded viewport scrolls in one call, removing duplicate overlap and stopping early at page bottom.",
+        "description": "Extract text/code from the active screen or window. In 'auto' mode tries lossless clipboard Ctrl+A/C extraction first (preserving prior clipboard), falling back to multi-scroll VLM capture if needed.",
         "parameters": {
             "prompt": "Optional extraction question (defaults to verbatim problem, constraints, examples, starter code)",
             "max_scrolls": "Optional integer scroll count 0..6 (default 3)",
             "scroll_amount": "Optional scroll wheel units per step (default 5)",
             "window_title": "Optional window title to focus first",
-            "direction": "Optional 'down' (default) or 'up'"
+            "direction": "Optional 'down' (default) or 'up'",
+            "extract_mode": "Optional 'auto' (default: clipboard-first then VLM), 'clipboard', or 'vision'"
         }
     },
     {
@@ -2824,15 +2946,133 @@ FRONTIER_PRO_EXTRA_TOOLS = [
 ]
 
 
+_FRONTIER_OS_PILOT_EXTRAS = (
+    "system_control",
+    "list_open_windows",
+    "focus_window",
+    "get_current_time",
+    "send_desktop_notification",
+    "prepare_desktop_message",
+    "speak_aloud",
+    "set_voice_mode",
+    "get_voice_mode",
+    "configure_wake_word",
+    "browser_scroll",
+    "browser_screenshot",
+    "browser_close",
+    "browser_search_and_read",
+    "forget_memory",
+    "consolidate_memory",
+    "configure_email_credentials",
+)
+
+
 def get_tool_schemas(mode: str = "full") -> List[Dict[str, Any]]:
-    """Returns tool schemas according to compute tier: frontier (9 tools), frontier_pro (13 tools), lean (4 tools), or full."""
+    """Returns tool schemas according to compute tier: frontier (14 tools), frontier_pro (coding + OS Pilot + MCP), lean (4 tools), or full."""
     if mode == "frontier":
         return list(FRONTIER_TOOLS_SCHEMA)
     if mode == "frontier_pro":
-        return list(FRONTIER_TOOLS_SCHEMA) + list(FRONTIER_PRO_EXTRA_TOOLS)
+        base = list(FRONTIER_TOOLS_SCHEMA) + list(FRONTIER_PRO_EXTRA_TOOLS)
+        seen = {t["name"] for t in base}
+        extra_map = {t["name"]: t for t in AGENT_TOOLS_SCHEMA if t.get("name") in _FRONTIER_OS_PILOT_EXTRAS}
+        for name in _FRONTIER_OS_PILOT_EXTRAS:
+            if name not in seen and name in extra_map:
+                base.append(extra_map[name])
+                seen.add(name)
+        try:
+            from backend.core.mcp_client import get_mcp_manager
+            for m_tool in get_mcp_manager().get_all_tool_schemas():
+                if m_tool.get("name") and m_tool["name"] not in seen:
+                    base.append(m_tool)
+                    seen.add(m_tool["name"])
+        except Exception:
+            pass
+        return base
     if mode == "lean":
         return list(LEAN_TOOLS_SCHEMA)
     return get_all_tool_schemas()
+
+
+_INT_PARAM_NAMES = {
+    "start_line", "end_line", "max_scrolls", "scroll_amount", "seconds",
+    "x", "y", "camera_index", "start_page", "end_page", "limit",
+    "days_ago", "max_steps", "amount",
+}
+_BOOL_PARAM_NAMES = {
+    "press_enter", "clear_existing", "park_turn", "confirm",
+    "unread_only", "include_details", "parallel",
+}
+
+
+def get_openai_tool_definitions(mode: str = "frontier_pro") -> List[Dict[str, Any]]:
+    """
+    Converts internal Unleash-Agent tool schemas into standard OpenAI/Ollama/OpenRouter
+    JSON-Schema function definitions (`{"type": "function", "function": ...}`) for native tool_calls.
+    """
+    definitions: List[Dict[str, Any]] = []
+    for t in get_tool_schemas(mode=mode):
+        name = str(t.get("name") or "").strip()
+        if not name:
+            continue
+        desc = str(t.get("description") or "").strip()
+        raw_params = t.get("parameters") or {}
+
+        # Pass through if already strict JSON Schema object (e.g. MCP servers)
+        if isinstance(raw_params, dict) and raw_params.get("type") == "object" and "properties" in raw_params:
+            json_schema = raw_params
+        else:
+            properties: Dict[str, Any] = {}
+            required: List[str] = []
+            for p_name, p_val in (raw_params.items() if isinstance(raw_params, dict) else []):
+                p_desc = str(p_val or "").strip()
+                p_low = p_desc.lower()
+                if p_name == "steps":
+                    prop = {
+                        "type": "array",
+                        "description": p_desc,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string"},
+                                "status": {"type": "string", "enum": ["pending", "in_progress", "done", "failed", "skipped"]},
+                            },
+                            "required": ["title", "status"],
+                        },
+                    }
+                elif p_name in ("tasks", "attachments") or p_low.startswith("array of"):
+                    prop = {"type": "array", "items": {"type": "string"}, "description": p_desc}
+                elif p_name in _INT_PARAM_NAMES or "integer" in p_low:
+                    prop = {"type": "integer", "description": p_desc}
+                elif p_name in _BOOL_PARAM_NAMES or "boolean" in p_low or p_low.startswith("true for"):
+                    prop = {"type": "boolean", "description": p_desc}
+                else:
+                    prop = {"type": "string", "description": p_desc}
+
+                properties[p_name] = prop
+                if not (
+                    p_low.startswith("optional")
+                    or "default " in p_low
+                    or "(default" in p_low
+                    or p_low.startswith("set false")
+                ):
+                    required.append(p_name)
+
+            json_schema = {
+                "type": "object",
+                "properties": properties,
+            }
+            if required:
+                json_schema["required"] = required
+
+        definitions.append({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": desc,
+                "parameters": json_schema,
+            },
+        })
+    return definitions
 
 
 def get_all_tool_schemas() -> List[Dict[str, Any]]:

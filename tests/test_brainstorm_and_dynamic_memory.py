@@ -6,11 +6,14 @@ Uses an isolated temp SQLite DB and mocked embeddings/LLM responses.
 
 import datetime
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+os.environ["UNLEASH_DISABLE_ALERT_SIDE_EFFECTS"] = "1"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -26,14 +29,20 @@ from backend.core import tool_rag
 
 class TestBrainstormAndDynamicMemory(unittest.TestCase):
     def setUp(self):
+        from backend.core import task_daemon
         self._tmp_dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self._orig_db_path = memory_pilot.DB_PATH
+        self._orig_daemon_db_path = task_daemon.DB_PATH
         memory_pilot.DB_PATH = Path(self._tmp_dir.name) / "test_memory.db"
         memory_pilot.init_memory_db()
+        task_daemon.DB_PATH = Path(self._tmp_dir.name) / "test_daemon_tasks.db"
+        task_daemon.init_daemon_db()
 
     def tearDown(self):
         import gc
+        from backend.core import task_daemon
         memory_pilot.DB_PATH = self._orig_db_path
+        task_daemon.DB_PATH = self._orig_daemon_db_path
         gc.collect()
         self._tmp_dir.cleanup()
 

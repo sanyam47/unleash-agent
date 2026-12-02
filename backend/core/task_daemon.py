@@ -462,12 +462,15 @@ def _emit_proactive_alert(
 
     print(f"[Proactive Watchdog Advisory]: {polite_text}")
 
+    silence_side_effects = (os.environ.get("UNLEASH_DISABLE_ALERT_SIDE_EFFECTS") == "1")
+
     # 1. Deliver native Windows desktop notification asynchronously
-    try:
-        from backend.core.jarvis_executive import send_desktop_notification
-        threading.Thread(target=send_desktop_notification, args=("Jarvis Executive Watchdog", polite_text), daemon=True).start()
-    except Exception:
-        pass
+    if not silence_side_effects:
+        try:
+            from backend.core.jarvis_executive import send_desktop_notification
+            threading.Thread(target=send_desktop_notification, args=("Jarvis Executive Watchdog", polite_text), daemon=True).start()
+        except Exception:
+            pass
 
     # 2. Speak aloud politely via voice pilot if enabled (suppress normal alerts during Brainstorm / Deep Focus)
     in_deep_focus = False
@@ -483,7 +486,7 @@ def _emit_proactive_alert(
     suppress_tts = (urgency != "critical" and in_deep_focus)
     if in_deep_focus and urgency != "critical":
         alert_record["held_during_focus"] = True
-    if speak and not suppress_tts and _WATCHDOG_CONFIG.get("voice_alerts", True):
+    if speak and not suppress_tts and not silence_side_effects and _WATCHDOG_CONFIG.get("voice_alerts", True):
         try:
             from backend.core.voice_pilot import get_voice_config, speak_aloud
             v_cfg = get_voice_config()

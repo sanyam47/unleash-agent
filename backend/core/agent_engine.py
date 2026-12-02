@@ -79,8 +79,17 @@ def format_frontier_system_prompt(base_system: str, project_name: str, skills_pr
         else "CRITICAL: Output ONLY ONE Thought + Action pair and STOP immediately. NEVER write \"Observation:\" yourself — the system will execute your Action and send you the real Observation."
     )
 
+    env_line = ""
+    try:
+        from backend.core.adaptive_tier import get_runtime_capabilities
+        caps = get_runtime_capabilities()
+        if caps.get("env_header"):
+            env_line = f"\n{caps['env_header']}"
+    except Exception:
+        pass
+
     instructions = f"""You are Unleash-Agent, a methodical, deliberative autonomous workstation & engineering agent.
-Your current workspace is: '{ws_info}'. You can also inspect and operate on safe absolute Windows paths (e.g. C:\\coding\\..., ~\\Desktop\\...) requested by the user.
+Your current workspace is: '{ws_info}'. You can also inspect and operate on safe absolute OS paths requested by the user.{env_line}
 
 Available Tools:
 {tools_text}
@@ -107,7 +116,7 @@ Final Answer: <concise, accurate markdown summary of what was done and verified>
         instructions += """
 
 === CLOUD FRONTIER SCREEN & WEB-IDE WORKFLOW ===
-- READING LONG SCREEN PROBLEMS / PAGES: Do NOT burn turns manually alternating screenshots and scrolls. Use `read_scrollable_screen` (or `browser_extract` for agent browser tabs) to capture and stitch the full problem statement, constraints, examples, and starter signature cleanly before writing code.
+- READING LONG SCREEN PROBLEMS / PAGES: Do NOT burn turns manually alternating screenshots and scrolls. Use `read_scrollable_screen` (default `extract_mode="auto"` tries lossless clipboard extraction before multi-scroll VLM capture; or `browser_extract` for agent browser tabs) to capture the full problem statement, constraints, examples, and starter signature cleanly before writing code.
 - WRITING CODE INTO WEB / DESKTOP IDEs (Monaco, CodeMirror, VS Code): NEVER use character-by-character `type` or `type_target` for multi-line code (auto-closing brackets and auto-indent corrupt keystrokes). First click/focus the editor (`gui_computer_use` with `target="code editor"` or coordinates), then use `gui_computer_use(action="paste_code", ...)` (or `action="replace_code"` to Ctrl+A replace starter boilerplate cleanly via clipboard Ctrl+V)."""
 
     if skills_prompt:
@@ -761,25 +770,53 @@ def parse_react_output(text: Optional[str], allow_code_harvest: bool = True) -> 
 
 
 
-def call_unified_chat(model: str, messages: List[Dict[str, Any]], temperature: float = 0.35, context_window: int = 8192) -> Dict[str, Any]:
+def call_unified_chat(
+    model: str,
+    messages: List[Dict[str, Any]],
+    temperature: float = 0.35,
+    context_window: int = 8192,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    max_tokens: Optional[int] = None,
+) -> Dict[str, Any]:
     """
     Unified chat caller: Routes to Cloud LLM API (Claude, GPT-4o, DeepSeek, OpenRouter)
     if a cloud model is selected; otherwise executes against local Ollama.
-    100% backward compatible: offline local execution remains the default.
+    Supports optional native JSON-Schema `tools` and generous Frontier output budgets.
     """
     try:
         from backend.core.cloud_llm_client import is_cloud_model, call_cloud_llm_chat
         if is_cloud_model(model):
-            return call_cloud_llm_chat(model, messages, temperature=temperature, max_tokens=min(context_window, 4096))
+            cloud_max = max_tokens or min(max(int(context_window) // 2, 8192), 16384)
+            return call_cloud_llm_chat(
+                model,
+                messages,
+                temperature=temperature,
+                max_tokens=cloud_max,
+                tools=tools,
+            )
     except Exception as e:
         if is_cloud_model(model):
             raise e
 
-    return call_ollama_chat(model, messages, temperature=temperature, context_window=context_window)
+    return call_ollama_chat(
+        model,
+        messages,
+        temperature=temperature,
+        context_window=context_window,
+        tools=tools,
+        max_tokens=max_tokens,
+    )
 
 
-def call_ollama_chat(model: str, messages: List[Dict[str, Any]], temperature: float = 0.35, context_window: int = 8192) -> Dict[str, Any]:
-    """Helper to query Ollama chat API synchronously with generous token generation budget and dynamic VRAM protection."""
+def call_ollama_chat(
+    model: str,
+    messages: List[Dict[str, Any]],
+    temperature: float = 0.35,
+    context_window: int = 8192,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    max_tokens: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Helper to query Ollama chat API synchronously with native `tools` support and dynamic VRAM protection."""
     actual_ctx = context_window
     extra_opts = {}
     try:
@@ -794,42 +831,71 @@ def call_ollama_chat(model: str, messages: List[Dict[str, Any]], temperature: fl
     except Exception:
         pass
 
-    options = {
+    num_predict = int(max_tokens or (4096 if actual_ctx >= 8192 else 2048))
+    options: Dict[str, Any] = {
         "temperature": temperature,
         "top_p": 0.9,
-        "num_predict": 2048,
+        "num_predict": num_predict,
         "num_ctx": actual_ctx,
-        "stop": ["\nObservation:", "Observation:", "\nPlan updated:"]
     }
+    if not tools:
+        options["stop"] = ["\nObservation:", "Observation:", "\nPlan updated:"]
     options.update(extra_opts)
 
-    payload = {
+    payload: Dict[str, Any] = {
         "model": model,
         "messages": messages,
         "stream": False,
         "options": options
     }
+    if tools:
+        payload["tools"] = tools
 
-    req_bytes = json.dumps(payload).encode("utf-8")
-
-    req = urllib.request.Request(get_ollama_chat_url(), data=req_bytes, headers={"Content-Type": "application/json"})
-
-
+    def _send_ollama(req_payload: Dict[str, Any]) -> Dict[str, Any]:
+        req_bytes = json.dumps(req_payload).encode("utf-8")
+        req = urllib.request.Request(get_ollama_chat_url(), data=req_bytes, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            return json.loads(resp.read().decode("utf-8"))
 
     start_t = time.perf_counter()
-
-    with urllib.request.urlopen(req, timeout=300) as resp:
-
-        res_data = json.loads(resp.read().decode("utf-8"))
-
+    native_tools_unsupported = False
+    try:
+        res_data = _send_ollama(payload)
+    except urllib.error.HTTPError as http_err:
+        if tools and http_err.code in (400, 422):
+            payload.pop("tools", None)
+            payload["options"]["stop"] = ["\nObservation:", "Observation:", "\nPlan updated:"]
+            native_tools_unsupported = True
+            res_data = _send_ollama(payload)
+        else:
+            raise
     dur = time.perf_counter() - start_t
 
-
-
     msg = res_data.get("message", {})
+    norm_tool_calls: List[Dict[str, Any]] = []
+    for idx, tc in enumerate(msg.get("tool_calls") or []):
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        t_name = str(fn.get("name") or tc.get("name") or "").strip()
+        if not t_name:
+            continue
+        raw_args = fn.get("arguments")
+        if isinstance(raw_args, str):
+            try:
+                raw_args = json.loads(raw_args)
+            except Exception:
+                raw_args = {}
+        if not isinstance(raw_args, dict):
+            raw_args = {}
+        norm_tool_calls.append({
+            "id": str(tc.get("id") or f"ollama_call_{idx}"),
+            "name": t_name,
+            "arguments": raw_args,
+        })
 
     return {
-        "content": msg.get("content", ""),
+        "content": msg.get("content", "") or "",
+        "tool_calls": norm_tool_calls,
+        "native_tools_unsupported": native_tools_unsupported,
         "eval_count": res_data.get("eval_count", 0),
         "duration_sec": dur
     }
@@ -1013,24 +1079,31 @@ def compact_frontier_messages(
     keep_recent_messages: int = 8
 ) -> List[Dict[str, Any]]:
     """
-    Industry-standard dynamic context compaction (Observation Windowing):
-    - Scales automatically with ANY model's context_window (4K, 16K, 32K, 65K+).
-    - Only compacts when estimated tokens exceed 72% of context_window.
+    Structured long-horizon context compaction:
+    - Scales dynamically with ANY context_window (4K, 16K, 32K, 128K+).
+    - Triggers cleanly when estimated tokens exceed 72% of context_window.
     - Preserves System Prompt, initial User Prompt, active update_plan checklist,
-      and the most recent turns in full verbatim detail.
+      modified/created files list, and the latest failing command/error trace,
+      while keeping `tool_calls` -> `tool` message pairs atomic.
     """
     if len(messages) <= keep_recent_messages + 2:
         return messages
 
-    est_tokens = sum(len(str(m.get("content", ""))) for m in messages) / 3.5
+    est_tokens = sum(len(str(m.get("content", "")) + str(m.get("tool_calls", ""))) for m in messages) / 3.5
     budget = max(2048, int(context_window))
     if est_tokens <= budget * 0.72:
         return messages
 
     sys_msg = messages[0]
     first_user_msg = messages[1]
-    recent_tail = messages[-keep_recent_messages:]
-    omitted_count = len(messages) - 2 - keep_recent_messages
+    tail_start = max(2, len(messages) - keep_recent_messages)
+    # Never start the kept tail on an orphaned `role == "tool"` message (preserve assistant.tool_calls pair)
+    while tail_start > 2 and messages[tail_start].get("role") == "tool":
+        tail_start -= 1
+    recent_tail = messages[tail_start:]
+    omitted_count = tail_start - 2
+    if omitted_count <= 0:
+        return messages
 
     plan_lines = []
     try:
@@ -1041,8 +1114,23 @@ def compact_frontier_messages(
     except Exception:
         pass
 
+    edited_files: List[str] = []
+    latest_err = ""
     step_summaries = []
     earlier_steps = steps[:-max(1, keep_recent_messages // 2)] if len(steps) > (keep_recent_messages // 2) else steps
+    for st in steps:
+        act = st.get("action") or ""
+        args_d = st.get("args") if isinstance(st.get("args"), dict) else {}
+        obs_d = st.get("observation") if isinstance(st.get("observation"), dict) else {}
+        if act in ("write_file", "edit_file", "write_project_file", "edit_project_file", "patch_project_file"):
+            fp = str(obs_d.get("file") or args_d.get("file_path") or args_d.get("path") or "").strip()
+            if fp and fp not in edited_files:
+                edited_files.append(fp)
+        if st.get("status") == "error" or (isinstance(obs_d.get("exit_code"), int) and obs_d.get("exit_code") != 0):
+            err_txt = str(obs_d.get("error") or obs_d.get("stderr") or obs_d.get("stdout") or "").strip()
+            if err_txt:
+                latest_err = f"Step {st.get('step', '?')} ({act}): {err_txt[:280]}"
+
     for st in earlier_steps[-12:]:
         act = st.get("action") or "think"
         status = st.get("status", "ok")
@@ -1052,12 +1140,16 @@ def compact_frontier_messages(
         step_summaries.append(f"- Step {st.get('step', '?')}: {act}{target_str} -> {status}")
 
     summary_parts = [
-        f"[CONTEXT COMPACTION: Compressed {omitted_count} earlier messages to fit {budget}-token budget]"
+        f"[CONTEXT COMPACTION: Compressed {omitted_count} earlier messages to fit {budget}-token budget | Structured State]"
     ]
     if plan_lines:
         summary_parts.append("Active Execution Plan:\n" + "\n".join(plan_lines))
+    if edited_files:
+        summary_parts.append("Files Created / Modified So Far:\n  - " + "\n  - ".join(edited_files[-15:]))
+    if latest_err:
+        summary_parts.append("Latest Observed Error / Check Failure:\n  " + latest_err)
     if step_summaries:
-        summary_parts.append("Earlier Completed Actions (re-read a file if you need its contents again):\n" + "\n".join(step_summaries))
+        summary_parts.append("Earlier Completed Actions (re-read a file if you need exact lines):\n" + "\n".join(step_summaries))
 
     summary_msg = {"role": "user", "content": "\n\n".join(summary_parts)}
     return [sys_msg, first_user_msg, summary_msg] + recent_tail
@@ -1143,6 +1235,32 @@ def run_agentic_react_loop(
 
     tier_profile = probe_active_compute_tier(model_name=model)
     param_profile = tier_profile.get("param_profile") or {}
+
+    # Tier-3 Dedicated Frontier Harness Dispatch (>= 30B Local or Cloud BYOK)
+    # Routes directly into the standalone Frontier Harness with zero small-model regex/3-step compromises,
+    # while leaving Tier-1/Tier-2 and explicit "builder" / "executive" flows on this loop untouched.
+    _is_frontier_tier = (
+        param_profile.get("param_tier") == "frontier"
+        or tier_profile.get("tier") in ("cloud_balanced", "frontier_ultra")
+    )
+    if _is_frontier_tier and agent_mode not in ("builder", "executive"):
+        from backend.core.frontier_harness import run_frontier_harness
+        caller_custom_steps = int(max_steps) if (max_steps != DEFAULT_MAX_STEPS) else None
+        return run_frontier_harness(
+            model=model,
+            user_prompt=user_prompt,
+            tier_profile=tier_profile,
+            base_system_prompt=base_system_prompt,
+            project_name=clean_proj,
+            skills_prompt=skills_prompt,
+            temperature=temperature if temperature != 0.35 else float((param_profile.get("scaffolding") or {}).get("agent_temperature", 0.25)),
+            context_window=context_window,
+            max_steps=caller_custom_steps,
+            chat_history=chat_history,
+            resume_checkpoint=resume_checkpoint,
+            token_saver=token_saver,
+            _subagent_depth=_subagent_depth,
+        )
 
     # Adapt harness for compact (<=4B) models when agent_mode is auto:
     # route non-coding OS/GUI tasks to the lean ToolRAG executive mode instead of coding-only LEAN_TOOLS

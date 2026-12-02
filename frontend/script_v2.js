@@ -4720,6 +4720,23 @@ window.sendChatArenaMessage = async function() {
                         const payload = JSON.parse(dataLines.join('\n'));
                         if (evName === 'progress' && typeof window.applyLiveProgressUpdate === 'function') {
                             window.applyLiveProgressUpdate(typingId, payload, model);
+                        } else if (evName === 'token' && payload && payload.delta) {
+                            let streamEl = document.getElementById(`${typingId}_stream`);
+                            if (!streamEl) {
+                                const typingRoot = document.getElementById(typingId);
+                                if (typingRoot) {
+                                    streamEl = document.createElement('div');
+                                    streamEl.id = `${typingId}_stream`;
+                                    streamEl.style.cssText = 'font-size:0.84rem; color:var(--text-primary); line-height:1.5; white-space:pre-wrap; margin-top:6px; padding-top:6px; border-top:1px solid rgba(255,255,255,0.08); max-height:240px; overflow-y:auto;';
+                                    const cardBody = typingRoot.querySelector('div:last-child') || typingRoot;
+                                    cardBody.appendChild(streamEl);
+                                }
+                            }
+                            if (streamEl) {
+                                streamEl.style.display = 'block';
+                                streamEl.textContent += payload.delta;
+                                streamEl.scrollTop = streamEl.scrollHeight;
+                            }
                         } else if (evName === 'result') {
                             data = payload;
                         } else if (evName === 'error') {

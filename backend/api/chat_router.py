@@ -401,12 +401,40 @@ async def send_chat_message_stream(req: ChatRequest):
     reset_project_progress(clean_proj)
 
     async def event_generator():
-        task = asyncio.create_task(asyncio.to_thread(send_chat_message, req))
+        import queue
+        token_q: "queue.SimpleQueue[str]" = queue.SimpleQueue()
+
+        def _run_with_stream():
+            try:
+                from backend.core.cloud_llm_client import set_thread_token_callback
+                prev_cb = set_thread_token_callback(lambda delta: token_q.put(str(delta)))
+                try:
+                    return send_chat_message(req)
+                finally:
+                    set_thread_token_callback(prev_cb)
+            except Exception:
+                return send_chat_message(req)
+
+        task = asyncio.create_task(asyncio.to_thread(_run_with_stream))
         last_seq = -1
         last_heartbeat = time.monotonic()
 
+        def _drain_tokens():
+            chunks = []
+            while True:
+                try:
+                    chunks.append(token_q.get_nowait())
+                except queue.Empty:
+                    break
+            return "".join(chunks)
+
         try:
             while not task.done():
+                tok_batch = _drain_tokens()
+                if tok_batch:
+                    last_heartbeat = time.monotonic()
+                    yield _format_sse("token", {"delta": tok_batch})
+
                 prog = get_project_progress(clean_proj)
                 seq = int(prog.get("seq", 0))
                 if seq != last_seq:
@@ -416,7 +444,11 @@ async def send_chat_message_stream(req: ChatRequest):
                 elif time.monotonic() - last_heartbeat >= 2.0:
                     last_heartbeat = time.monotonic()
                     yield _format_sse("heartbeat", {"elapsed_sec": prog.get("elapsed_sec", 0.0), "phase": prog.get("phase", "idle")})
-                await asyncio.sleep(0.2)
+                await asyncio.sleep(0.06)
+
+            rem_tok = _drain_tokens()
+            if rem_tok:
+                yield _format_sse("token", {"delta": rem_tok})
 
             # Flush any final progress frame recorded right before completion
             final_prog = get_project_progress(clean_proj)
@@ -557,12 +589,26 @@ def send_chat_message(req: ChatRequest):
     native_vision_models = ["moondream", "qwen2-vl", "qwen2.5-vl", "llama3.2-vision", "llava", "bakllava", "gemini", "gpt-4o", "claude-3"]
     is_native_vision = any(vm in req.model.lower() for vm in native_vision_models) or (is_cloud_model(req.model) and any(m in req.model.lower() for m in ("gpt-4o", "gemini", "claude", "vl")))
 
-    # 0. Fast-path intent classification to keep conversational turns ultra-lean
+    # 0. Dynamic Compute Tiering + Tier-Adaptive Intent Gate
     user_texts = [m.content for m in req.messages if m.role == "user" and m.content]
     latest_prompt = user_texts[-1] if user_texts else "Proceed with task."
 
-    from backend.core.intent_gate import classify_user_action_intent, is_daemon_task_request
-    is_actionable, intent_type = classify_user_action_intent(latest_prompt)
+    tier_profile: Dict[str, Any] = {}
+    try:
+        from backend.core.adaptive_tier import probe_active_compute_tier
+        tier_profile = probe_active_compute_tier(model_name=req.model)
+    except Exception:
+        tier_profile = {}
+    chat_profile = tier_profile.get("chat_profile", {})
+    memory_profile = tier_profile.get("memory_profile", {})
+    param_profile = tier_profile.get("param_profile") or {}
+    is_frontier_tier = (
+        tier_profile.get("tier") in ("cloud_balanced", "frontier_ultra")
+        or param_profile.get("param_tier") == "frontier"
+    )
+
+    from backend.core.intent_gate import classify_user_action_intent_adaptive, is_daemon_task_request
+    is_actionable, intent_type = classify_user_action_intent_adaptive(latest_prompt, is_frontier_tier=is_frontier_tier)
 
     # Phase 7: Autonomous Background Daemon Mode Interception
     if is_daemon_task_request(latest_prompt):
@@ -587,16 +633,6 @@ def send_chat_message(req: ChatRequest):
     bake_recommendation = None
     skill_blocks = []
     knowledge_proposal = None
-
-    # Dynamic Compute Tiering Profile (CPU Safe / Lite Edge / Cloud Metered / Cloud Balanced / Frontier Ultra)
-    tier_profile: Dict[str, Any] = {}
-    try:
-        from backend.core.adaptive_tier import probe_active_compute_tier
-        tier_profile = probe_active_compute_tier(model_name=req.model)
-    except Exception:
-        tier_profile = {}
-    chat_profile = tier_profile.get("chat_profile", {})
-    memory_profile = tier_profile.get("memory_profile", {})
 
     specialist_persona = SPECIALIST_SYSTEM_INTEGRATION_DIRECTIVE
 
@@ -755,37 +791,49 @@ def send_chat_message(req: ChatRequest):
         except Exception as e:
             print(f"[Task Daemon] Chat injection notice: {e}")
 
-    # Associative Cognitive Memory & Vector RAG Injection (Unified across Chat & Agentic paths)
-    try:
-        from backend.core.memory_pilot import get_injected_context
-        if latest_prompt:
-            mem_block = get_injected_context(
-                latest_prompt,
-                max_chars=int(memory_profile.get("max_inject_chars", 1800)),
-                top_k=int(memory_profile.get("top_k", 6)),
-            )
-            if mem_block:
-                base_sys = f"{base_sys}\n\n{mem_block}" if base_sys else mem_block
-    except Exception as e:
-        print(f"[Memory Pilot] Chat injection notice: {e}")
+    # Lazy Associative Memory Injection (skip conversational memory fluff during pure coding/build tasks)
+    _is_pure_build_turn = (intent_type == "build_task") and not re.search(r"\b(remember|recall|memory|earlier|previously|saved|note)\b", latest_prompt or "", re.IGNORECASE)
+    if not _is_pure_build_turn:
+        try:
+            from backend.core.memory_pilot import get_injected_context
+            if latest_prompt:
+                mem_block = get_injected_context(
+                    latest_prompt,
+                    max_chars=int(memory_profile.get("max_inject_chars", 1800)),
+                    top_k=int(memory_profile.get("top_k", 6)),
+                )
+                if mem_block:
+                    base_sys = f"{base_sys}\n\n{mem_block}" if base_sys else mem_block
+        except Exception as e:
+            print(f"[Memory Pilot] Chat injection notice: {e}")
 
-    # Live Win32 Sensory Telemetry Guardrail:
-    # Injects live hardware registers (<12ms execution) so the model knows its actual host environment
+    # Compact 1-line OS/Runtime Capability Header + Lazy Sensory Telemetry (injected ONLY when hardware/OS status is relevant)
     try:
-        from backend.core.workstation_sensors import get_ambient_sensory_summary
-        sensory_telemetry_snapshot = get_ambient_sensory_summary()
-        if sensory_telemetry_snapshot:
-            telemetry_guardrail = (
-                f"\n\n### LIVE WORKSTATION SENSORY NERVES (Real-Time Win32 Telemetry):\n"
-                f"{sensory_telemetry_snapshot}\n"
-                "Directives: You are UNLEASH PILOT running locally on this workstation. "
-                "You possess live physical sensory nerves. When the user asks about hardware, memory, thermals, "
-                "active windows, or system load, cite your live telemetry registers authoritatively. "
-                "Never state that you lack access to the host computer or hardware state."
-            )
-            base_sys = f"{base_sys}\n{telemetry_guardrail}" if base_sys else telemetry_guardrail
-    except Exception as e:
-        print(f"[Workstation Sensors] Telemetry injection notice: {e}")
+        from backend.core.adaptive_tier import get_runtime_capabilities
+        rt_caps = get_runtime_capabilities()
+        if rt_caps.get("env_header"):
+            base_sys = f"{base_sys}\n\n{rt_caps['env_header']}" if base_sys else rt_caps["env_header"]
+    except Exception:
+        pass
+
+    _needs_hardware_telemetry = bool(re.search(
+        r"\b(battery|ram|memory\s+usage|cpu|gpu|vram|temp(?:erature)?|thermal|heat|fan|fans|process(?:es)?|disk|system\s+(?:info|stats|status|health)|hardware|telemetry|slow|lag)\b",
+        latest_prompt or "",
+        re.IGNORECASE,
+    ))
+    if _needs_hardware_telemetry:
+        try:
+            from backend.core.workstation_sensors import get_ambient_sensory_summary
+            sensory_telemetry_snapshot = get_ambient_sensory_summary()
+            if sensory_telemetry_snapshot:
+                telemetry_guardrail = (
+                    f"\n\n### LIVE WORKSTATION TELEMETRY:\n"
+                    f"{sensory_telemetry_snapshot}\n"
+                    "Cite these live registers directly when answering hardware/system questions."
+                )
+                base_sys = f"{base_sys}\n{telemetry_guardrail}" if base_sys else telemetry_guardrail
+        except Exception as e:
+            print(f"[Workstation Sensors] Telemetry injection notice: {e}")
 
     payload_messages = [{"role": "system", "content": base_sys}] if base_sys.strip() else []
 

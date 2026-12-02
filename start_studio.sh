@@ -1,60 +1,60 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
-echo "====================================================================="
-echo "  Unleash-Agent Studio (Air-Gapped Autonomous Runtime - macOS/Linux)"
-echo "====================================================================="
-echo ""
-
+# Unleash-Agent Studio Launcher (macOS / Linux)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 export PYTHONPATH="$SCRIPT_DIR"
 
-# 1. Pick Python interpreter (prefer active/local venv if present)
-PYTHON_BIN="python3"
-if [ -x "$SCRIPT_DIR/venv/bin/python" ]; then
-    PYTHON_BIN="$SCRIPT_DIR/venv/bin/python"
-elif ! command -v python3 >/dev/null 2>&1; then
-    if command -v python >/dev/null 2>&1; then
-        PYTHON_BIN="python"
-    else
-        echo "[ERROR] Python 3.10+ is not installed or not in PATH."
-        exit 1
-    fi
-fi
-echo "[*] Using Python: $($PYTHON_BIN --version)"
+echo "====================================================================="
+echo "  Unleash-Agent Studio — Autonomous Workstation & Engineering Runtime"
+echo "====================================================================="
 
-# 2. Check / start Ollama background daemon
+# 1. Prefer project virtualenv if present
+if [ -x "$SCRIPT_DIR/venv/bin/python" ]; then
+    PY_BIN="$SCRIPT_DIR/venv/bin/python"
+elif [ -x "$SCRIPT_DIR/.venv/bin/python" ]; then
+    PY_BIN="$SCRIPT_DIR/.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+    PY_BIN="$(command -v python3)"
+elif command -v python >/dev/null 2>&1; then
+    PY_BIN="$(command -v python)"
+else
+    echo "[ERROR] Python 3.10+ not found in PATH or ./venv."
+    exit 1
+fi
+echo "[OK] Python runtime: $PY_BIN"
+
+# 2. Pre-flight Ollama Check (optional if using cloud providers)
 if command -v ollama >/dev/null 2>&1; then
-    if pgrep -x "ollama" >/dev/null 2>&1 || curl -s http://127.0.0.1:11434/api/version >/dev/null 2>&1; then
-        echo "[OK] Ollama background daemon is active."
-    else
-        echo "[*] Launching Ollama daemon in background..."
+    if ! pgrep -x "ollama" >/dev/null 2>&1; then
+        echo "[*] Starting local Ollama daemon..."
         nohup ollama serve >/dev/null 2>&1 &
         sleep 2
+    else
+        echo "[OK] Ollama daemon is already running."
     fi
-else
-    echo "[WARN] Ollama not found in PATH. Install from https://ollama.com for local models."
 fi
 
-# 3. Free stale port 8001 if occupied
+# 3. Clean stale listener on port 8001 if present
 if command -v lsof >/dev/null 2>&1; then
-    STALE_PIDS=$(lsof -ti:8001 || true)
+    STALE_PIDS="$(lsof -tiTCP:8001 -sTCP:LISTEN || true)"
     if [ -n "$STALE_PIDS" ]; then
-        echo "[*] Freeing port 8001 (terminating stale PID: $STALE_PIDS)..."
+        echo "[*] Freeing port 8001 (PIDs: $STALE_PIDS)..."
         kill -9 $STALE_PIDS >/dev/null 2>&1 || true
+        sleep 1
     fi
 fi
 
-# 4. Open browser cleanly (macOS: open, Linux: xdg-open)
-echo "[*] Launching Unleash-Agent Studio UI at http://localhost:8001 ..."
-if command -v open >/dev/null 2>&1; then
-    (sleep 2 && open "http://localhost:8001") >/dev/null 2>&1 &
-elif command -v xdg-open >/dev/null 2>&1; then
-    (sleep 2 && xdg-open "http://localhost:8001") >/dev/null 2>&1 &
-fi
+# 4. Open browser UI cleanly in background if desktop opener is available
+(
+    sleep 2
+    if command -v open >/dev/null 2>&1; then
+        open "http://localhost:8001" >/dev/null 2>&1 || true
+    elif command -v xdg-open >/dev/null 2>&1; then
+        xdg-open "http://localhost:8001" >/dev/null 2>&1 || true
+    fi
+) &
 
-# 5. Boot FastAPI Server
-echo "[*] Booting Air-Gapped Executive API & Sensory Telemetry Engine..."
-echo "====================================================================="
-exec "$PYTHON_BIN" -m uvicorn backend.api.main:app --port 8001 --reload
+echo "[*] Booting FastAPI Runtime on http://localhost:8001 ..."
+exec "$PY_BIN" -m uvicorn backend.api.main:app --host 127.0.0.1 --port 8001 --reload

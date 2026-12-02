@@ -416,7 +416,7 @@ def set_desktop_clipboard(text: str) -> Dict[str, Any]:
         CF_UNICODETEXT = 13
         GMEM_MOVEABLE = 0x0002
         encoded = normalized.encode("utf-16-le") + b"\x00\x00"
-        for _ in range(3):
+        for _ in range(6):
             if u32.OpenClipboard(None):
                 hmem = None
                 try:
@@ -443,7 +443,7 @@ def set_desktop_clipboard(text: str) -> Dict[str, Any]:
                     u32.CloseClipboard()
             else:
                 last_err = "OpenClipboard busy"
-            time.sleep(0.025)
+            time.sleep(0.04)
     else:
         last_err = "Win32 clipboard unavailable"
 
@@ -505,6 +505,84 @@ def desktop_paste(
         if restore_clipboard and prev_clip is not None:
             time.sleep(0.05)
             set_desktop_clipboard(prev_clip)
+
+
+_CLIPBOARD_PROBE_SENTINEL = "__UNLEASH_CLIP_PROBE_7f3a__"
+
+
+def extract_active_window_text(
+    window_title: Optional[str] = None,
+    max_chars: int = 8000,
+) -> Dict[str, Any]:
+    """
+    Losslessly extracts text from the active (or titled) desktop/browser window via
+    Select-All + Copy into the OS clipboard, using a sentinel guard and restoring
+    the user's prior clipboard contents in a finally block.
+    """
+    if window_title:
+        try:
+            from backend.core.vision_pilot import focus_window
+            foc = focus_window(window_title)
+            if not foc.get("success"):
+                return {"success": False, "error": foc.get("error", f"Could not focus '{window_title}'")}
+            time.sleep(0.15)
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    prev_clip = get_desktop_clipboard()
+    select_key = "command+a" if sys.platform == "darwin" else "ctrl+a"
+    copy_key = "command+c" if sys.platform == "darwin" else "ctrl+c"
+
+    try:
+        probe = set_desktop_clipboard(_CLIPBOARD_PROBE_SENTINEL)
+        if not probe.get("success"):
+            return {"success": False, "error": probe.get("error", "Clipboard write failed")}
+        time.sleep(0.04)
+
+        sel_res = desktop_hotkey(select_key)
+        if not sel_res.get("success"):
+            return {"success": False, "error": sel_res.get("error", "Select-All hotkey failed")}
+        time.sleep(0.08)
+
+        copy_res = desktop_hotkey(copy_key)
+        if not copy_res.get("success"):
+            return {"success": False, "error": copy_res.get("error", "Copy hotkey failed")}
+        time.sleep(0.12)
+
+        extracted = get_desktop_clipboard()
+        try:
+            desktop_hotkey("right")
+        except Exception:
+            pass
+
+        if not extracted or extracted == _CLIPBOARD_PROBE_SENTINEL:
+            return {"success": False, "error": "Selection copy produced no selectable text"}
+
+        cleaned = extracted.strip()
+        if not cleaned:
+            return {"success": False, "error": "Extracted window text was empty"}
+
+        limit = max(256, min(int(max_chars or 8000), 32000))
+        truncated = len(cleaned) > limit
+        text_out = cleaned[:limit]
+        return {
+            "success": True,
+            "method": "clipboard_select_all",
+            "char_count": len(text_out),
+            "truncated": truncated,
+            "text": text_out,
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+    finally:
+        if prev_clip is not None:
+            time.sleep(0.04)
+            set_desktop_clipboard(prev_clip)
+        else:
+            try:
+                set_desktop_clipboard("")
+            except Exception:
+                pass
 
 
 def list_ui_elements(window_title: Optional[str] = None, limit: int = 35) -> Dict[str, Any]:

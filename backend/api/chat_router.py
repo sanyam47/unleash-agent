@@ -1109,10 +1109,17 @@ def send_chat_message(req: ChatRequest):
         ctx_window = max(req.context_window or tier_ctx_cap, min(tier_ctx_cap, 32768))
         num_predict = max(req.max_tokens or tier_chat_tok, tier_action_tok if is_actionable else tier_chat_tok)
 
+    _ollama_tok_cb = None
+    try:
+        from backend.core.cloud_llm_client import get_thread_token_callback
+        _ollama_tok_cb = get_thread_token_callback()
+    except Exception:
+        _ollama_tok_cb = None
+
     ollama_payload = {
         "model": req.model,
         "messages": payload_messages,
-        "stream": False,
+        "stream": bool(callable(_ollama_tok_cb)),
         "options": {
             "temperature": req.temperature or 0.7,
             "top_p": req.top_p or 0.9,
@@ -1131,12 +1138,16 @@ def send_chat_message(req: ChatRequest):
 
         start_time = time.time()
         with urllib.request.urlopen(api_req, timeout=120) as resp:
-            res_data = json.loads(resp.read().decode("utf-8"))
+            if ollama_payload["stream"] and callable(_ollama_tok_cb):
+                from backend.core.agent_engine import read_ollama_stream_ndjson
+                reply_content, eval_count, eval_duration_ns = read_ollama_stream_ndjson(resp, _ollama_tok_cb)
+            else:
+                res_data = json.loads(resp.read().decode("utf-8"))
+                msg = res_data.get("message", {})
+                eval_count = res_data.get("eval_count", 0)
+                eval_duration_ns = res_data.get("eval_duration", 0)
+                reply_content = msg.get("content", "")
         elapsed = time.time() - start_time
-
-        msg = res_data.get("message", {})
-        eval_count = res_data.get("eval_count", 0)
-        eval_duration_ns = res_data.get("eval_duration", 0)
         
         # Calculate tokens/second
         tok_per_sec = 0.0
@@ -1144,8 +1155,6 @@ def send_chat_message(req: ChatRequest):
             tok_per_sec = round(eval_count / (eval_duration_ns / 1e9), 2)
         elif elapsed > 0 and eval_count > 0:
             tok_per_sec = round(eval_count / elapsed, 2)
-
-        reply_content = msg.get("content", "")
 
         # Phase 2: Closed-Loop Executive Action Dispatch (Zero Hardcoding)
         # If the model produced an Action call, execute it dynamically on the host and feed the observation back

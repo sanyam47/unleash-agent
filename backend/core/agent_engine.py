@@ -808,6 +808,32 @@ def call_unified_chat(
     )
 
 
+def read_ollama_stream_ndjson(resp, on_token) -> Tuple[str, int, int]:
+    """Reads Ollama `/api/chat` NDJSON stream lines, firing `on_token(delta)` live and returning (content, eval_count, eval_duration_ns)."""
+    chunks: List[str] = []
+    eval_count = 0
+    eval_dur_ns = 0
+    for raw_line in resp:
+        line = raw_line.decode("utf-8", errors="replace").strip() if isinstance(raw_line, (bytes, bytearray)) else str(raw_line).strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        delta = str((obj.get("message") or {}).get("content") or "")
+        if delta:
+            chunks.append(delta)
+            try:
+                on_token(delta)
+            except Exception:
+                pass
+        if obj.get("done"):
+            eval_count = int(obj.get("eval_count", 0) or 0)
+            eval_dur_ns = int(obj.get("eval_duration", 0) or 0)
+    return "".join(chunks), eval_count, eval_dur_ns
+
+
 def call_ollama_chat(
     model: str,
     messages: List[Dict[str, Any]],
@@ -815,8 +841,9 @@ def call_ollama_chat(
     context_window: int = 8192,
     tools: Optional[List[Dict[str, Any]]] = None,
     max_tokens: Optional[int] = None,
+    on_token: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """Helper to query Ollama chat API synchronously with native `tools` support and dynamic VRAM protection."""
+    """Helper to query Ollama chat API synchronously with native `tools` support, offline NDJSON streaming, and dynamic VRAM protection."""
     actual_ctx = context_window
     extra_opts = {}
     try:
@@ -831,6 +858,14 @@ def call_ollama_chat(
     except Exception:
         pass
 
+    if on_token is None:
+        try:
+            from backend.core.cloud_llm_client import get_thread_token_callback
+            on_token = get_thread_token_callback()
+        except Exception:
+            on_token = None
+
+    use_stream = bool(callable(on_token) and not tools)
     num_predict = int(max_tokens or (4096 if actual_ctx >= 8192 else 2048))
     options: Dict[str, Any] = {
         "temperature": temperature,
@@ -845,28 +880,32 @@ def call_ollama_chat(
     payload: Dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "stream": False,
+        "stream": use_stream,
         "options": options
     }
     if tools:
         payload["tools"] = tools
 
-    def _send_ollama(req_payload: Dict[str, Any]) -> Dict[str, Any]:
+    def _send_ollama(req_payload: Dict[str, Any]) -> Tuple[Dict[str, Any], str, int]:
         req_bytes = json.dumps(req_payload).encode("utf-8")
         req = urllib.request.Request(get_ollama_chat_url(), data=req_bytes, headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=300) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            if req_payload.get("stream") and callable(on_token):
+                txt, ev_cnt, _ = read_ollama_stream_ndjson(resp, on_token)
+                return {"message": {"content": txt}, "eval_count": ev_cnt}, txt, ev_cnt
+            data = json.loads(resp.read().decode("utf-8"))
+            return data, str((data.get("message") or {}).get("content", "") or ""), int(data.get("eval_count", 0) or 0)
 
     start_t = time.perf_counter()
     native_tools_unsupported = False
     try:
-        res_data = _send_ollama(payload)
+        res_data, txt_out, ev_count = _send_ollama(payload)
     except urllib.error.HTTPError as http_err:
         if tools and http_err.code in (400, 422):
             payload.pop("tools", None)
             payload["options"]["stop"] = ["\nObservation:", "Observation:", "\nPlan updated:"]
             native_tools_unsupported = True
-            res_data = _send_ollama(payload)
+            res_data, txt_out, ev_count = _send_ollama(payload)
         else:
             raise
     dur = time.perf_counter() - start_t
@@ -893,10 +932,10 @@ def call_ollama_chat(
         })
 
     return {
-        "content": msg.get("content", "") or "",
+        "content": txt_out,
         "tool_calls": norm_tool_calls,
         "native_tools_unsupported": native_tools_unsupported,
-        "eval_count": res_data.get("eval_count", 0),
+        "eval_count": ev_count,
         "duration_sec": dur
     }
 
@@ -1239,14 +1278,44 @@ def run_agentic_react_loop(
     # Tier-3 Dedicated Frontier Harness Dispatch (>= 30B Local or Cloud BYOK)
     # Routes directly into the standalone Frontier Harness with zero small-model regex/3-step compromises,
     # while leaving Tier-1/Tier-2 and explicit "builder" / "executive" flows on this loop untouched.
+    _param_t = param_profile.get("param_tier")
     _is_frontier_tier = (
-        param_profile.get("param_tier") == "frontier"
-        or tier_profile.get("tier") in ("cloud_balanced", "frontier_ultra")
+        (_param_t == "frontier")
+        or (not _param_t and tier_profile.get("tier") in ("cloud_balanced", "frontier_ultra"))
     )
     if _is_frontier_tier and agent_mode not in ("builder", "executive"):
         from backend.core.frontier_harness import run_frontier_harness
         caller_custom_steps = int(max_steps) if (max_steps != DEFAULT_MAX_STEPS) else None
         return run_frontier_harness(
+            model=model,
+            user_prompt=user_prompt,
+            tier_profile=tier_profile,
+            base_system_prompt=base_system_prompt,
+            project_name=clean_proj,
+            skills_prompt=skills_prompt,
+            temperature=temperature if temperature != 0.35 else float((param_profile.get("scaffolding") or {}).get("agent_temperature", 0.25)),
+            context_window=context_window,
+            max_steps=caller_custom_steps,
+            chat_history=chat_history,
+            resume_checkpoint=resume_checkpoint,
+            token_saver=token_saver,
+            _subagent_depth=_subagent_depth,
+        )
+
+    # Tier-2 Dedicated Balanced Harness (7B-29B Local Models on 6GB-12GB VRAM)
+    # Routes coding, inspection, and multi-step OS workflows cleanly while keeping
+    # trivial 1-step OS shortcuts ("mute", "open chrome") on the 3-step ToolRAG fast-path
+    # and greenfield websites in Builder mode.
+    _is_balanced_eligible = (
+        param_profile.get("param_tier") == "balanced"
+        and agent_mode not in ("builder", "executive")
+        and (not is_trivial_os_shortcut)
+        and (agent_mode == "frontier" or not is_greenfield_app)
+    )
+    if _is_balanced_eligible:
+        from backend.core.balanced_harness import run_balanced_harness
+        caller_custom_steps = int(max_steps) if (max_steps != DEFAULT_MAX_STEPS) else None
+        return run_balanced_harness(
             model=model,
             user_prompt=user_prompt,
             tier_profile=tier_profile,

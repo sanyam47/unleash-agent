@@ -256,7 +256,7 @@ def _probe_active_compute_tier_impl(model_name: Optional[str] = None, user_overr
     is_frontier_cloud = is_cloud and not is_metered_free_cloud and is_frontier_model
 
     is_multimodal = any(k in m_lower for k in ["vision", "vl", "llava", "multimodal", "gpt-4", "gpt-5", "claude", "gemini"])
-    is_large_weight = any(k in m_lower for k in ["14b", "27b", "32b", "34b", "70b", "72b", "mixtral"])
+    is_large_weight = any(k in m_lower for k in ["30b", "32b", "34b", "70b", "72b", "120b", "405b", "mixtral"])
 
     # Determine Tier dynamically
     privacy_status = {"mode": "hybrid", "short": "HYBRID", "cloud_llm_allowed": True}
@@ -613,7 +613,7 @@ def _query_ollama_model_info(model_name: str, ollama_url: Optional[str] = None) 
 def get_model_parameter_profile(model_name: Optional[str], ollama_url: Optional[str] = None) -> Dict[str, Any]:
     """
     Parameter-Adaptive Model Profiler:
-    Classifies any local or cloud model into COMPACT (<=4B), BALANCED (5B-29B), or
+    Classifies any local or cloud model into COMPACT (<=6B), BALANCED (7B-29B), or
     FRONTIER (>=30B / Cloud) and dynamically enables or drops scaffolding features so
     every model operates at its maximum output ceiling.
     """
@@ -659,7 +659,7 @@ def get_model_parameter_profile(model_name: Optional[str], ollama_url: Optional[
             "executive_num_predict": 320,
             "agent_temperature": 0.35,
         }
-    elif param_b is not None and param_b < 5.0:
+    elif param_b is not None and param_b < 6.5:
         param_tier = "compact"
         tier_label = f"COMPACT ({param_b:g}B)"
         scaffolding = {

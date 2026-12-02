@@ -3004,13 +3004,13 @@ _BOOL_PARAM_NAMES = {
 }
 
 
-def get_openai_tool_definitions(mode: str = "frontier_pro") -> List[Dict[str, Any]]:
+def convert_schemas_to_openai_tools(schemas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
-    Converts internal Unleash-Agent tool schemas into standard OpenAI/Ollama/OpenRouter
-    JSON-Schema function definitions (`{"type": "function", "function": ...}`) for native tool_calls.
+    Converts any list of Unleash-Agent or MCP tool schemas into standard OpenAI/Ollama
+    JSON-Schema function definitions (`{"type": "function", "function": ...}`).
     """
     definitions: List[Dict[str, Any]] = []
-    for t in get_tool_schemas(mode=mode):
+    for t in schemas:
         name = str(t.get("name") or "").strip()
         if not name:
             continue
@@ -3073,6 +3073,11 @@ def get_openai_tool_definitions(mode: str = "frontier_pro") -> List[Dict[str, An
             },
         })
     return definitions
+
+
+def get_openai_tool_definitions(mode: str = "frontier_pro") -> List[Dict[str, Any]]:
+    """Returns OpenAI/Ollama JSON-Schema function definitions for the selected schema mode."""
+    return convert_schemas_to_openai_tools(get_tool_schemas(mode=mode))
 
 
 def get_all_tool_schemas() -> List[Dict[str, Any]]:

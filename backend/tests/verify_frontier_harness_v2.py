@@ -1192,6 +1192,114 @@ def test_12_gemini_direct_worktree_subagents_and_sse_stream():
     print("-> PASS: Direct Gemini REST tool_calls, static diagnostics, git-worktree subagents & live SSE token streaming verified.")
 
 
+def test_13_balanced_harness_7b_to_29b_and_toolrag_diet():
+    print("\n=== [13] Testing Tier-2 Balanced Harness (7B-29B, <=6B Compact Cutoff, ToolRAG Diet, 4.5K Obs Cap & Hybrid Native/ReAct) ===")
+    from backend.core.adaptive_tier import get_model_parameter_profile
+    from backend.core.agent_engine import run_agentic_react_loop
+    from backend.core.balanced_harness import BALANCED_CORE_HOT_TOOLS
+
+    # 13a. <=6B compact vs 7B-29B balanced vs >=30B frontier cutoffs
+    assert get_model_parameter_profile("qwen2.5:5b")["param_tier"] == "compact"
+    assert get_model_parameter_profile("qwen2.5:6b")["param_tier"] == "compact"
+    assert get_model_parameter_profile("qwen2.5-coder:7b")["param_tier"] == "balanced"
+    assert get_model_parameter_profile("qwen3:8b")["param_tier"] == "balanced"
+    assert get_model_parameter_profile("qwen2.5:14b")["param_tier"] == "balanced"
+    assert get_model_parameter_profile("gemma2:27b")["param_tier"] == "balanced"
+    assert get_model_parameter_profile("qwen3:30b")["param_tier"] == "frontier"
+
+    # 13b. 8B local model: ToolRAG pulls task-specific OS Pilot email tool on top of ~19 pinned hot tools,
+    # recovers from 1 broken-JSON format output via FORMAT REPAIR, enforces verification gate, caps oversized reads,
+    # skips lazy memory on coding prompt, and stays 100% standalone (zero cloud calls).
+    with tempfile.TemporaryDirectory() as td:
+        target_f = Path(td) / "mailer.py"
+        target_f.write_text("# large header\n" + ("# pad line\n" * 600) + "def status():\n    return 'old'\n", encoding="utf-8")
+
+        seen_calls = []
+        seq = {"i": 0}
+        def fake_8b_chat(model, messages, **kwargs):
+            seen_calls.append({"sys": messages[0]["content"], "tools": kwargs.get("tools"), "last_user": messages[-1]["content"]})
+            i = seq["i"]
+            seq["i"] += 1
+            if i == 0:
+                return {"content": 'Action: read_file({"file_path": "mailer.py", "start_line": 1, "end_line": 700})', "eval_count": 15, "duration_sec": 0.04}
+            if i == 1:
+                # Emit malformed ReAct output without Action:/Final Answer: -> should trigger FORMAT REPAIR nudge cleanly!
+                return {"content": 'Thought: Editing file.\n{"file_path": "mailer.py", broken json', "eval_count": 10, "duration_sec": 0.02}
+            if i == 2:
+                return {"content": 'Thought: Fix status return.\nAction: edit_file({"file_path": "mailer.py", "target": "return \'old\'", "replacement": "return \'ok\'"})', "eval_count": 18, "duration_sec": 0.04}
+            if i == 3:
+                return {"content": "Final Answer: Fixed mailer.py.", "eval_count": 10, "duration_sec": 0.02}
+            if i == 4:
+                return {"content": 'Thought: Run check.\nAction: run_command({"command": "python -c \\"import mailer; assert mailer.status()==\'ok\'\\""})', "eval_count": 16, "duration_sec": 0.03}
+            return {"content": "Final Answer: Verified `mailer.status() == 'ok'` cleanly.", "eval_count": 14, "duration_sec": 0.02}
+
+        with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_8b_chat), \
+             mock.patch("backend.core.permission_controller.LocalPermissionController.evaluate_action", return_value={"requires_approval": False}), \
+             mock.patch("backend.core.memory_pilot.get_injected_context", return_value="<jarvis_memory>NOISE</jarvis_memory>") as m_mem, \
+             mock.patch("backend.core.agent_engine.execute_cloud_targeted_repair", side_effect=AssertionError("Tier 2 must NOT call Tier 3 Cloud!")):
+            res_8b = run_agentic_react_loop(
+                model="qwen3:8b",
+                user_prompt=f"Fix mailer.py in {td} and prepare email status check",
+                project_name="bal_8b_ws",
+            )
+            assert res_8b["status"] == "completed", res_8b
+            assert res_8b.get("harness_tier") == "balanced"
+            assert res_8b["active_tool_count"] <= len(BALANCED_CORE_HOT_TOOLS) + 5
+            assert res_8b["active_tool_count"] >= len(BALANCED_CORE_HOT_TOOLS)
+            assert m_mem.call_count == 0
+            assert "[ENV:" in seen_calls[0]["sys"] and seen_calls[0]["tools"] is None
+            assert "OBSERVATION TRUNCATED" in seen_calls[1]["last_user"]
+            assert "FORMAT REPAIR" in seen_calls[2]["last_user"]
+            assert any("Verification gate" in str(s.get("observation", "")) for s in res_8b["steps"])
+            assert "return 'ok'" in target_f.read_text(encoding="utf-8")
+
+    # 13c. 14B model attempts native Ollama `tools`, and falls back cleanly to ReAct if native_tools_unsupported=True
+    b14_calls = []
+    b14_idx = {"i": 0}
+    def fake_14b_chat(model, messages, **kwargs):
+        b14_calls.append({"tools": kwargs.get("tools")})
+        i = b14_idx["i"]
+        b14_idx["i"] += 1
+        if i == 0:
+            return {"content": 'Thought: Done reading.\nFinal Answer: First step fallback test.', "native_tools_unsupported": True, "eval_count": 10, "duration_sec": 0.02}
+        return {"content": "Final Answer: Fallback ReAct OK.", "eval_count": 10, "duration_sec": 0.02}
+
+    with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_14b_chat):
+        res_14b = run_agentic_react_loop(
+            model="qwen2.5:14b",
+            user_prompt="Summarize directory status",
+            project_name="bal_14b_ws",
+        )
+        assert res_14b["status"] == "completed" and res_14b.get("harness_tier") == "balanced"
+        assert b14_calls[0]["tools"] and len(b14_calls[0]["tools"]) <= 24
+
+    # 13d. Offline local Ollama NDJSON streaming -> `event: token` on /api/chat/send/stream (zero Cloud calls)
+    from fastapi.testclient import TestClient
+    from backend.api.main import app
+    client = TestClient(app)
+
+    class FakeOllamaStream:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self):
+            return b'{"models": [{"name": "qwen3:8b"}]}'
+        def __iter__(self):
+            yield b'{"message": {"content": "Offline "}, "done": false}\n'
+            yield b'{"message": {"content": "Ollama!"}, "done": true, "eval_count": 4, "eval_duration": 10000000}\n'
+
+    with mock.patch("backend.api.chat_router.check_ollama_alive", return_value=True), \
+         mock.patch("urllib.request.urlopen", side_effect=lambda *a, **kw: FakeOllamaStream()):
+        ol_sse = client.post("/api/chat/send/stream", json={
+            "model": "qwen3:8b",
+            "messages": [{"role": "user", "content": "explain quicksort"}],
+            "agentic": False,
+        })
+        assert ol_sse.status_code == 200, ol_sse.text
+        assert "event: token" in ol_sse.text and "Offline Ollama!" in ol_sse.text, ol_sse.text
+
+    print("-> PASS: Tier-2 Balanced Harness (<=6B/7B-29B cutoffs, ToolRAG ~19+5 diet, 4.5K cap, repair, 14B hybrid & offline Ollama SSE) verified.")
+
+
 def main():
     test_1_parallel_batch_reads_and_safety()
     test_2_progress_extender_and_deadlock_stop()
@@ -1205,7 +1313,8 @@ def main():
     test_10_tier_adaptive_routing_lazy_ctx_and_clipboard_read()
     test_11_frontier_harness_industry_standard()
     test_12_gemini_direct_worktree_subagents_and_sse_stream()
-    print("\n=== ALL 12 FRONTIER HARNESS V2 STRESS TESTS PASSED PERFECTLY! ===")
+    test_13_balanced_harness_7b_to_29b_and_toolrag_diet()
+    print("\n=== ALL 13 FRONTIER HARNESS V2 STRESS TESTS PASSED PERFECTLY! ===")
 
 
 if __name__ == "__main__":

@@ -544,10 +544,14 @@ _PARAM_CACHE_TTL = 600.0
 
 
 def _parse_param_size_billions(raw: Optional[str]) -> Optional[float]:
-    """Parses strings like '3.2B', '8B', '14.8B', '500M', 'qwen2.5:7b' into billions."""
+    """Parses strings like '3.2B', '8B', '14.8B', '500M', 'qwen2.5:7b', 'mixtral:8x7b' into billions."""
     if not raw:
         return None
-    m = re.search(r"(\d+(?:\.\d+)?)\s*([bm])\b", str(raw).lower())
+    low = str(raw).lower()
+    moe = re.search(r"(\d+)\s*x\s*(\d+(?:\.\d+)?)\s*b\b", low)
+    if moe:
+        return round(float(moe.group(1)) * float(moe.group(2)), 3)
+    m = re.search(r"(\d+(?:\.\d+)?)\s*([bm])\b", low)
     if not m:
         return None
     val = float(m.group(1))

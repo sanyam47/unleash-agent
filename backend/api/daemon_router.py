@@ -473,3 +473,14 @@ def clear_policy_endpoint(project_name: str, policy_key: Optional[str] = None) -
     """Clears project-specific governance policies."""
     res = LocalPermissionController.clear_project_policy(project_name, policy_key)
     return res
+
+
+@router.get("/async-job/{job_id}")
+def get_async_job_endpoint(job_id: str) -> Dict[str, Any]:
+    """Returns live status and any auto-resumed reply for an async_resume_jobs entry."""
+    from backend.core.task_daemon import check_async_jobs
+    res = check_async_jobs(job_id=job_id)
+    job = res.get("job") if isinstance(res, dict) else None
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Async job '{job_id}' not found.")
+    return {"status": "success", "job": job}

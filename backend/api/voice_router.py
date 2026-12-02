@@ -330,8 +330,28 @@ def toggle_voice_brainstorm():
     return {**res, "listener_status": get_duplex_listener_status()}
 
 
+@router.get("/telemetry/bake-status")
+def get_telemetry_bake_status(model: str = "", threshold: int = 50):
+    """Returns per-model QLoRA telemetry bake readiness (<=8B local models only) & saved persona presence."""
+    from backend.core.jarvis_executive import get_model_telemetry_bake_status
+    return get_model_telemetry_bake_status(model_name=model, threshold=threshold)
+
+
 @router.post("/telemetry/export-qlora")
-def export_voice_router_qlora_dataset(rescued_only: bool = False, filename: Optional[str] = None):
+def export_voice_router_qlora_dataset(
+    rescued_only: bool = False,
+    filename: Optional[str] = None,
+    model_name: Optional[str] = None,
+    mark_baked: bool = False,
+):
     """Exports logged router_telemetry.jsonl routes (especially harness rescues) into a QLoRA JSONL dataset."""
-    from backend.core.jarvis_executive import export_router_telemetry_qlora
-    return export_router_telemetry_qlora(output_filename=filename, rescued_only=rescued_only)
+    from backend.core.jarvis_executive import export_router_telemetry_qlora, mark_model_telemetry_baked
+    res = export_router_telemetry_qlora(
+        output_filename=filename,
+        rescued_only=rescued_only,
+        model_name=model_name,
+    )
+    if mark_baked and model_name and res.get("status") == "success" and int(res.get("exported_count") or 0) > 0:
+        baked_ts = res.get("max_ts") or None
+        res["bake_watermark"] = mark_model_telemetry_baked(model_name, baked_ts=baked_ts)
+    return res

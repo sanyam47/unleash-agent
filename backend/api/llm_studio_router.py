@@ -720,6 +720,145 @@ class PersonaBakeRequest(BaseModel):
     bake_harness_rules: bool = Field(True, description="Automatically bake Jarvis executive & voice routing rules into Modelfile and QLoRA dataset")
 
 
+def _build_persona_config_payload(req: PersonaBakeRequest, clean_tag: str, model_tag: str) -> Dict[str, Any]:
+    """Serializes full Persona Forge configuration so 1-click QLoRA upgrades never lose identity or dials."""
+    import time
+    payload: Dict[str, Any] = {
+        "agent_name": req.agent_name,
+        "clean_tag": clean_tag,
+        "model_tag": model_tag,
+        "base_model": req.base_model,
+        "role_mandate": req.role_mandate,
+        "full_designation": req.full_designation,
+        "user_addressing": req.user_addressing.strip() if req.user_addressing else "",
+        "creator": req.creator.strip() if req.creator else "",
+        "internet_voice": req.internet_voice if req.internet_voice and req.internet_voice != "none" else None,
+        "fallback_voice": req.fallback_voice or "default",
+        "sarcasm_level": int(req.sarcasm_level),
+        "autonomy_level": int(req.autonomy_level),
+        "calm_under_fire": int(req.calm_under_fire),
+        "verbosity": int(req.verbosity),
+        "core_directive": req.core_directive or "",
+        "pushback_rule": req.pushback_rule or "",
+        "specialist_domains": list(req.specialist_domains or []),
+        "bake_harness_rules": bool(req.bake_harness_rules),
+        "created_at": time.time(),
+    }
+    for opt_field in ("cloud_base_model", "target_samples", "algorithm", "lora_rank", "lora_alpha", "epochs", "learning_rate", "batch_size", "max_seq_length"):
+        val = getattr(req, opt_field, None)
+        if val is not None:
+            payload[opt_field] = val
+    return payload
+
+
+def _persist_persona_config_payload(clean_tag: str, payload: Dict[str, Any]) -> None:
+    from pathlib import Path
+    import json
+    from backend.core.paths import BASE_DIR
+    try:
+        p_dir = Path(BASE_DIR) / "backend" / "data" / "personas" / clean_tag
+        p_dir.mkdir(parents=True, exist_ok=True)
+        (p_dir / "persona_config.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _clean_persona_tag(agent_name: str) -> str:
+    import re
+    clean_tag = re.sub(r"[^\w\.-]", "", (agent_name or "").lower().replace(".", "").replace(" ", "-")).strip("-")
+    return clean_tag or "custom-agent"
+
+
+def _synthesize_and_resolve_persona_cloud_inputs(
+    req: "PersonaCloudPackageRequest",
+    telemetry_model_name: Optional[str] = None,
+    telemetry_since_ts: Optional[float] = None,
+):
+    """Synthesizes persona + harness + telemetry QLoRA samples and resolves the HF base model."""
+    import json
+    from pathlib import Path
+    from backend.llm_studio.persona_synthesizer import synthesize_persona_training_dataset
+
+    clean_tag = _clean_persona_tag(req.agent_name)
+    synth_res = synthesize_persona_training_dataset(
+        agent_name=req.agent_name,
+        role_mandate=req.role_mandate,
+        specialist_domains=req.specialist_domains,
+        user_addressing=req.user_addressing,
+        creator=req.creator,
+        core_directive=req.core_directive,
+        pushback_rule=req.pushback_rule,
+        sarcasm_level=req.sarcasm_level,
+        autonomy_level=req.autonomy_level,
+        calm_under_fire=req.calm_under_fire,
+        verbosity=req.verbosity,
+        target_samples=req.target_samples,
+        bake_harness_rules=req.bake_harness_rules,
+        model_name=telemetry_model_name,
+        telemetry_since_ts=telemetry_since_ts,
+    )
+
+    dataset_path = Path(synth_res["dataset_path"])
+    samples = []
+    if dataset_path.exists():
+        with open(dataset_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        samples.append(json.loads(line))
+                    except Exception:
+                        pass
+
+    if not samples:
+        raise HTTPException(status_code=500, detail="Failed to synthesize persona training samples.")
+
+    hf_base_model = req.cloud_base_model
+    if not hf_base_model:
+        if "/" in req.base_model:
+            hf_base_model = req.base_model
+        else:
+            prompt_context = f"{req.role_mandate} {' '.join(req.specialist_domains)} {req.core_directive or ''}"
+            rec = recommend_base_model(prompt_context)
+            hf_base_model = rec.get("model_id", "mlabonne/Llama-3.2-3B-Instruct-abliterated")
+
+    return clean_tag, samples, hf_base_model, synth_res
+
+
+def _mark_persona_telemetry_baked_if_enabled(
+    req: PersonaBakeRequest,
+    clean_tag: str,
+    telemetry_model_name: Optional[str] = None,
+    baked_ts: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    """Persists full persona_config.json and advances telemetry bake watermarks when harness rules are baked."""
+    model_tag = f"{clean_tag}:latest"
+    persona_config = _build_persona_config_payload(req, clean_tag, model_tag)
+    _persist_persona_config_payload(clean_tag, persona_config)
+    if not req.bake_harness_rules:
+        return None
+    from backend.core.jarvis_executive import get_model_telemetry_bake_status, mark_model_telemetry_baked
+
+    targets = [model_tag, req.base_model]
+    if telemetry_model_name:
+        targets.insert(0, telemetry_model_name)
+
+    wm_res = None
+    seen = set()
+    for target in targets:
+        if not target or target in seen:
+            continue
+        seen.add(target)
+        ts_to_mark = baked_ts if (baked_ts and (target == telemetry_model_name or target == model_tag)) else None
+        if not ts_to_mark:
+            st = get_model_telemetry_bake_status(target, threshold=1)
+            latest_ts = float(st.get("latest_rescued_ts") or 0.0)
+            ts_to_mark = latest_ts if latest_ts > 0.0 else None
+        if ts_to_mark:
+            wm_res = mark_model_telemetry_baked(target, baked_ts=ts_to_mark)
+    return wm_res
+
+
 def _build_persona_system_prompt(req: PersonaBakeRequest) -> str:
     """Builds the constitutional Persona system prompt, optionally appending Jarvis harness routing rules."""
     addr = req.user_addressing.strip() if req.user_addressing else ""
@@ -826,7 +965,8 @@ TEMPLATE \"\"\"{{{{ if .System }}}}<|start_header_id|>system<|end_header_id|>
 {{{{ .Response }}}}<|eot_id|>\"\"\"
 """
 
-    persona_dir = Path("backend/data/personas") / clean_tag
+    from backend.core.paths import BASE_DIR
+    persona_dir = Path(BASE_DIR) / "backend" / "data" / "personas" / clean_tag
     persona_dir.mkdir(parents=True, exist_ok=True)
     modelfile_path = persona_dir / "Modelfile"
     modelfile_path.write_text(modelfile_content, encoding="utf-8")
@@ -846,23 +986,8 @@ TEMPLATE \"\"\"{{{{ if .System }}}}<|start_header_id|>system<|end_header_id|>
                 detail=f"Ollama compilation failed: {proc.stderr or proc.stdout}"
             )
 
-        import json
-        import time
-        persona_config = {
-            "agent_name": req.agent_name,
-            "clean_tag": clean_tag,
-            "model_tag": model_tag,
-            "internet_voice": req.internet_voice if req.internet_voice and req.internet_voice != "none" else None,
-            "fallback_voice": req.fallback_voice or "default",
-            "user_addressing": addr,
-            "role_mandate": req.role_mandate,
-            "bake_harness_rules": bool(req.bake_harness_rules),
-            "created_at": time.time()
-        }
-        try:
-            (persona_dir / "persona_config.json").write_text(json.dumps(persona_config, indent=2), encoding="utf-8")
-        except Exception:
-            pass
+        _mark_persona_telemetry_baked_if_enabled(req, clean_tag)
+        persona_config = _build_persona_config_payload(req, clean_tag, model_tag)
 
         return {
             "status": "success",
@@ -895,68 +1020,19 @@ class PersonaCloudPackageRequest(PersonaBakeRequest):
     cloud_base_model: Optional[str] = Field(None, description="Hugging Face uncensored base model ID (e.g. mlabonne/Llama-3.2-3B-Instruct-abliterated)")
 
 
-@router.post("/persona/package_cloud_training")
-def package_persona_cloud_training(req: PersonaCloudPackageRequest) -> Dict[str, Any]:
-    """
-    Generates a 1-click cloud fine-tuning bundle (.zip) for the persona.
-    Synthesizes metacognitive <thought> datasets, formats Unsloth notebooks for Google Colab (16GB T4)
-    and Kaggle (Dual T4 32GB), and includes 1-click Ollama Modelfile + registration script.
-    """
-    import re
-    import json
-    from pathlib import Path
-    from backend.llm_studio.persona_synthesizer import synthesize_persona_training_dataset
-
-    clean_tag = re.sub(r"[^\w\.-]", "", req.agent_name.lower().replace(".", "").replace(" ", "-")).strip("-")
-    if not clean_tag:
-        clean_tag = "custom-agent"
-
-    # Step 1: Synthesize dynamic metacognitive persona dataset
-    synth_res = synthesize_persona_training_dataset(
-        agent_name=req.agent_name,
-        role_mandate=req.role_mandate,
-        specialist_domains=req.specialist_domains,
-        user_addressing=req.user_addressing,
-        creator=req.creator,
-        core_directive=req.core_directive,
-        pushback_rule=req.pushback_rule,
-        sarcasm_level=req.sarcasm_level,
-        autonomy_level=req.autonomy_level,
-        calm_under_fire=req.calm_under_fire,
-        verbosity=req.verbosity,
-        target_samples=req.target_samples,
-        bake_harness_rules=req.bake_harness_rules,
+def _execute_persona_cloud_package(
+    req: PersonaCloudPackageRequest,
+    telemetry_model_name: Optional[str] = None,
+    telemetry_since_ts: Optional[float] = None,
+    baked_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    clean_tag, samples, hf_base_model, synth_res = _synthesize_and_resolve_persona_cloud_inputs(
+        req,
+        telemetry_model_name=telemetry_model_name,
+        telemetry_since_ts=telemetry_since_ts,
     )
-
-    dataset_path = Path(synth_res["dataset_path"])
-    samples = []
-    if dataset_path.exists():
-        with open(dataset_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    try:
-                        samples.append(json.loads(line))
-                    except Exception:
-                        pass
-
-    if not samples:
-        raise HTTPException(status_code=500, detail="Failed to synthesize persona training samples.")
-
-    # Step 2: Dynamically resolve appropriate Hugging Face open-weights base model
-    hf_base_model = req.cloud_base_model
-    if not hf_base_model:
-        if "/" in req.base_model:
-            hf_base_model = req.base_model
-        else:
-            prompt_context = f"{req.role_mandate} {' '.join(req.specialist_domains)} {req.core_directive or ''}"
-            rec = recommend_base_model(prompt_context)
-            hf_base_model = rec.get("model_id", "mlabonne/Llama-3.2-3B-Instruct-abliterated")
-
-    # Step 3: Build Constitutional Modelfile System Prompt (including Jarvis harness rules when enabled)
     system_prompt = _build_persona_system_prompt(req)
 
-    # Step 4: Package Cloud Bundle (.zip)
     zip_filename = f"persona_cloud_{clean_tag}.zip"
     zip_path = os.path.join(PACKAGES_DIR, zip_filename)
 
@@ -972,13 +1048,20 @@ def package_persona_cloud_training(req: PersonaCloudPackageRequest) -> Dict[str,
         "max_seq_length": req.max_seq_length,
         "system_prompt": system_prompt,
         "enable_anchors": True,
-        "test_split_ratio": 0.2
+        "test_split_ratio": 0.2,
     }
 
     CloudTrainingPackager.create_cloud_bundle(
         output_zip_path=zip_path,
         config=bundle_config,
-        samples=samples
+        samples=samples,
+    )
+
+    wm_res = _mark_persona_telemetry_baked_if_enabled(
+        req,
+        clean_tag,
+        telemetry_model_name=telemetry_model_name,
+        baked_ts=baked_ts,
     )
 
     return {
@@ -989,31 +1072,97 @@ def package_persona_cloud_training(req: PersonaCloudPackageRequest) -> Dict[str,
         "download_url": f"/api/llm/persona/download_cloud_bundle/{clean_tag}",
         "raw_download_url": f"/api/llm/download/cloud/{zip_filename}",
         "sample_count": len(samples),
+        "harness_sample_count": int(synth_res.get("harness_sample_count") or 0),
         "base_model": hf_base_model,
+        "ollama_base_model": req.base_model,
         "algorithm": req.algorithm,
+        "bake_watermark": wm_res,
         "accelerators_supported": [
             {
                 "platform": "Google Colab",
                 "tier": "Free Tier (16GB Tesla T4)",
                 "notebook": "train_unsloth_colab.ipynb",
-                "cost": "$0.00 / 100% Free"
+                "cost": "$0.00 / 100% Free",
             },
             {
                 "platform": "Kaggle",
                 "tier": "Free Tier (Dual Tesla T4 32GB VRAM - 30 hrs/week)",
                 "notebook": "train_kaggle_dual_t4.ipynb",
-                "cost": "$0.00 / 100% Free"
-            }
+                "cost": "$0.00 / 100% Free",
+            },
         ],
-        "message": f"Cloud fine-tuning bundle successfully generated for '{req.agent_name}'. Download and run on Google Colab or Kaggle!"
+        "message": f"Cloud fine-tuning bundle successfully generated for '{req.agent_name}'. Download and run on Google Colab or Kaggle!",
     }
+
+
+def _execute_persona_kaggle_launch(
+    req: PersonaCloudPackageRequest,
+    telemetry_model_name: Optional[str] = None,
+    telemetry_since_ts: Optional[float] = None,
+    baked_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    from backend.llm_studio.cloud_manager import CloudQuotaManager, KaggleAutoPilotRunner
+
+    creds = CloudQuotaManager.get_credentials_status()
+    if not creds.get("has_credentials"):
+        quota_snapshot = CloudQuotaManager.get_all_quotas()
+        return {
+            "status": "credentials_required",
+            "message": "Kaggle credentials not detected. Connect your Kaggle API key via POST /api/llm/connect_kaggle or download the 1-click Colab package instead.",
+            "quota": quota_snapshot,
+        }
+
+    clean_tag, samples, hf_base_model, _ = _synthesize_and_resolve_persona_cloud_inputs(
+        req,
+        telemetry_model_name=telemetry_model_name,
+        telemetry_since_ts=telemetry_since_ts,
+    )
+
+    session_id = f"persona-{uuid.uuid4().hex[:8]}"
+    config = {
+        "output_model_name": clean_tag,
+        "base_model": hf_base_model,
+        "lora_rank": req.lora_rank,
+        "lora_alpha": req.lora_alpha,
+        "epochs": req.epochs,
+        "learning_rate": req.learning_rate,
+        "algorithm": req.algorithm,
+    }
+
+    try:
+        result = KaggleAutoPilotRunner.prepare_and_push_kernel(
+            session_id=session_id,
+            config=config,
+            samples=samples,
+            domain_topic=f"Persona Agent: {req.agent_name} ({req.role_mandate})",
+        )
+        wm_res = _mark_persona_telemetry_baked_if_enabled(
+            req,
+            clean_tag,
+            telemetry_model_name=telemetry_model_name,
+            baked_ts=baked_ts,
+        )
+        if wm_res and isinstance(result, dict):
+            result["bake_watermark"] = wm_res
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Kaggle dispatch failed: {str(e)}")
+
+
+@router.post("/persona/package_cloud_training")
+def package_persona_cloud_training(req: PersonaCloudPackageRequest) -> Dict[str, Any]:
+    """
+    Generates a 1-click cloud fine-tuning bundle (.zip) for the persona.
+    Synthesizes metacognitive <thought> datasets, formats Unsloth notebooks for Google Colab (16GB T4)
+    and Kaggle (Dual T4 32GB), and includes 1-click Ollama Modelfile + registration script.
+    """
+    return _execute_persona_cloud_package(req)
 
 
 @router.get("/persona/download_cloud_bundle/{agent_name}")
 def download_persona_cloud_bundle(agent_name: str):
     """Downloads the packaged cloud training bundle for a specific agent persona."""
-    import re
-    clean_tag = re.sub(r"[^\w\.-]", "", agent_name.lower().replace(".", "").replace(" ", "-")).strip("-")
+    clean_tag = _clean_persona_tag(agent_name)
     filename = f"persona_cloud_{clean_tag}.zip"
     file_path = os.path.join(PACKAGES_DIR, filename)
     if not os.path.exists(file_path):
@@ -1031,81 +1180,97 @@ def launch_persona_kaggle_training(req: PersonaCloudPackageRequest) -> Dict[str,
     Synthesizes persona dataset, bundles the Kaggle kernel with Unsloth 4-bit QLoRA,
     and pushes directly to Kaggle Cloud API.
     """
-    import json
-    from backend.llm_studio.cloud_manager import CloudQuotaManager, KaggleAutoPilotRunner
-    from backend.llm_studio.persona_synthesizer import synthesize_persona_training_dataset
+    return _execute_persona_kaggle_launch(req)
 
-    creds = CloudQuotaManager.get_credentials_status()
-    if not creds.get("has_credentials"):
-        quota_snapshot = CloudQuotaManager.get_all_quotas()
+
+class TelemetryUpgradeRequest(BaseModel):
+    model_name: str = Field(..., description="Active Ollama model tag in Chat Arena")
+    mode: str = Field("bundle", description="Upgrade target: 'bundle' (.zip) or 'kaggle'")
+
+
+@router.get("/persona/config/{model_name:path}")
+def get_persona_config_endpoint(model_name: str) -> Dict[str, Any]:
+    """Returns saved persona_config.json for an Ollama model tag if one exists."""
+    from backend.core.jarvis_executive import _find_saved_persona_config
+    cfg = _find_saved_persona_config(model_name)
+    return {"found": cfg is not None, "model_name": model_name, "persona_config": cfg}
+
+
+@router.post("/persona/upgrade_from_telemetry")
+def upgrade_persona_from_telemetry(req: TelemetryUpgradeRequest) -> Dict[str, Any]:
+    """
+    1-Click Telemetry QLoRA Upgrade for already-baked small local personas (<=8B).
+    Rebuilds from the clean original base_model saved in persona_config.json, mixes in
+    fresh telemetry mistakes since last_baked_ts, and advances the bake watermark.
+    """
+    from backend.core.jarvis_executive import get_model_telemetry_bake_status
+
+    status = get_model_telemetry_bake_status(req.model_name, threshold=1)
+    if not status.get("eligible"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Model '{req.model_name}' is not eligible for telemetry QLoRA baking (small local <=8B models only).",
+        )
+
+    cfg = status.get("persona_config")
+    if not cfg:
         return {
-            "status": "credentials_required",
-            "message": "Kaggle credentials not detected. Connect your Kaggle API key via POST /api/llm/connect_kaggle or download the 1-click Colab package instead.",
-            "quota": quota_snapshot
+            "status": "needs_persona_forge",
+            "model_name": req.model_name,
+            "new_rescued_count": int(status.get("new_rescued_count") or 0),
+            "message": f"No saved Persona config found for '{req.model_name}'. Open Persona Forge to configure and bake.",
         }
 
-    # Synthesize persona dataset
-    synth_res = synthesize_persona_training_dataset(
-        agent_name=req.agent_name,
-        role_mandate=req.role_mandate,
-        specialist_domains=req.specialist_domains,
-        user_addressing=req.user_addressing,
-        creator=req.creator,
-        core_directive=req.core_directive,
-        pushback_rule=req.pushback_rule,
-        sarcasm_level=req.sarcasm_level,
-        autonomy_level=req.autonomy_level,
-        calm_under_fire=req.calm_under_fire,
-        verbosity=req.verbosity,
-        target_samples=req.target_samples,
-        bake_harness_rules=req.bake_harness_rules,
+    pkg_req = PersonaCloudPackageRequest(
+        agent_name=cfg.get("agent_name") or req.model_name.split(":")[0],
+        role_mandate=cfg.get("role_mandate") or "Autonomous Systems Specialist",
+        full_designation=cfg.get("full_designation"),
+        user_addressing=cfg.get("user_addressing") or None,
+        creator=cfg.get("creator") or None,
+        internet_voice=cfg.get("internet_voice"),
+        fallback_voice=cfg.get("fallback_voice") or "default",
+        sarcasm_level=int(cfg.get("sarcasm_level", 20)),
+        autonomy_level=int(cfg.get("autonomy_level", 50)),
+        calm_under_fire=int(cfg.get("calm_under_fire", 100)),
+        verbosity=int(cfg.get("verbosity", 30)),
+        core_directive=cfg.get("core_directive") or None,
+        pushback_rule=cfg.get("pushback_rule") or None,
+        specialist_domains=list(cfg.get("specialist_domains") or []),
+        base_model=cfg.get("base_model") or req.model_name,
+        bake_harness_rules=True,
+        cloud_base_model=cfg.get("cloud_base_model"),
+        target_samples=int(cfg.get("target_samples") or 35),
+        algorithm=cfg.get("algorithm") or "dora",
+        lora_rank=int(cfg.get("lora_rank") or 16),
+        lora_alpha=int(cfg.get("lora_alpha") or 32),
+        epochs=int(cfg.get("epochs") or 3),
+        learning_rate=float(cfg.get("learning_rate") or 2e-4),
+        batch_size=int(cfg.get("batch_size") or 2),
+        max_seq_length=int(cfg.get("max_seq_length") or 2048),
     )
 
-    dataset_path = synth_res.get("dataset_path")
-    samples = []
-    if dataset_path and os.path.exists(dataset_path):
-        with open(dataset_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    try:
-                        samples.append(json.loads(line))
-                    except Exception:
-                        pass
+    last_baked_ts = float(status.get("last_baked_ts") or 0.0)
+    latest_ts = float(status.get("latest_rescued_ts") or 0.0) or None
 
-    if not samples:
-        raise HTTPException(status_code=500, detail="Failed to synthesize persona training samples.")
-
-    hf_base_model = req.cloud_base_model
-    if not hf_base_model:
-        if "/" in req.base_model:
-            hf_base_model = req.base_model
-        else:
-            prompt_context = f"{req.role_mandate} {' '.join(req.specialist_domains)} {req.core_directive or ''}"
-            rec = recommend_base_model(prompt_context)
-            hf_base_model = rec.get("model_id", "mlabonne/Llama-3.2-3B-Instruct-abliterated")
-
-    session_id = f"persona-{uuid.uuid4().hex[:8]}"
-    config = {
-        "output_model_name": req.agent_name.lower().replace(" ", "-"),
-        "base_model": hf_base_model,
-        "lora_rank": req.lora_rank,
-        "lora_alpha": req.lora_alpha,
-        "epochs": req.epochs,
-        "learning_rate": req.learning_rate,
-        "algorithm": req.algorithm
-    }
-
-    try:
-        result = KaggleAutoPilotRunner.prepare_and_push_kernel(
-            session_id=session_id,
-            config=config,
-            samples=samples,
-            domain_topic=f"Persona Agent: {req.agent_name} ({req.role_mandate})"
+    mode = (req.mode or "bundle").strip().lower()
+    if mode == "kaggle":
+        res = _execute_persona_kaggle_launch(
+            pkg_req,
+            telemetry_model_name=req.model_name,
+            telemetry_since_ts=last_baked_ts,
+            baked_ts=latest_ts,
         )
-        return result
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Kaggle dispatch failed: {str(e)}")
+    else:
+        res = _execute_persona_cloud_package(
+            pkg_req,
+            telemetry_model_name=req.model_name,
+            telemetry_since_ts=last_baked_ts,
+            baked_ts=latest_ts,
+        )
+    res["telemetry_upgrade"] = True
+    res["rebased_from_base_model"] = pkg_req.base_model
+    res["fresh_telemetry_count"] = int(status.get("new_rescued_count") or 0)
+    return res
 
 
 

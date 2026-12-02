@@ -22,7 +22,7 @@ import threading
 import ctypes
 from ctypes import wintypes
 from pathlib import Path
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 
 # Native Windows Structures for Zero-Latency Host Telemetry (<1ms)
 class SYSTEM_POWER_STATUS(ctypes.Structure):
@@ -1100,6 +1100,8 @@ def export_router_telemetry_qlora(
     output_filename: Optional[str] = None,
     rescued_only: bool = False,
     telemetry_path: Optional[str] = None,
+    model_name: Optional[str] = None,
+    since_ts: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Converts logged router_telemetry.jsonl decisions (especially fallback_used rescues)
@@ -1130,6 +1132,9 @@ def export_router_telemetry_qlora(
         "Never invent facts; use recall_memory for personal notes/past sessions and web_lookup for public knowledge."
     )
 
+    target_norm = _norm_bake_model_key(model_name) if model_name else ""
+    min_ts = float(since_ts) if since_ts is not None else 0.0
+    max_ts = 0.0
     dedup: Dict[str, Dict[str, Any]] = {}
     rescued_seen = 0
     total_lines = 0
@@ -1143,6 +1148,16 @@ def export_router_telemetry_qlora(
                 rec = json.loads(line)
             except Exception:
                 continue
+            if target_norm:
+                rec_norm = _norm_bake_model_key(rec.get("model"))
+                if not rec_norm or rec_norm != target_norm:
+                    continue
+            try:
+                rec_ts = float(rec.get("ts") or 0.0)
+            except Exception:
+                rec_ts = 0.0
+            if min_ts > 0.0 and rec_ts <= min_ts:
+                continue
             act = str(rec.get("action") or "").strip()
             status = str(rec.get("status") or "").strip()
             fb = rec.get("fallback_used")
@@ -1155,6 +1170,8 @@ def export_router_telemetry_qlora(
                 continue
             if fb:
                 rescued_seen += 1
+            if rec_ts > max_ts:
+                max_ts = rec_ts
 
             raw_args = rec.get("parsed_args") if isinstance(rec.get("parsed_args"), dict) else {}
             target_obj = {
@@ -1195,6 +1212,7 @@ def export_router_telemetry_qlora(
         "total_telemetry_lines": total_lines,
         "rescued_count": sum(1 for s in samples if s["metadata"].get("fallback_used")),
         "exported_count": len(samples),
+        "max_ts": max_ts,
     }
 
 
@@ -1221,6 +1239,8 @@ def get_jarvis_routing_modelfile_rules() -> str:
 def build_jarvis_qlora_routing_scenarios(
     max_samples: int = 8,
     telemetry_path: Optional[str] = None,
+    model_name: Optional[str] = None,
+    since_ts: Optional[float] = None,
 ) -> List[Dict[str, str]]:
     """
     Builds balanced Jarvis Executive routing alignment scenarios (prioritizing
@@ -1231,6 +1251,8 @@ def build_jarvis_qlora_routing_scenarios(
     from backend.core.paths import BASE_DIR
 
     budget = max(1, int(max_samples or 8))
+    target_norm = _norm_bake_model_key(model_name) if model_name else ""
+    min_ts = float(since_ts) if since_ts is not None else 0.0
     core_scenarios: List[Dict[str, str]] = [
         {
             "user": "I forgot my AWS port number that we saved earlier.",
@@ -1296,6 +1318,16 @@ def build_jarvis_qlora_routing_scenarios(
                         rec = json.loads(line)
                     except Exception:
                         continue
+                    if target_norm:
+                        rec_norm = _norm_bake_model_key(rec.get("model"))
+                        if not rec_norm or rec_norm != target_norm:
+                            continue
+                    if min_ts > 0.0:
+                        try:
+                            if float(rec.get("ts") or 0.0) <= min_ts:
+                                continue
+                        except Exception:
+                            continue
                     act = str(rec.get("action") or "").strip()
                     prompt_text = str(rec.get("prompt") or rec.get("prompt_preview") or "").strip()
                     if not prompt_text or not act or act == "none" or prompt_text.lower() in seen:
@@ -1332,6 +1364,198 @@ def build_jarvis_qlora_routing_scenarios(
         seen_users.add(s["user"].strip().lower())
 
     return selected[:budget]
+
+
+def _norm_bake_model_key(model_name: Optional[str]) -> str:
+    raw = str(model_name or "").strip().lower()
+    if raw.endswith(":latest"):
+        raw = raw[:-len(":latest")]
+    return raw
+
+
+def _find_saved_persona_config(model_name: str) -> Optional[Dict[str, Any]]:
+    """Looks up saved persona_config.json matching an Ollama model tag or clean persona tag."""
+    from pathlib import Path
+    from backend.core.paths import BASE_DIR
+    norm_target = _norm_bake_model_key(model_name)
+    if not norm_target:
+        return None
+    personas_dir = Path(BASE_DIR) / "backend" / "data" / "personas"
+    if not personas_dir.exists():
+        return None
+    for p_dir in personas_dir.iterdir():
+        if not p_dir.is_dir():
+            continue
+        cfg_file = p_dir / "persona_config.json"
+        if not cfg_file.exists():
+            continue
+        try:
+            data = json.loads(cfg_file.read_text(encoding="utf-8"))
+            candidates = (
+                _norm_bake_model_key(data.get("model_tag")),
+                _norm_bake_model_key(data.get("clean_tag")),
+                _norm_bake_model_key(p_dir.name),
+            )
+            if norm_target in candidates:
+                return data
+        except Exception:
+            continue
+    return None
+
+
+def _is_small_local_bake_eligible(model_name: str) -> Tuple[bool, Optional[float]]:
+    """Telemetry QLoRA baking is only intended for local models <= 8B (never Cloud or >= 14B)."""
+    raw = str(model_name or "").strip()
+    if not raw:
+        return False, None
+    try:
+        from backend.core.cloud_llm_client import is_cloud_model
+        if is_cloud_model(raw):
+            return False, None
+    except Exception:
+        pass
+    low = raw.lower()
+    if any(tok in low for tok in ("gemini", "claude", "gpt-4", "gpt-5", "o1", "o3")):
+        return False, None
+    try:
+        from backend.core.adaptive_tier import get_model_parameter_profile, _parse_param_size_billions
+        prof = get_model_parameter_profile(raw)
+        param_b = prof.get("param_billions")
+        if param_b is None:
+            param_b = prof.get("param_b")
+        if param_b is None:
+            param_b = _parse_param_size_billions(raw)
+        if prof.get("is_cloud"):
+            return False, (float(param_b) if param_b is not None else None)
+        if param_b is not None and float(param_b) > 8.5:
+            return False, float(param_b)
+        return True, (float(param_b) if param_b is not None else None)
+    except Exception:
+        return True, None
+
+
+def get_model_telemetry_bake_status(
+    model_name: str,
+    threshold: int = 50,
+    telemetry_path: Optional[str] = None,
+    state_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Returns per-model QLoRA telemetry readiness using a last_baked_ts watermark
+    so previously baked mistakes are never counted twice.
+    """
+    from pathlib import Path
+    from backend.core.paths import BASE_DIR
+
+    norm_key = _norm_bake_model_key(model_name)
+    persona_cfg = _find_saved_persona_config(model_name)
+    if persona_cfg and persona_cfg.get("base_model"):
+        eligible, param_b = _is_small_local_bake_eligible(str(persona_cfg["base_model"]))
+    else:
+        eligible, param_b = _is_small_local_bake_eligible(model_name)
+    if not eligible:
+        return {
+            "status": "success",
+            "model_name": model_name,
+            "normalized_key": norm_key,
+            "eligible": False,
+            "param_b": param_b,
+            "new_rescued_count": 0,
+            "threshold": threshold,
+            "last_baked_ts": 0.0,
+            "latest_rescued_ts": 0.0,
+            "ready_to_bake": False,
+            "has_persona_config": False,
+            "persona_config": None,
+        }
+
+    s_path = Path(state_path) if state_path else (Path(BASE_DIR) / "backend" / "data" / "telemetry_bake_state.json")
+    last_baked_ts = 0.0
+    if s_path.exists():
+        try:
+            st_data = json.loads(s_path.read_text(encoding="utf-8"))
+            last_baked_ts = float(st_data.get(norm_key, 0.0) or 0.0)
+        except Exception:
+            last_baked_ts = 0.0
+
+    src_path = Path(telemetry_path) if telemetry_path else (Path(BASE_DIR) / "backend" / "data" / "router_telemetry.jsonl")
+    seen_prompts = set()
+    latest_rescued_ts = 0.0
+    if src_path.exists():
+        try:
+            with open(src_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    rec_model = _norm_bake_model_key(rec.get("model"))
+                    if not rec_model or rec_model != norm_key:
+                        continue
+                    try:
+                        rec_ts = float(rec.get("ts") or 0.0)
+                    except Exception:
+                        rec_ts = 0.0
+                    if rec_ts <= last_baked_ts:
+                        continue
+                    if not rec.get("fallback_used"):
+                        continue
+                    if str(rec.get("status") or "").strip() not in ("success", "empty"):
+                        continue
+                    act = str(rec.get("action") or "").strip()
+                    p_txt = str(rec.get("prompt") or rec.get("prompt_preview") or "").strip()
+                    if p_txt and act and act != "none":
+                        seen_prompts.add((_normalize_cmd_key(p_txt) or p_txt.lower(), act))
+                        if rec_ts > latest_rescued_ts:
+                            latest_rescued_ts = rec_ts
+        except Exception:
+            pass
+
+    new_cnt = len(seen_prompts)
+    return {
+        "status": "success",
+        "model_name": model_name,
+        "normalized_key": norm_key,
+        "eligible": True,
+        "param_b": param_b,
+        "new_rescued_count": new_cnt,
+        "threshold": threshold,
+        "last_baked_ts": last_baked_ts,
+        "latest_rescued_ts": latest_rescued_ts,
+        "ready_to_bake": new_cnt >= max(1, int(threshold)),
+        "has_persona_config": persona_cfg is not None,
+        "persona_config": persona_cfg,
+    }
+
+
+def mark_model_telemetry_baked(
+    model_name: str,
+    baked_ts: Optional[float] = None,
+    state_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Updates last_baked_ts watermark so already-baked mistakes never trigger repeat bakes."""
+    from pathlib import Path
+    from backend.core.paths import BASE_DIR
+
+    norm_key = _norm_bake_model_key(model_name)
+    if not norm_key:
+        return {"status": "ignored"}
+    s_path = Path(state_path) if state_path else (Path(BASE_DIR) / "backend" / "data" / "telemetry_bake_state.json")
+    s_path.parent.mkdir(parents=True, exist_ok=True)
+    st_data: Dict[str, float] = {}
+    if s_path.exists():
+        try:
+            st_data = json.loads(s_path.read_text(encoding="utf-8"))
+        except Exception:
+            st_data = {}
+    prev_val = float(st_data.get(norm_key, 0.0) or 0.0)
+    ts_val = max(prev_val, float(baked_ts if baked_ts is not None else time.time()))
+    st_data[norm_key] = ts_val
+    s_path.write_text(json.dumps(st_data, indent=2), encoding="utf-8")
+    return {"status": "success", "normalized_key": norm_key, "last_baked_ts": ts_val}
 
 
 def _resolve_neural_preferred_browser() -> Optional[str]:

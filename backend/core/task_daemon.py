@@ -67,10 +67,20 @@ def init_daemon_db():
                 exit_code INTEGER,
                 output_tail TEXT DEFAULT '',
                 trigger_at REAL,
+                resumed_reply TEXT DEFAULT '',
+                resumed_status TEXT DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
         """)
+        for col_sql in (
+            "ALTER TABLE async_resume_jobs ADD COLUMN resumed_reply TEXT DEFAULT ''",
+            "ALTER TABLE async_resume_jobs ADD COLUMN resumed_status TEXT DEFAULT ''",
+        ):
+            try:
+                conn.execute(col_sql)
+            except Exception:
+                pass
         conn.commit()
 
 
@@ -721,7 +731,19 @@ def _trigger_async_checkpoint_resume(job_id: str, project_name: str, summary_obs
             resume_checkpoint=chk,
             token_saver=bool(chk.get("token_saver", False)),
         )
-        reply = (res.get("reply") or "")[:300]
+        full_reply = str(res.get("reply") or "").strip()
+        res_status = str(res.get("status") or "completed").strip()
+        try:
+            done_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            with get_db_connection() as conn:
+                conn.execute(
+                    "UPDATE async_resume_jobs SET resumed_reply = ?, resumed_status = ?, updated_at = ? WHERE job_id = ?",
+                    (full_reply, res_status, done_iso, job_id),
+                )
+                conn.commit()
+        except Exception:
+            pass
+        reply = full_reply[:300]
         _emit_proactive_alert(
             f"async_resume_{job_id}",
             f"Async job {job_id} completed and agent resumed: {reply}",
@@ -732,6 +754,16 @@ def _trigger_async_checkpoint_resume(job_id: str, project_name: str, summary_obs
         )
     except Exception as e:
         print(f"[Async Resume Error ({job_id})]: {e}")
+        try:
+            err_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            with get_db_connection() as conn:
+                conn.execute(
+                    "UPDATE async_resume_jobs SET resumed_reply = ?, resumed_status = ?, updated_at = ? WHERE job_id = ?",
+                    (f"Async resume failed: {e}", "failed", err_iso, job_id),
+                )
+                conn.commit()
+        except Exception:
+            pass
 
 
 def schedule_resume_job(

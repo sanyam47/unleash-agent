@@ -285,9 +285,17 @@ def test_4_async_wait_resume_and_orphan_cleanup():
                 assert park_res["status"] == "waiting_async" and park_res["checkpoint_saved"] is True
                 assert resumed_ev.wait(timeout=5.0), "Async schedule_resume never triggered checkpoint wakeup!"
                 assert "[ASYNC WAKEUP" in captured_resumes[0]
-            # Wait briefly for worker DB write to settle cleanly before tempdir cleanup
+            # Wait briefly for worker DB write to settle cleanly before polling /api/daemon/async-job
             time.sleep(0.25)
-    print("-> PASS: Orphan cleanup, blocked unsafe bg command, SQLite async cmd, and timer park/auto-resume verified.")
+            from fastapi.testclient import TestClient
+            from backend.api.main import app
+            client = TestClient(app)
+            poll_res = client.get(f"/api/daemon/async-job/{park_res['job_id']}")
+            assert poll_res.status_code == 200, poll_res.text
+            job_payload = poll_res.json().get("job") or {}
+            assert job_payload.get("resumed_reply") == "Async timer resumed and completed!", job_payload
+            assert job_payload.get("resumed_status") == "completed", job_payload
+    print("-> PASS: Orphan cleanup, blocked unsafe bg command, SQLite async cmd, and timer park/auto-resume + HTTP poll verified.")
 
 
 def test_5_hardware_aware_subagent_fanout():
@@ -326,7 +334,7 @@ def test_5_hardware_aware_subagent_fanout():
 
 
 def test_6_api_and_ui_token_saver_wiring():
-    print("\n=== [6] Testing Chat Arena UI & FastAPI Token Saver Wiring ===")
+    print("\n=== [6] Testing Chat Arena UI & FastAPI Token Saver + Async/Bake Wiring ===")
     from fastapi.testclient import TestClient
     from backend.api.main import app
 
@@ -335,6 +343,16 @@ def test_6_api_and_ui_token_saver_wiring():
     assert r_home.status_code == 200
     assert 'id="btnTokenSaverToggle"' in r_home.text
     assert 'toggleTokenSaverMode()' in r_home.text
+    assert 'id="promptModelBakeDot"' in r_home.text
+    assert 'id="modelBakeReadyBanner"' in r_home.text
+    assert 'id="btnBakeNowBanner"' in r_home.text
+    assert 'id="personaUpgradeBanner"' in r_home.text
+    assert 'openPersonaForgeWithConfig' in r_home.text
+
+    js_text = Path("frontend/script_v2.js").read_text(encoding="utf-8")
+    assert "pollAsyncJobIntoSession" in js_text
+    assert "checkModelTelemetryBakeStatus" in js_text
+    assert "triggerTelemetryBakeNow" in js_text
 
     with mock.patch("backend.core.agent_engine.run_agentic_react_loop") as m_agent:
         m_agent.return_value = {"status": "completed", "reply": "Done", "project_name": "p1", "created_files": [], "steps": []}
@@ -348,7 +366,162 @@ def test_6_api_and_ui_token_saver_wiring():
         assert res.status_code == 200, res.text
         assert m_agent.call_args.kwargs.get("token_saver") is True
         assert res.json().get("token_saver") is True
-    print("-> PASS: ChatRequest forwards token_saver=True and UI serves Token Saver toggle cleanly.")
+    print("-> PASS: ChatRequest forwards token_saver=True and UI serves Token Saver, Red Dot, Bake Now & Async Poller.")
+
+
+def test_7_telemetry_qlora_bake_ux_and_watermark():
+    print("\n=== [7] Testing Telemetry QLoRA Bake Eligibility, Watermark & Persona Upgrade ===")
+    from fastapi.testclient import TestClient
+    from backend.api.main import app
+    from backend.core import paths as paths_mod
+    from backend.core import jarvis_executive as je_mod
+    from backend.api import llm_studio_router as llm_router
+    from backend.llm_studio import persona_synthesizer as ps_mod
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        tmp_base = Path(td)
+        data_dir = tmp_base / "backend" / "data"
+        personas_dir = data_dir / "personas"
+        packages_dir = data_dir / "packages"
+        datasets_dir = data_dir / "datasets"
+        for d in (data_dir, personas_dir, packages_dir, datasets_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+        telemetry_file = data_dir / "router_telemetry.jsonl"
+        rows = []
+        base_ts = 1000.0
+        # Write 55 lines for qwen2.5:1.5b: 5 duplicates + 45 more unique = 50 unique rescued mistakes
+        for i in range(5):
+            rows.append({
+                "ts": base_ts + i,
+                "model": "qwen2.5:1.5b",
+                "action": "recall_memory",
+                "fallback_used": "heuristic_override",
+                "status": "success",
+                "prompt": "Duplicate saved port question",
+                "parsed_args": {"query": "saved port"},
+            })
+        for i in range(49):
+            rows.append({
+                "ts": base_ts + 10 + i,
+                "model": "qwen2.5:1.5b",
+                "action": "open_url",
+                "fallback_used": "small_model_repair",
+                "status": "success",
+                "prompt": f"Open unique tutorial site {i}",
+                "parsed_args": {"url": f"https://example.com/{i}"},
+            })
+        # Also write noise: non-rescued hit for qwen2.5:1.5b + rescued mistake for 14B & Cloud
+        rows.append({"ts": base_ts + 70, "model": "qwen2.5:1.5b", "action": "web_lookup", "fallback_used": None, "status": "success", "prompt": "No rescue needed"})
+        for bad_model in ("cloud:openai:gpt-4o", "gemini-2.5-pro", "qwen2.5:14b"):
+            for i in range(60):
+                rows.append({"ts": base_ts + 100 + i, "model": bad_model, "action": "web_lookup", "fallback_used": "heuristic", "status": "success", "prompt": f"Cloud/large {i}"})
+
+        telemetry_file.write_text(
+            "\n".join(json.dumps(r) for r in rows)
+            + "\n{corrupt_json_line\n"
+            + json.dumps({"ts": base_ts + 80, "model": "qwen2.5:1.5b", "action": "none", "fallback_used": "x", "status": "success", "prompt": "Ignored none"}) + "\n"
+            + json.dumps({"ts": base_ts + 81, "model": "qwen2.5:1.5b", "action": "web_lookup", "fallback_used": "x", "status": "parse_failed", "prompt": "Ignored failed"}) + "\n",
+            encoding="utf-8",
+        )
+
+        with mock.patch.object(paths_mod, "BASE_DIR", tmp_base), \
+             mock.patch.object(llm_router, "PACKAGES_DIR", str(packages_dir)), \
+             mock.patch.object(ps_mod, "PERSONAS_DIR", personas_dir):
+            client = TestClient(app)
+
+            # 7a. Cloud, >=14B, MoE 8x7b & empty string must NEVER be eligible
+            for blocked in ("", "cloud:openai:gpt-4o", "gemini-2.5-pro", "qwen2.5:14b", "mixtral:8x7b"):
+                st_blocked = client.get("/api/voice/telemetry/bake-status", params={"model": blocked, "threshold": 50}).json()
+                assert st_blocked["eligible"] is False and st_blocked["ready_to_bake"] is False, (blocked, st_blocked)
+
+            up_blocked = client.post("/api/llm/persona/upgrade_from_telemetry", json={"model_name": "qwen2.5:14b", "mode": "bundle"})
+            assert up_blocked.status_code == 400
+            up_raw = client.post("/api/llm/persona/upgrade_from_telemetry", json={"model_name": "qwen2.5:1.5b", "mode": "bundle"})
+            assert up_raw.status_code == 200 and up_raw.json()["status"] == "needs_persona_forge"
+
+            # 7b. Exact unique rescued count on qwen2.5:1.5b (1 duplicate group + 49 unique = 50)
+            st_raw = client.get("/api/voice/telemetry/bake-status", params={"model": "qwen2.5:1.5b", "threshold": 50}).json()
+            assert st_raw["eligible"] is True and st_raw["new_rescued_count"] == 50, st_raw
+            assert st_raw["ready_to_bake"] is True and st_raw["has_persona_config"] is False
+
+            # Other small model without telemetry stays 0 / not ready
+            st_other = client.get("/api/voice/telemetry/bake-status", params={"model": "dolphin3:latest", "threshold": 50}).json()
+            assert st_other["eligible"] is True and st_other["new_rescued_count"] == 0 and st_other["ready_to_bake"] is False
+
+            # 7c. Package initial persona for qwen25-15b-jarvis based on qwen2.5:1.5b -> persists full persona_config.json & marks watermark
+            pkg_res = client.post("/api/llm/persona/package_cloud_training", json={
+                "agent_name": "qwen25-15b-jarvis",
+                "role_mandate": "Jarvis Coding Pilot",
+                "user_addressing": "Commander",
+                "sarcasm_level": 65,
+                "specialist_domains": ["Python", "FastAPI"],
+                "base_model": "qwen2.5:1.5b",
+                "bake_harness_rules": True,
+                "target_samples": 12,
+            })
+            assert pkg_res.status_code == 200, pkg_res.text
+            assert pkg_res.json()["status"] == "packaged"
+
+            cfg_res = client.get("/api/llm/persona/config/qwen25-15b-jarvis:latest")
+            assert cfg_res.status_code == 200
+            cfg_data = cfg_res.json()
+            assert cfg_data["found"] is True
+            assert cfg_data["persona_config"]["base_model"] == "qwen2.5:1.5b"
+            assert cfg_data["persona_config"]["user_addressing"] == "Commander"
+            assert cfg_data["persona_config"]["sarcasm_level"] == 65
+
+            # Base model watermark cleared too (no double bake nagging on qwen2.5:1.5b!)
+            st_after_init = client.get("/api/voice/telemetry/bake-status", params={"model": "qwen2.5:1.5b", "threshold": 50}).json()
+            assert st_after_init["new_rescued_count"] == 0 and st_after_init["ready_to_bake"] is False, st_after_init
+
+            # 7d. Simulate 50 NEW rescued mistakes accrued specifically while running qwen25-15b-jarvis:latest
+            later_ts = base_ts + 500.0
+            with open(telemetry_file, "a", encoding="utf-8") as tf:
+                for i in range(50):
+                    tf.write(json.dumps({
+                        "ts": later_ts + i,
+                        "model": "qwen25-15b-jarvis:latest",
+                        "action": "recall_memory",
+                        "fallback_used": "heuristic_override",
+                        "status": "success",
+                        "prompt": f"Persona mistake {i}",
+                        "parsed_args": {"query": f"topic {i}"},
+                    }) + "\n")
+
+            st_persona_ready = client.get("/api/voice/telemetry/bake-status", params={"model": "qwen25-15b-jarvis:latest", "threshold": 50}).json()
+            assert st_persona_ready["ready_to_bake"] is True and st_persona_ready["has_persona_config"] is True
+            assert st_persona_ready["new_rescued_count"] == 50
+
+            # 7e. 1-click upgrade rebases from original qwen2.5:1.5b and advances watermark -> re-check drops to 0!
+            up_res = client.post("/api/llm/persona/upgrade_from_telemetry", json={
+                "model_name": "qwen25-15b-jarvis:latest",
+                "mode": "bundle",
+            })
+            assert up_res.status_code == 200, up_res.text
+            up_json = up_res.json()
+            assert up_json["status"] == "packaged"
+            assert up_json["rebased_from_base_model"] == "qwen2.5:1.5b"
+            assert up_json["fresh_telemetry_count"] == 50
+
+            st_cleared = client.get("/api/voice/telemetry/bake-status", params={"model": "qwen25-15b-jarvis:latest", "threshold": 50}).json()
+            assert st_cleared["new_rescued_count"] == 0 and st_cleared["ready_to_bake"] is False, st_cleared
+
+            # 7f. Only brand-new post-upgrade mistakes count going forward
+            with open(telemetry_file, "a", encoding="utf-8") as tf:
+                tf.write(json.dumps({
+                    "ts": later_ts + 999.0,
+                    "model": "qwen25-15b-jarvis:latest",
+                    "action": "web_lookup",
+                    "fallback_used": "heuristic_override",
+                    "status": "success",
+                    "prompt": "Brand new mistake after upgrade",
+                    "parsed_args": {"query": "brand new"},
+                }) + "\n")
+            st_post = je_mod.get_model_telemetry_bake_status("qwen25-15b-jarvis:latest", threshold=50)
+            assert st_post["new_rescued_count"] == 1 and st_post["ready_to_bake"] is False, st_post
+
+    print("-> PASS: Small-local <=8B eligibility, unique threshold, persona_config persistence, clean rebase upgrade & watermark verified.")
 
 
 def main():
@@ -358,7 +531,8 @@ def main():
     test_4_async_wait_resume_and_orphan_cleanup()
     test_5_hardware_aware_subagent_fanout()
     test_6_api_and_ui_token_saver_wiring()
-    print("\n=== ALL 6 FRONTIER HARNESS V2 STRESS TESTS PASSED PERFECTLY! ===")
+    test_7_telemetry_qlora_bake_ux_and_watermark()
+    print("\n=== ALL 7 FRONTIER HARNESS V2 STRESS TESTS PASSED PERFECTLY! ===")
 
 
 if __name__ == "__main__":

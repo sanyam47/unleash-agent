@@ -26,6 +26,67 @@ function toggleTokenSaverMode() {
     syncTokenSaverPillUI();
 }
 
+function pollAsyncJobIntoSession(jobId, session, model) {
+    if (!jobId || !session) return;
+    window._activeAsyncJobPollers = window._activeAsyncJobPollers || {};
+    if (window._activeAsyncJobPollers[jobId]) return;
+
+    let attempts = 0;
+    const maxAttempts = 180; // ~6 minutes @ 2s
+    const timerId = setInterval(async () => {
+        attempts += 1;
+        if (typeof window.chatSessions !== 'undefined' && Array.isArray(window.chatSessions) && !window.chatSessions.some(s => s.id === session.id)) {
+            clearInterval(timerId);
+            delete window._activeAsyncJobPollers[jobId];
+            return;
+        }
+        try {
+            const res = await fetch(`/api/daemon/async-job/${encodeURIComponent(jobId)}`);
+            if (!res.ok) {
+                if (attempts >= maxAttempts) {
+                    clearInterval(timerId);
+                    delete window._activeAsyncJobPollers[jobId];
+                }
+                return;
+            }
+            const payload = await res.json();
+            const job = payload && payload.job;
+            if (!job) return;
+
+            const replyText = (job.resumed_reply || '').trim();
+            const isTerminal = job.status === 'failed' || job.status === 'interrupted' || job.resumed_status === 'failed' || job.resumed_status === 'completed';
+            if (replyText || isTerminal || attempts >= maxAttempts) {
+                clearInterval(timerId);
+                delete window._activeAsyncJobPollers[jobId];
+                const finalText = replyText || (isTerminal ? `Async job \`${jobId}\` finished (status: ${job.resumed_status || job.status}).` : '');
+                if (!finalText) return;
+
+                const wakeupMsg = {
+                    role: 'assistant',
+                    content: finalText,
+                    model_used: model,
+                    telemetry: null,
+                    agentic_data: { project_name: job.project_name, steps: [], mode_label: 'Async Resume' }
+                };
+                session.messages.push(wakeupMsg);
+                saveChatSessions();
+                renderChatSessionsSidebar();
+
+                const activeSess = typeof getActiveSession === 'function' ? getActiveSession() : null;
+                if (activeSess && activeSess.id === session.id) {
+                    appendMessageElement('assistant', finalText, null, true, null, null, null, wakeupMsg.agentic_data, model, null);
+                }
+            }
+        } catch (err) {
+            if (attempts >= maxAttempts) {
+                clearInterval(timerId);
+                delete window._activeAsyncJobPollers[jobId];
+            }
+        }
+    }, 2000);
+    window._activeAsyncJobPollers[jobId] = timerId;
+}
+
 document.addEventListener('DOMContentLoaded', syncTokenSaverPillUI);
 
 function switchAppTab(tabId) {
@@ -71,7 +132,8 @@ function switchAppTab(tabId) {
             window._chatArenaInitialized = true;
         } else {
             if (typeof renderChatSessionsSidebar === 'function') renderChatSessionsSidebar();
-            if (typeof renderActiveThread === 'function') renderActiveThread();
+            if (typeof renderActiveThread === 'function') renderActiveThread(true);
+            if (typeof window.checkModelTelemetryBakeStatus === 'function') window.checkModelTelemetryBakeStatus();
         }
     }
 }
@@ -3348,7 +3410,7 @@ window.clearAllChatSessions = function() {
     createNewChatSession(true);
 };
 
-function renderActiveThread() {
+function renderActiveThread(preserveActiveModel = false) {
     const session = getActiveSession();
     const thread = document.getElementById('chatMessagesThread');
     const titleEl = document.getElementById('chatActiveTitle');
@@ -3361,8 +3423,10 @@ function renderActiveThread() {
 
     if (titleEl) titleEl.textContent = session.title || 'New Conversation';
     
-    // Sync prompt pill to last used model or active model
-    const targetModel = session.model || window.activeChatModel || 'dolphin3:latest';
+    // Sync prompt pill to active model when returning to tab, otherwise session's last model
+    const targetModel = (preserveActiveModel && window.activeChatModel)
+        ? window.activeChatModel
+        : (session.model || window.activeChatModel || 'dolphin3:latest');
     if (typeof selectPromptModel === 'function') {
         selectPromptModel(targetModel);
     }
@@ -4420,6 +4484,10 @@ window.onChatModelChange = function(triggeredBySessionSwitch = false) {
         }
     }
 
+    if (typeof window.checkModelTelemetryBakeStatus === 'function') {
+        window.checkModelTelemetryBakeStatus(selectedName);
+    }
+
     // If this change was caused by user clicking a session that had this model, just update sidebar count
     if (triggeredBySessionSwitch) {
         renderChatSessionsSidebar();
@@ -4701,6 +4769,9 @@ window.sendChatArenaMessage = async function() {
         renderChatSessionsSidebar();
 
         appendMessageElement('assistant', data.reply, data.telemetry, true, null, data.rag_sources, data.active_skills, agenticData, model, data.bake_recommendation);
+        if (data.status === 'waiting_async' && data.job_id) {
+            pollAsyncJobIntoSession(data.job_id, session, model);
+        }
 
         // Phase 5 Jarvis Voice: Auto-Speak Replies ONLY if voice command OR if user enabled chat speech
         const shouldSpeak = wasVoicePrompt || isChatSpeech;
@@ -8309,6 +8380,9 @@ window.confirmEnableAgenticAndRetry = async function(btn) {
         renderChatSessionsSidebar();
 
         appendMessageElement('assistant', data.reply, data.telemetry, true, null, data.rag_sources, data.active_skills, agenticData, model, data.bake_recommendation);
+        if (data.status === 'waiting_async' && data.job_id) {
+            pollAsyncJobIntoSession(data.job_id, session, model);
+        }
 
         // Phase 5 Jarvis Voice: Auto-Speak Replies ONLY if voice command OR if user enabled chat speech
         const shouldSpeak = wasVoicePrompt || isChatSpeech;
@@ -8522,6 +8596,16 @@ window.toggleModelPickerPopover = async function() {
             await refreshChatModels();
         }
         renderModelPickerPopoverList();
+        const locals = (window.chatModels || []).filter(m => !m.is_cloud);
+        if (locals.length > 0 && typeof window.checkModelTelemetryBakeStatus === 'function') {
+            Promise.all(locals.map(m => window.checkModelTelemetryBakeStatus(m.id || m.name)))
+                .then(() => {
+                    if (popover.style.display === 'block') {
+                        renderModelPickerPopoverList();
+                    }
+                })
+                .catch(() => {});
+        }
     }
 };
 
@@ -8541,9 +8625,11 @@ window.renderModelPickerPopoverList = function() {
         return;
     }
 
+    const bakeMap = window._telemetryBakeStatusMap || {};
     models.forEach(m => {
+        const mKey = m.id || m.name;
         const item = document.createElement('div');
-        const isSelected = (m.name === window.activeChatModel);
+        const isSelected = (m.name === window.activeChatModel || mKey === window.activeChatModel);
         item.style.padding = '8px 12px';
         item.style.display = 'flex';
         item.style.alignItems = 'center';
@@ -8559,19 +8645,39 @@ window.renderModelPickerPopoverList = function() {
         left.style.flexDirection = 'column';
         left.style.gap = '2px';
 
+        const nameRow = document.createElement('div');
+        nameRow.style.display = 'flex';
+        nameRow.style.alignItems = 'center';
+        nameRow.style.gap = '6px';
+
         const nameSpan = document.createElement('span');
         nameSpan.style.fontSize = '0.78rem';
         nameSpan.style.fontWeight = isSelected ? '600' : '400';
         nameSpan.style.color = isSelected ? 'var(--text-primary)' : 'var(--text-secondary)';
         nameSpan.textContent = m.name;
+        nameRow.appendChild(nameSpan);
+
+        const bakeInfo = bakeMap[mKey] || bakeMap[m.name];
+        if (!m.is_cloud && bakeInfo && bakeInfo.ready_to_bake) {
+            const redDot = document.createElement('span');
+            redDot.style.width = '6px';
+            redDot.style.height = '6px';
+            redDot.style.borderRadius = '50%';
+            redDot.style.background = '#ef4444';
+            redDot.style.boxShadow = '0 0 6px rgba(239, 68, 68, 0.75)';
+            redDot.title = `${bakeInfo.new_rescued_count || 0} rescued lessons ready to bake`;
+            nameRow.appendChild(redDot);
+        }
 
         const specSpan = document.createElement('span');
         specSpan.style.fontSize = '0.68rem';
         specSpan.style.fontFamily = 'var(--font-mono)';
         specSpan.style.color = 'var(--text-muted)';
-        specSpan.textContent = `${m.parameter_size || '8B'} • ${m.quantization || 'Q4_K_M'} • ${m.size_gb || 4.5} GB`;
+        specSpan.textContent = m.is_cloud
+            ? 'Frontier Cloud • BYOK'
+            : `${m.parameter_size || '8B'} • ${m.quantization || 'Q4_K_M'} • ${m.size_gb || 4.5} GB`;
 
-        left.appendChild(nameSpan);
+        left.appendChild(nameRow);
         left.appendChild(specSpan);
 
         item.appendChild(left);
@@ -8580,12 +8686,12 @@ window.renderModelPickerPopoverList = function() {
             const check = document.createElement('span');
             check.style.fontSize = '0.75rem';
             check.style.color = '#10b981';
-            check.textContent = '';
+            check.textContent = '✓';
             item.appendChild(check);
         }
 
         item.onclick = () => {
-            selectPromptModel(m.name);
+            selectPromptModel(mKey);
             window.toggleModelPickerPopover();
         };
 
@@ -8600,18 +8706,22 @@ window.selectPromptModel = function(modelName) {
     } catch(e) {}
 
     // Update prompt pill text & specs
+    const modelObj = (window.chatModels || []).find(m => m.id === modelName || m.name === modelName);
     const nameEl = document.getElementById('promptActiveModelName');
-    if (nameEl) nameEl.textContent = modelName;
+    if (nameEl) nameEl.textContent = (modelObj && modelObj.name) || modelName;
 
-    const modelObj = (window.chatModels || []).find(m => m.name === modelName);
     const specsEl = document.getElementById('promptModelSpecsPill');
     if (specsEl && modelObj) {
-        specsEl.textContent = `${modelObj.parameter_size || '8B'} • ${modelObj.quantization || 'Q4_K_M'}`;
+        specsEl.textContent = modelObj.is_cloud
+            ? 'Cloud • BYOK'
+            : `${modelObj.parameter_size || '8B'} • ${modelObj.quantization || 'Q4_K_M'}`;
     }
 
     const badge = document.getElementById('chatModelDetailsBadge');
     if (badge && modelObj) {
-        badge.textContent = `${modelObj.parameter_size} • ${modelObj.quantization} • ${modelObj.size_gb} GB`;
+        badge.textContent = modelObj.is_cloud
+            ? 'Frontier Cloud • BYOK Encrypted'
+            : `${modelObj.parameter_size} • ${modelObj.quantization} • ${modelObj.size_gb} GB`;
     }
 
     // Keep hidden select in sync
@@ -8620,6 +8730,166 @@ window.selectPromptModel = function(modelName) {
 
     if (typeof window.refreshComputeTierBadge === 'function') {
         window.refreshComputeTierBadge(modelName);
+    }
+    if (typeof _renderActiveTelemetryBakeUI === 'function') {
+        const cached = (window._telemetryBakeStatusMap && window._telemetryBakeStatusMap[modelName]) || null;
+        _renderActiveTelemetryBakeUI(modelName, cached);
+    }
+    if (typeof window.checkModelTelemetryBakeStatus === 'function') {
+        window.checkModelTelemetryBakeStatus(modelName);
+    }
+};
+
+window._telemetryBakeStatusMap = window._telemetryBakeStatusMap || {};
+window._dismissedBakeCounts = window._dismissedBakeCounts || {};
+
+function _renderActiveTelemetryBakeUI(modelName, status) {
+    const dotEl = document.getElementById('promptModelBakeDot');
+    const bannerEl = document.getElementById('modelBakeReadyBanner');
+    const bannerText = document.getElementById('modelBakeReadyText');
+
+    const active = window.activeChatModel || document.getElementById('chatModelSelect')?.value || '';
+    const isCurrent = !modelName || active === modelName;
+    if (!isCurrent) return;
+
+    const showDot = Boolean(status && status.eligible && status.ready_to_bake);
+    if (dotEl) {
+        dotEl.style.display = showDot ? 'inline-block' : 'none';
+    }
+
+    if (!bannerEl) return;
+    if (!showDot) {
+        bannerEl.style.display = 'none';
+        return;
+    }
+
+    const cnt = Number(status.new_rescued_count || 0);
+    if (window._dismissedBakeCounts[modelName] === cnt) {
+        bannerEl.style.display = 'none';
+        return;
+    }
+
+    if (bannerText) {
+        const displayModel = status.model_name || modelName;
+        const kindLabel = status.has_persona_config ? 'saved persona upgrade' : 'QLoRA Forge hardening';
+        bannerText.textContent = `${displayModel} has ${cnt} new rescued lessons ready for ${kindLabel}.`;
+    }
+    bannerEl.style.display = 'flex';
+}
+
+window.checkModelTelemetryBakeStatus = async function(explicitModel = null) {
+    const modelName = explicitModel || window.activeChatModel || document.getElementById('chatModelSelect')?.value || '';
+    if (!modelName) {
+        _renderActiveTelemetryBakeUI('', null);
+        return null;
+    }
+    try {
+        const res = await fetch(`/api/voice/telemetry/bake-status?model=${encodeURIComponent(modelName)}`);
+        if (!res.ok) return null;
+        const data = await res.json();
+        window._telemetryBakeStatusMap[modelName] = data;
+        if ((window.activeChatModel || '') === modelName) {
+            window._activeBakeStatus = data;
+            _renderActiveTelemetryBakeUI(modelName, data);
+        }
+        return data;
+    } catch (e) {
+        return null;
+    }
+};
+
+window.dismissTelemetryBakeBanner = function() {
+    const modelName = window.activeChatModel || document.getElementById('chatModelSelect')?.value || '';
+    const status = (modelName && window._telemetryBakeStatusMap[modelName]) || window._activeBakeStatus;
+    if (modelName && status) {
+        window._dismissedBakeCounts[modelName] = Number(status.new_rescued_count || 0);
+    }
+    const bannerEl = document.getElementById('modelBakeReadyBanner');
+    if (bannerEl) bannerEl.style.display = 'none';
+};
+
+window.triggerTelemetryBakeNow = async function() {
+    const modelName = window.activeChatModel || document.getElementById('chatModelSelect')?.value || '';
+    if (!modelName) return;
+
+    const btn = document.getElementById('btnBakeNowBanner');
+    const origText = btn ? btn.textContent : 'Bake Now';
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Checking...';
+    }
+
+    try {
+        const status = (await window.checkModelTelemetryBakeStatus(modelName)) || window._telemetryBakeStatusMap[modelName] || {};
+        if (!status.eligible) {
+            _renderActiveTelemetryBakeUI(modelName, status);
+            return;
+        }
+
+        if (status.has_persona_config) {
+            if (btn) btn.textContent = 'Packaging QLoRA...';
+            const res = await fetch('/api/llm/persona/upgrade_from_telemetry', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ model_name: modelName, mode: 'bundle' }),
+            });
+            const data = await res.json();
+            if (!res.ok || (data.status !== 'packaged' && data.status !== 'success')) {
+                throw new Error(data.detail || data.message || 'Telemetry QLoRA upgrade failed');
+            }
+
+            // Clear watermark state locally without leaving the active chat
+            const cleared = { ...status, ready_to_bake: false, new_rescued_count: 0 };
+            window._telemetryBakeStatusMap[modelName] = cleared;
+            window._activeBakeStatus = cleared;
+            _renderActiveTelemetryBakeUI(modelName, cleared);
+
+            if (data.download_url) {
+                const dlLink = document.createElement('a');
+                dlLink.href = data.download_url;
+                dlLink.download = data.zip_filename || '';
+                dlLink.style.display = 'none';
+                document.body.appendChild(dlLink);
+                dlLink.click();
+                dlLink.remove();
+            }
+
+            const notice = `Telemetry QLoRA upgrade packaged for **${modelName}** (rebased cleanly from original \`${data.rebased_from_base_model || modelName}\` with **${data.fresh_telemetry_count || 0}** fresh lessons, ${data.sample_count || 0} total pairs). Bundle \`${data.zip_filename || ''}\` downloaded; red dot cleared.`;
+            const activeSess = typeof getActiveSession === 'function' ? getActiveSession() : null;
+            if (activeSess) {
+                const msg = { role: 'assistant', content: notice, model_used: modelName, telemetry: null };
+                activeSess.messages.push(msg);
+                saveChatSessions();
+                if (typeof appendMessageElement === 'function') {
+                    appendMessageElement('assistant', notice, null, true, null, null, null, null, modelName, null);
+                }
+            }
+            return;
+        }
+
+        // Unbaked raw small local model -> pre-fill Persona Forge
+        const baseClean = modelName.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '') || 'custom';
+        const suggestedName = baseClean.endsWith('-jarvis') ? baseClean : `${baseClean}-jarvis`;
+        const cnt = Number(status.new_rescued_count || 0);
+        if (typeof window.openPersonaForgeWithConfig === 'function') {
+            window.openPersonaForgeWithConfig({
+                base_model: modelName,
+                agent_name: suggestedName,
+                role_mandate: 'Jarvis Executive & Autonomous Coding Assistant',
+                bake_harness_rules: true,
+                banner_message: `${modelName} has ${cnt} rescued lessons ready. Customize personality below or click Kaggle Cloud / Cloud Bundle (.zip) to bake on clean base weights.`,
+            });
+        }
+    } catch (err) {
+        const bannerText = document.getElementById('modelBakeReadyText');
+        if (bannerText) {
+            bannerText.textContent = `Bake failed: ${err.message || err}`;
+        }
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = origText;
+        }
     }
 };
 

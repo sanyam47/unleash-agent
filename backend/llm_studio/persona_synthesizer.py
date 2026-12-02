@@ -31,6 +31,8 @@ def synthesize_persona_training_dataset(
     verbosity: int = 30,
     target_samples: int = 25,
     bake_harness_rules: bool = True,
+    model_name: Optional[str] = None,
+    telemetry_since_ts: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Dynamically synthesizes a structured JSONL dataset tailored for QLoRA fine-tuning.
@@ -194,7 +196,11 @@ def synthesize_persona_training_dataset(
             from backend.core.jarvis_executive import build_jarvis_qlora_routing_scenarios
             # ~20-25% of total combined samples regardless of whether domains padded expanded_scenarios
             harness_budget = max(2, min(10, round(len(final_scenarios) * 0.30)))
-            harness_scenarios = build_jarvis_qlora_routing_scenarios(max_samples=harness_budget)
+            harness_scenarios = build_jarvis_qlora_routing_scenarios(
+                max_samples=harness_budget,
+                model_name=model_name,
+                since_ts=telemetry_since_ts,
+            )
         except Exception:
             harness_scenarios = []
 

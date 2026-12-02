@@ -299,6 +299,12 @@
                     </div>
                 </div>
 
+                <!-- Auto-filled notice banner when arriving from Chat Arena [Bake Now] -->
+                <div id="personaUpgradeBanner" style="display: none; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; margin-bottom: 16px; background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.28); border-radius: 8px; font-size: 0.8rem; color: var(--text-primary);">
+                    <span id="personaUpgradeBannerText">Telemetry upgrade ready — pre-filled with base weights and Jarvis Harness Rules.</span>
+                    <button type="button" onclick="const b = document.getElementById('personaUpgradeBanner'); if (b) b.style.display='none';" class="btn-quiet" style="padding: 2px 8px; font-size: 0.78rem; color: var(--text-muted);">×</button>
+                </div>
+
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; margin-bottom: 20px;">
                     <!-- Pillar 1: Identity & Designation Core -->
                     <div class="card" style="padding: 20px; border-radius: var(--radius-lg);">
@@ -1576,6 +1582,20 @@
                         </div>
                     </div>
 
+                    <!-- Telemetry QLoRA Bake Banner (shown only when selected <=8B local model hits lesson threshold) -->
+                    <div id="modelBakeReadyBanner" style="display: none; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 18px; background: rgba(239, 68, 68, 0.08); border-bottom: 1px solid rgba(239, 68, 68, 0.28); font-size: 0.78rem; color: var(--text-primary);">
+                        <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
+                            <span style="width: 7px; height: 7px; border-radius: 50%; background: #ef4444; flex-shrink: 0;"></span>
+                            <span id="modelBakeReadyText" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+                            <button type="button" id="btnBakeNowBanner" onclick="triggerTelemetryBakeNow()" class="btn-primary-quiet" style="padding: 4px 12px; font-size: 0.75rem; font-weight: 600; background: #ef4444; color: #ffffff; border: none; border-radius: 6px; cursor: pointer;">
+                                Bake Now
+                            </button>
+                            <button type="button" onclick="dismissTelemetryBakeBanner()" class="btn-quiet" style="padding: 2px 6px; font-size: 0.85rem; color: var(--text-muted);" title="Dismiss until more lessons arrive">×</button>
+                        </div>
+                    </div>
+
                     <!-- Thread Messages -->
                     <div id="chatMessagesThread" class="chat-thread">
                         <!-- Populated dynamically via script_v2.js -->
@@ -1635,6 +1655,7 @@
                                         <button type="button" id="btnModelPickerPill" onclick="toggleModelPickerPopover()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,0.03); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: 6px;" title="Switch model for the next prompt">
                                             <span style="width: 5px; height: 5px; border-radius: 50%; background: #10b981; opacity: 0.85;"></span>
                                             <span id="promptActiveModelName">dolphin3:latest</span>
+                                            <span id="promptModelBakeDot" title="New QLoRA telemetry lessons ready to bake" style="display: none; width: 6px; height: 6px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 6px rgba(239, 68, 68, 0.75); flex-shrink: 0;"></span>
                                             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
                                         </button>
 
@@ -5676,7 +5697,7 @@ async function handleCustomVoiceUpload(event) {
         });
 
         const data = await res.json();
-        if (res.ok && data.status === 'success') {
+        if (res.ok && (data.status === 'packaged' || data.status === 'success')) {
             if (statusEl) {
                 statusEl.textContent = `Saved ${data.filename}!`;
                 statusEl.style.color = '#10b981';
@@ -5726,16 +5747,84 @@ async function initPersonaForge() {
             const data = await res.json();
             const select = document.getElementById('forgeBaseModelSelect');
             if (select && data.models) {
-                const currentVal = select.value;
-                const options = data.models.map(m => `<option value="${m.name}">${m.name} (${m.size_gb ? m.size_gb.toFixed(1) + 'GB' : 'Local'})</option>`).join('');
+                const desiredVal = window._pendingPersonaForgeBaseModel || select.value;
+                const localOnly = data.models.filter(m => !m.is_cloud);
+                const listToUse = localOnly.length > 0 ? localOnly : data.models;
+                const options = listToUse.map(m => `<option value="${m.name}">${m.name} (${m.size_gb ? m.size_gb.toFixed(1) + 'GB' : 'Local'})</option>`).join('');
                 select.innerHTML = options;
-                if (currentVal) select.value = currentVal;
+                if (desiredVal) {
+                    if (!Array.from(select.options).some(o => o.value === desiredVal)) {
+                        const extra = document.createElement('option');
+                        extra.value = desiredVal;
+                        extra.textContent = desiredVal;
+                        select.appendChild(extra);
+                    }
+                    select.value = desiredVal;
+                }
+                window._pendingPersonaForgeBaseModel = null;
             }
         }
     } catch(e) {
         console.warn('Failed to load Ollama models for Persona Forge:', e);
     }
 }
+
+window.openPersonaForgeWithConfig = function(cfg = {}) {
+    const baseModel = cfg.base_model || cfg.model_name || 'qwen2.5:1.5b';
+    window._pendingPersonaForgeBaseModel = baseModel;
+
+    if (typeof window.switchAppTab === 'function') {
+        window.switchAppTab('train-section');
+    }
+    if (typeof switchTrainSubTab === 'function') {
+        switchTrainSubTab('persona');
+    }
+
+    const setVal = (id, val) => {
+        const el = document.getElementById(id);
+        if (el && val !== undefined && val !== null) el.value = val;
+    };
+
+    if (cfg.agent_name !== undefined) setVal('forgeAgentName', cfg.agent_name);
+    if (cfg.role_mandate !== undefined) setVal('forgeRoleMandate', cfg.role_mandate);
+    if (cfg.user_addressing !== undefined) setVal('forgeAddressing', cfg.user_addressing);
+    if (cfg.creator !== undefined) setVal('forgeCreator', cfg.creator);
+    if (cfg.core_directive !== undefined) setVal('forgeCoreDirective', cfg.core_directive);
+    if (cfg.pushback_rule !== undefined) setVal('forgePushbackRule', cfg.pushback_rule);
+    if (cfg.sarcasm_level !== undefined) setVal('sliderSarcasm', cfg.sarcasm_level);
+    if (cfg.autonomy_level !== undefined) setVal('sliderAutonomy', cfg.autonomy_level);
+    if (cfg.calm_under_fire !== undefined) setVal('sliderCalm', cfg.calm_under_fire);
+    if (cfg.verbosity !== undefined) setVal('sliderVerbosity', cfg.verbosity);
+    if (cfg.internet_voice !== undefined) setVal('forgeInternetVoiceSelect', cfg.internet_voice || 'none');
+    if (cfg.fallback_voice !== undefined) setVal('forgeFallbackVoiceSelect', cfg.fallback_voice || 'default');
+    if (Array.isArray(cfg.specialist_domains)) {
+        personaDomainTags = [...cfg.specialist_domains];
+        renderPersonaDomainChips();
+    }
+
+    const chk = document.getElementById('chkBakeHarnessRules');
+    if (chk) chk.checked = (cfg.bake_harness_rules !== undefined) ? Boolean(cfg.bake_harness_rules) : true;
+
+    const sel = document.getElementById('forgeBaseModelSelect');
+    if (sel && baseModel) {
+        if (!Array.from(sel.options).some(o => o.value === baseModel)) {
+            const opt = document.createElement('option');
+            opt.value = baseModel;
+            opt.textContent = baseModel;
+            sel.appendChild(opt);
+        }
+        sel.value = baseModel;
+    }
+
+    updatePersonaDialLabels();
+
+    const banner = document.getElementById('personaUpgradeBanner');
+    const bannerTxt = document.getElementById('personaUpgradeBannerText');
+    if (banner && cfg.banner_message) {
+        if (bannerTxt) bannerTxt.textContent = cfg.banner_message;
+        banner.style.display = 'flex';
+    }
+};
 
 function buildPersonaForgePayload({ defaultName = 'Custom Agent', defaultAddressing = '', defaultCreator = '', includeVoiceAndBase = false, targetSamples = null } = {}) {
     const chkHarness = document.getElementById('chkBakeHarnessRules');
@@ -5786,7 +5875,7 @@ async function synthesizePersonaDataset() {
             body: JSON.stringify(payload)
         });
         const data = await res.json();
-        if (res.ok && data.status === 'success') {
+        if (res.ok && (data.status === 'packaged' || data.status === 'success')) {
             if (consoleBox) {
                 consoleBox.innerHTML += `
                     <div style="color: #10b981; font-weight: 600; margin-top: 8px;">
@@ -5825,6 +5914,7 @@ async function launchPersonaKaggle() {
         defaultName: 'Jarvis',
         defaultAddressing: 'Sir',
         defaultCreator: 'Sanyam',
+        includeVoiceAndBase: true,
         targetSamples: 30
     });
 
@@ -5837,6 +5927,8 @@ async function launchPersonaKaggle() {
         const data = await res.json();
 
         if (res.ok && (data.status === 'success' || data.status === 'queued')) {
+            window._telemetryBakeStatusMap = {};
+            if (typeof window.checkModelTelemetryBakeStatus === 'function') window.checkModelTelemetryBakeStatus();
             if (consoleBox) {
                 consoleBox.innerHTML += `
                     <div style="color: #38bdf8; font-weight: 600; margin-top: 8px;">
@@ -5893,6 +5985,7 @@ async function packagePersonaCloudBundle() {
         defaultName: 'Jarvis',
         defaultAddressing: 'Sir',
         defaultCreator: 'Sanyam',
+        includeVoiceAndBase: true,
         targetSamples: 30
     });
 
@@ -5903,7 +5996,9 @@ async function packagePersonaCloudBundle() {
             body: JSON.stringify(payload)
         });
         const data = await res.json();
-        if (res.ok && data.status === 'success') {
+        if (res.ok && (data.status === 'packaged' || data.status === 'success')) {
+            window._telemetryBakeStatusMap = {};
+            if (typeof window.checkModelTelemetryBakeStatus === 'function') window.checkModelTelemetryBakeStatus();
             if (consoleBox) {
                 consoleBox.innerHTML += `
                     <div style="color: #10b981; font-weight: 600; margin-top: 6px;">
@@ -5950,6 +6045,9 @@ async function bakePersonaModel() {
         const data = await res.json();
 
         if (res.ok && data.status === 'success') {
+            window._telemetryBakeStatusMap = {};
+            if (typeof window.checkModelTelemetryBakeStatus === 'function') window.checkModelTelemetryBakeStatus();
+            if (window.refreshChatModels && data.model_tag) window.refreshChatModels(data.model_tag);
             if (consoleBox) {
                 consoleBox.innerHTML += `
                     <div style="color: #10b981; font-weight: 600; margin-top: 8px;">

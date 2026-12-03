@@ -51,6 +51,16 @@ def api_list_pty_sessions(project_name: Optional[str] = Query(default=None)):
     return {"status": "success", "count": len(sessions), "sessions": sessions}
 
 
+@router.post("/pty/{project_name}/{session_id}/kill")
+def api_kill_pty_session(project_name: str, session_id: str):
+    """Terminates a running persistent PTY session and its child process tree."""
+    from backend.core.pty_manager import get_pty_manager
+    res = get_pty_manager().kill_session(project_name=project_name, session_id=session_id)
+    if res.get("status") == "error":
+        raise HTTPException(status_code=404, detail=res.get("error") or "PTY session not found.")
+    return res
+
+
 @router.get("/evals")
 def api_list_eval_reports(limit: int = Query(default=20, ge=1, le=100)):
     """Lists recent saved evaluation scorecards from backend/data/evals."""

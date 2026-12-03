@@ -92,7 +92,7 @@ document.addEventListener('DOMContentLoaded', syncTokenSaverPillUI);
 function switchAppTab(tabId) {
     console.log("Switching to tab:", tabId);
     const forgeSections = ['train-section', 'lab-section', 'llm-section', 'synth-section'];
-    const sections = [...forgeSections, 'skills-section', 'chat-section'];
+    const sections = [...forgeSections, 'skills-section', 'chat-section', 'traces-section'];
     sections.forEach(s => {
         const el = document.getElementById(s);
         if (el) el.style.display = (s === tabId) ? 'block' : 'none';
@@ -108,7 +108,8 @@ function switchAppTab(tabId) {
         'llm-section': 'btn-llm',
         'synth-section': 'btn-synth',
         'skills-section': 'btn-skills',
-        'chat-section': 'btn-chat'
+        'chat-section': 'btn-chat',
+        'traces-section': 'btn-traces'
     };
 
     Object.entries(btnMap).forEach(([sec, btnId]) => {
@@ -126,6 +127,7 @@ function switchAppTab(tabId) {
     }
     if (tabId === 'synth-section' && window.initSyntheticStudio) window.initSyntheticStudio();
     if (tabId === 'skills-section' && window.initSkillsStudio) window.initSkillsStudio();
+    if (tabId === 'traces-section' && window.initTracesInspector) window.initTracesInspector();
     if (tabId === 'chat-section') {
         if (!window._chatArenaInitialized) {
             if (window.initChatArena) window.initChatArena();
@@ -9751,5 +9753,167 @@ window.resolveComputeBoundaryChoice = async function(choice) {
         removeTypingIndicator(typingId);
         alert("Failed to cascade execution: " + e.message);
     }
+};
+
+// ============================================================================
+// OBSERVABILITY, PERSISTENT PTY & EVAL INSPECTOR
+// ============================================================================
+function _escapeTraceHtml(str) {
+    return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+window.initTracesInspector = function() {
+    window.refreshTracesInspector();
+};
+
+window.refreshTracesInspector = async function() {
+    const tierEl = document.getElementById('traceFilterTier');
+    const statusEl = document.getElementById('traceFilterStatus');
+    const tier = tierEl ? tierEl.value : '';
+    const status = statusEl ? statusEl.value : '';
+
+    const params = new URLSearchParams({ limit: '40' });
+    if (tier) params.set('tier', tier);
+    if (status) params.set('status', status);
+
+    try {
+        const [sumRes, runsRes, ptyRes, evalRes] = await Promise.all([
+            fetch('/api/traces/summary?days=7').then(r => r.json()).catch(() => ({})),
+            fetch('/api/traces/runs?' + params.toString()).then(r => r.json()).catch(() => ({})),
+            fetch('/api/traces/pty').then(r => r.json()).catch(() => ({})),
+            fetch('/api/traces/evals?limit=15').then(r => r.json()).catch(() => ({})),
+        ]);
+
+        const kpiRuns = document.getElementById('kpiTraceRuns');
+        const kpiSucc = document.getElementById('kpiTraceSuccess');
+        const kpiLat = document.getElementById('kpiTraceLatency');
+        const kpiPty = document.getElementById('kpiTracePtyCount');
+
+        const totalRuns = Number(sumRes.total_runs || 0);
+        const completedRuns = Number(sumRes.completed_runs || 0);
+        const avgDurMs = Number(sumRes.avg_duration_ms || 0);
+        if (kpiRuns) kpiRuns.textContent = String(totalRuns);
+        if (kpiSucc) kpiSucc.textContent = totalRuns > 0 ? `${Math.round((completedRuns / totalRuns) * 100)}%` : '-';
+        if (kpiLat) kpiLat.textContent = avgDurMs > 0 ? `${(avgDurMs / 1000).toFixed(1)}s` : '-';
+        const ptyList = Array.isArray(ptyRes.sessions) ? ptyRes.sessions : [];
+        if (kpiPty) kpiPty.textContent = String(ptyList.filter(s => s.alive).length);
+
+        const runsContainer = document.getElementById('tracesRunsList');
+        const runs = Array.isArray(runsRes.runs) ? runsRes.runs : [];
+        if (runsContainer) {
+            if (!runs.length) {
+                runsContainer.innerHTML = '<div style="font-size: 0.78rem; color: var(--text-muted);">No matching trace runs found.</div>';
+            } else {
+                runsContainer.innerHTML = runs.map(r => {
+                    const stColor = r.status === 'completed' ? '#34d399' : (r.status === 'error' ? '#f87171' : '#fbbf24');
+                    const rid = _escapeTraceHtml(r.run_id);
+                    return `<div onclick="loadTraceRunDetail('${rid}')" style="cursor:pointer; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: rgba(255,255,255,0.02);">
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                            <span style="font-size:0.75rem; font-weight:600; color:var(--text-primary); font-family:var(--font-mono);">${_escapeTraceHtml(r.model || 'unknown')}</span>
+                            <span style="font-size:0.68rem; font-weight:700; color:${stColor}; text-transform:uppercase;">${_escapeTraceHtml(r.status)}</span>
+                        </div>
+                        <div style="font-size:0.72rem; color:var(--text-muted); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${_escapeTraceHtml(r.prompt_preview || r.project_name || rid)}</div>
+                        <div style="font-size:0.68rem; color:var(--text-muted); margin-top:4px; display:flex; gap:10px;">
+                            <span>Tier: ${_escapeTraceHtml(r.harness_tier || '-')}</span>
+                            <span>Steps: ${Number(r.step_count || 0)}</span>
+                            <span>Dur: ${(Number(r.duration_ms || 0) / 1000).toFixed(1)}s</span>
+                        </div>
+                    </div>`;
+                }).join('');
+            }
+        }
+
+        const ptyContainer = document.getElementById('tracesPtyList');
+        if (ptyContainer) {
+            if (!ptyList.length) {
+                ptyContainer.innerHTML = '<div style="font-size: 0.78rem; color: var(--text-muted);">No active or buffered PTY sessions.</div>';
+            } else {
+                ptyContainer.innerHTML = ptyList.map(s => {
+                    const proj = _escapeTraceHtml(s.project_name);
+                    const sid = _escapeTraceHtml(s.session_id);
+                    const badge = s.alive ? '<span style="color:#34d399;">ALIVE</span>' : '<span style="color:var(--text-muted);">EXITED</span>';
+                    return `<div style="padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                        <div style="min-width:0;">
+                            <div style="font-size:0.74rem; font-weight:600; color:var(--text-primary); font-family:var(--font-mono);">${proj} / ${sid} · ${badge}</div>
+                            <div style="font-size:0.7rem; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${_escapeTraceHtml(s.cwd || '')} (pid ${s.pid || '-'})</div>
+                        </div>
+                        <button type="button" onclick="killInspectorPtySession('${proj}', '${sid}')" class="btn-quiet" style="padding:3px 8px; font-size:0.7rem; color:#f87171; border-color:rgba(248,113,113,0.3); cursor:pointer;">Kill</button>
+                    </div>`;
+                }).join('');
+            }
+        }
+
+        const evalContainer = document.getElementById('tracesEvalsList');
+        const reports = Array.isArray(evalRes.reports) ? evalRes.reports : [];
+        if (evalContainer) {
+            if (!reports.length) {
+                evalContainer.innerHTML = '<div style="font-size: 0.78rem; color: var(--text-muted);">No saved eval scorecards found.</div>';
+            } else {
+                evalContainer.innerHTML = reports.map(rep => {
+                    const sm = rep.summary || {};
+                    return `<div style="padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: 8px;">
+                        <div style="display:flex; justify-content:space-between; font-size:0.74rem; font-weight:600; color:var(--text-primary);">
+                            <span>${_escapeTraceHtml(rep.model || rep.file)}</span>
+                            <span style="color:#60a5fa;">pass@1: ${Number(sm.pass_at_1 || 0).toFixed(1)}% (${Number(sm.passed || 0)}/${Number(sm.total || 0)})</span>
+                        </div>
+                        <div style="font-size:0.69rem; color:var(--text-muted); margin-top:2px;">Avg steps: ${sm.avg_steps || '-'} · Avg time: ${sm.avg_time_sec || '-'}s · ${_escapeTraceHtml(rep.file)}</div>
+                    </div>`;
+                }).join('');
+            }
+        }
+    } catch (err) {
+        console.warn('[Traces Inspector]', err);
+    }
+};
+
+window.loadTraceRunDetail = async function(runId) {
+    const idLabel = document.getElementById('traceDetailRunId');
+    const detailEl = document.getElementById('tracesRunDetail');
+    if (idLabel) idLabel.textContent = runId;
+    if (!detailEl) return;
+    detailEl.innerHTML = '<div style="color:var(--text-muted);">Loading trace timeline...</div>';
+
+    try {
+        const data = await fetch('/api/traces/runs/' + encodeURIComponent(runId)).then(r => r.json());
+        const events = Array.isArray(data.events) ? data.events : [];
+        if (!events.length) {
+            detailEl.innerHTML = '<div style="color:var(--text-muted);">No events recorded for this run.</div>';
+            return;
+        }
+        detailEl.innerHTML = events.map(ev => {
+            const kind = ev.event || 'event';
+            let body = '';
+            if (kind === 'file_diff') {
+                body = `<div style="font-weight:600; margin-bottom:4px;">${_escapeTraceHtml(ev.file_path)}</div><pre style="margin:0; padding:8px; background:rgba(0,0,0,0.35); border-radius:6px; overflow-x:auto; font-size:0.7rem;">${_escapeTraceHtml(ev.unified_diff || '')}</pre>`;
+            } else if (kind === 'gate_trigger') {
+                body = `<span style="color:#fbbf24; font-weight:600;">[${_escapeTraceHtml(ev.gate_type)}]</span> ${_escapeTraceHtml(ev.detail || '')}`;
+            } else if (kind === 'run_end') {
+                const chr = ev.cache_hit_rate != null ? ` · Cache hit ${(Number(ev.cache_hit_rate) * 100).toFixed(1)}%` : '';
+                body = `Status: <strong>${_escapeTraceHtml(ev.status)}</strong> · Steps: ${ev.step_count || 0} · Eval tokens: ${ev.total_eval_tokens || 0}${chr}`;
+            } else {
+                const clone = Object.assign({}, ev);
+                delete clone.event;
+                delete clone.ts;
+                body = `<code style="font-size:0.71rem; word-break:break-word;">${_escapeTraceHtml(JSON.stringify(clone).slice(0, 420))}</code>`;
+            }
+            return `<div style="padding:7px 9px; border-bottom:1px solid var(--border-subtle);">
+                <div style="font-size:0.68rem; color:var(--text-muted); font-family:var(--font-mono); margin-bottom:2px;">step ${ev.step ?? '-'} · <strong>${_escapeTraceHtml(kind)}</strong></div>
+                <div>${body}</div>
+            </div>`;
+        }).join('');
+    } catch (err) {
+        detailEl.innerHTML = `<div style="color:#f87171;">Failed to load trace: ${_escapeTraceHtml(err.message)}</div>`;
+    }
+};
+
+window.killInspectorPtySession = async function(proj, sid) {
+    try {
+        await fetch(`/api/traces/pty/${encodeURIComponent(proj)}/${encodeURIComponent(sid)}/kill`, { method: 'POST' });
+    } catch (_) {}
+    window.refreshTracesInspector();
 };
 

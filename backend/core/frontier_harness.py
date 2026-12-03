@@ -683,9 +683,11 @@ def run_frontier_harness(
 
                             is_err_step = tool_res.get("status") == "error" or (isinstance(tool_res.get("exit_code"), int) and tool_res.get("exit_code") != 0)
                             obs_txt = cap_tool_observation(json.dumps(tool_res, indent=2))
-                            if len(recent_action_sigs) >= 3 and len(set(recent_action_sigs[-3:])) == 1:
-                                tracer.record_gate_trigger(step_num, "loop_guard", f"Repeated {c_item['name']} 3 times")
-                                obs_txt += "\n\n[LOOP GUARD]: Repeated the exact same tool call 3 times. Change approach or summarize blocker."
+                            from backend.core.agent_tools import build_loop_guard_nudge
+                            loop_nudge, _, loop_detail = build_loop_guard_nudge(c_item["name"], c_item["arguments"], tool_res, recent_action_sigs)
+                            if loop_nudge:
+                                tracer.record_gate_trigger(step_num, "loop_guard", loop_detail)
+                                obs_txt += loop_nudge
                             elif consecutive_error_count >= 4:
                                 obs_txt += f"\n\n[CONSECUTIVE ERROR GUARD]: {consecutive_error_count} consecutive failures. Re-check paths/args cleanly before acting."
                             elif is_err_step:
@@ -807,10 +809,13 @@ def run_frontier_harness(
                     return _finish(early_exit)
                 is_err_step = tool_res.get("status") == "error" or (isinstance(tool_res.get("exit_code"), int) and tool_res.get("exit_code") != 0)
                 obs_txt = cap_tool_observation(json.dumps(tool_res, indent=2))
-                if len(recent_action_sigs) >= 3 and len(set(recent_action_sigs[-3:])) == 1:
-                    made_forward_progress = False
-                    tracer.record_gate_trigger(step_num, "loop_guard", f"Repeated {action} 3 times")
-                    obs_txt += "\n\n[LOOP GUARD]: Repeated the exact same action 3 times. Change strategy or summarize the blocker."
+                from backend.core.agent_tools import build_loop_guard_nudge
+                loop_nudge, clear_prog, loop_detail = build_loop_guard_nudge(action, args, tool_res, recent_action_sigs)
+                if loop_nudge:
+                    if clear_prog:
+                        made_forward_progress = False
+                    tracer.record_gate_trigger(step_num, "loop_guard", loop_detail)
+                    obs_txt += loop_nudge
                 elif consecutive_error_count >= 4:
                     obs_txt += f"\n\n[CONSECUTIVE ERROR GUARD]: {consecutive_error_count} consecutive failures. Re-check arguments carefully."
                 elif is_err_step:

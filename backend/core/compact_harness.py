@@ -600,10 +600,13 @@ def run_compact_harness(
 
                 recent_action_sigs.append(f"{action}:{json.dumps(args, sort_keys=True)}")
                 obs_txt = cap_tool_observation(json.dumps(t_res, indent=2), max_chars=obs_char_cap)
-                if len(recent_action_sigs) >= 3 and len(set(recent_action_sigs[-3:])) == 1:
-                    made_forward_progress = False
-                    tracer.record_gate_trigger(step_num, "loop_guard", f"Repeated {action} 3 times")
-                    obs_txt += "\n\n[LOOP GUARD]: Repeated exact same tool call 3 times. Change arguments or finish cleanly."
+                from backend.core.agent_tools import build_loop_guard_nudge
+                loop_nudge, clear_prog, loop_detail = build_loop_guard_nudge(action, args, t_res, recent_action_sigs)
+                if loop_nudge:
+                    if clear_prog:
+                        made_forward_progress = False
+                    tracer.record_gate_trigger(step_num, "loop_guard", loop_detail)
+                    obs_txt += loop_nudge
                 elif same_error_streak >= 3:
                     obs_txt += "\n\n[DIAGNOSTIC SELF-REPAIR]: Same error repeated 3 times. Re-read target lines or stop cleanly."
                 elif consecutive_error_count >= 4:

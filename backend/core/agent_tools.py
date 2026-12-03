@@ -2160,6 +2160,102 @@ def merge_worktree_results(git_repo_root: Path, wt_results: List[Dict[str, Any]]
     return final_results, conflicts, auto_merged
 
 
+def build_loop_guard_nudge(
+    action: str,
+    args: Optional[Dict[str, Any]],
+    result: Optional[Dict[str, Any]],
+    recent_action_sigs: List[str],
+) -> Tuple[str, bool, str]:
+    """
+    Checks consecutive duplicate tool calls and builds actionable recovery guidance.
+    - Triggers file-aware recovery on the 2nd identical read-only call (`list_dir`, `read_file`, etc.).
+    - Triggers stronger 3-strike stall warning on >=3 identical calls of any tool.
+    Returns `(nudge_text, should_clear_forward_progress, gate_detail)`.
+    """
+    if not recent_action_sigs:
+        return "", False, ""
+
+    tail_sig = recent_action_sigs[-1]
+    repeat_count = 0
+    for sig in reversed(recent_action_sigs):
+        if sig == tail_sig:
+            repeat_count += 1
+        else:
+            break
+
+    read_discovery_tools = {
+        "list_dir",
+        "list_project_files",
+        "read_file",
+        "read_project_file",
+        "search_files",
+        "find_files",
+        "find_symbol_references",
+        "get_repo_map",
+    }
+
+    if repeat_count >= 3:
+        return (
+            f"\n\n[LOOP GUARD]: Repeated exact same tool call (`{action}`) {repeat_count} times. Change file/arguments or summarize the blocker.",
+            True,
+            f"Repeated {action} {repeat_count} times",
+        )
+
+    if repeat_count == 2 and action in read_discovery_tools:
+        args_d = args if isinstance(args, dict) else {}
+        res_d = result if isinstance(result, dict) else {}
+
+        if action in ("list_dir", "list_project_files"):
+            dir_arg = str(args_d.get("dir_path") or args_d.get("path") or ".").strip() or "."
+            raw_items = res_d.get("items") or res_d.get("files") or []
+            ignored = {"__pycache__", ".git", ".venv", "venv", "node_modules", ".pytest_cache"}
+            candidates: List[str] = []
+            for it in raw_items:
+                if isinstance(it, dict):
+                    name = str(it.get("path") or it.get("name") or "").strip()
+                    kind = str(it.get("type") or "").lower()
+                    if not name or name.rstrip("/\\") in ignored:
+                        continue
+                    label = f"{name}/" if kind == "dir" and not name.endswith(("/", "\\")) else name
+                    candidates.append(label)
+                elif isinstance(it, str):
+                    nm = it.strip()
+                    if nm and nm.rstrip("/\\") not in ignored:
+                        candidates.append(nm)
+                if len(candidates) >= 6:
+                    break
+            hint = f" and saw [{', '.join(candidates)}]" if candidates else ""
+            return (
+                f"\n\n[LOOP GUARD]: You already listed '{dir_arg}' twice{hint}. Do NOT call `{action}` again; call `read_file` or `find_symbol_references` on one of those files next.",
+                True,
+                f"Repeated {action}('{dir_arg}') 2 times",
+            )
+
+        if action in ("read_file", "read_project_file"):
+            fp = str(args_d.get("file_path") or args_d.get("path") or "").strip() or "that file"
+            return (
+                f"\n\n[LOOP GUARD]: You already read '{fp}' twice with identical arguments. Apply your change with `edit_file`/`write_file`, inspect another file, or run `run_command` next.",
+                True,
+                f"Repeated {action}('{fp}') 2 times",
+            )
+
+        if action in ("search_files", "find_files", "find_symbol_references"):
+            q = str(args_d.get("symbol") or args_d.get("query") or args_d.get("name_pattern") or "").strip()
+            return (
+                f"\n\n[LOOP GUARD]: You ran identical `{action}` twice ({q[:60]}). Open a matched file via `read_file` or try a different query.",
+                True,
+                f"Repeated {action} 2 times",
+            )
+
+        return (
+            f"\n\n[LOOP GUARD]: You called `{action}` twice with identical arguments. Inspect a specific file or edit next.",
+            True,
+            f"Repeated {action} 2 times",
+        )
+
+    return "", False, ""
+
+
 def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
     """Dispatches a parsed tool call to its safe execution handler."""
     project_name = context.get("project_name", "default_project")

@@ -69,6 +69,9 @@
         <button id="btn-skills" class="tab-btn" style="white-space: nowrap;" onclick="switchAppTab('skills-section')">
             Skills &amp; MCP
         </button>
+        <button id="btn-traces" class="tab-btn" style="white-space: nowrap;" onclick="switchAppTab('traces-section')">
+            Traces &amp; PTY
+        </button>
     </nav>
 
     <!-- Right Engine & Studio Controls -->
@@ -2317,6 +2320,91 @@
                             <span style="font-size: 0.72rem; color: var(--text-muted);">Offline local runtime · RTX 3050 · Vision & Multimodal enabled</span>
                             <span id="chatLastTelemetry" style="font-size: 0.75rem; color: var(--accent-text); font-weight: bold;"></span>
                         </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ============================================== -->
+        <!-- SECTION: TRACES, PTY & EVALS INSPECTOR         -->
+        <!-- ============================================== -->
+        <section id="traces-section" style="display: none; padding: 20px 24px; max-width: 1340px; margin: 0 auto;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 10px;">
+                <div>
+                    <h2 style="margin: 0; font-size: 1.1rem; font-weight: 700; color: var(--text-primary);">Observability, Persistent PTY &amp; Eval Inspector</h2>
+                    <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 2px;">Replay RunTracer timelines, unified file diffs, cache hit telemetry, active PTY shells, and live eval scorecards.</div>
+                </div>
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <select id="traceFilterTier" onchange="refreshTracesInspector()" style="padding: 6px 10px; font-size: 0.78rem; background: var(--input-bg); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: 6px;">
+                        <option value="">All Tiers</option>
+                        <option value="frontier">Frontier</option>
+                        <option value="balanced">Balanced</option>
+                        <option value="compact">Compact</option>
+                    </select>
+                    <select id="traceFilterStatus" onchange="refreshTracesInspector()" style="padding: 6px 10px; font-size: 0.78rem; background: var(--input-bg); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: 6px;">
+                        <option value="">All Statuses</option>
+                        <option value="completed">Completed</option>
+                        <option value="error">Error</option>
+                        <option value="waiting_approval">Waiting Approval</option>
+                        <option value="waiting_async">Waiting Async</option>
+                    </select>
+                    <button type="button" onclick="refreshTracesInspector()" class="btn-primary-quiet" style="padding: 6px 14px; font-size: 0.78rem; border-radius: 6px; cursor: pointer;">Refresh</button>
+                </div>
+            </div>
+
+            <!-- Summary KPI Cards -->
+            <div id="tracesSummaryCards" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 16px;">
+                <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 12px 14px;">
+                    <div style="font-size: 0.7rem; color: var(--text-muted); text-transform: uppercase;">Runs (7d)</div>
+                    <div id="kpiTraceRuns" style="font-size: 1.25rem; font-weight: 700; color: var(--text-primary); margin-top: 2px;">-</div>
+                </div>
+                <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 12px 14px;">
+                    <div style="font-size: 0.7rem; color: var(--text-muted); text-transform: uppercase;">Completion Rate</div>
+                    <div id="kpiTraceSuccess" style="font-size: 1.25rem; font-weight: 700; color: #34d399; margin-top: 2px;">-</div>
+                </div>
+                <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 12px 14px;">
+                    <div style="font-size: 0.7rem; color: var(--text-muted); text-transform: uppercase;">Avg Latency</div>
+                    <div id="kpiTraceLatency" style="font-size: 1.25rem; font-weight: 700; color: var(--text-primary); margin-top: 2px;">-</div>
+                </div>
+                <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 12px 14px;">
+                    <div style="font-size: 0.7rem; color: var(--text-muted); text-transform: uppercase;">Active PTY Sessions</div>
+                    <div id="kpiTracePtyCount" style="font-size: 1.25rem; font-weight: 700; color: #60a5fa; margin-top: 2px;">-</div>
+                </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: minmax(340px, 1.05fr) minmax(360px, 1.25fr); gap: 14px; align-items: start;">
+                <!-- Left Column: Runs, Active PTYs & Evals -->
+                <div style="display: flex; flex-direction: column; gap: 14px;">
+                    <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px;">
+                        <div style="font-size: 0.85rem; font-weight: 600; color: var(--text-primary); margin-bottom: 10px;">Recent Execution Traces</div>
+                        <div id="tracesRunsList" style="display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow-y: auto;">
+                            <div style="font-size: 0.78rem; color: var(--text-muted);">Open Traces tab to load runs...</div>
+                        </div>
+                    </div>
+
+                    <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px;">
+                        <div style="font-size: 0.85rem; font-weight: 600; color: var(--text-primary); margin-bottom: 10px;">Persistent PTY Sessions</div>
+                        <div id="tracesPtyList" style="display: flex; flex-direction: column; gap: 6px; max-height: 190px; overflow-y: auto;">
+                            <div style="font-size: 0.78rem; color: var(--text-muted);">No active PTY sessions.</div>
+                        </div>
+                    </div>
+
+                    <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px;">
+                        <div style="font-size: 0.85rem; font-weight: 600; color: var(--text-primary); margin-bottom: 10px;">Live Eval Scorecards</div>
+                        <div id="tracesEvalsList" style="display: flex; flex-direction: column; gap: 6px; max-height: 190px; overflow-y: auto;">
+                            <div style="font-size: 0.78rem; color: var(--text-muted);">No saved eval reports found.</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Right Column: Run Replay Timeline & Unified Diffs -->
+                <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px; min-height: 560px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                        <div style="font-size: 0.85rem; font-weight: 600; color: var(--text-primary);">Run Replay &amp; Unified Diffs</div>
+                        <span id="traceDetailRunId" style="font-size: 0.72rem; color: var(--text-muted); font-family: var(--font-mono);"></span>
+                    </div>
+                    <div id="tracesRunDetail" style="font-size: 0.78rem; color: var(--text-secondary); max-height: 680px; overflow-y: auto;">
+                        Select a run on the left to inspect its LLM/tool timeline, gate triggers (`verification`, `loop_guard`, `pre_tool_hook`, `stop_hook`), and unified diffs.
                     </div>
                 </div>
             </div>

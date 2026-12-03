@@ -9,7 +9,7 @@ from backend.core.router import interpret_intent
 from backend.db.database import engine, Base, get_db
 from backend.db.models import Job
 from backend.workers.tasks import run_auto_train_pipeline, run_manual_train_pipeline
-from backend.api import lab_router, llm_studio_router, chat_router, skills_router, voice_router, memory_router, daemon_router
+from backend.api import lab_router, llm_studio_router, chat_router, skills_router, voice_router, memory_router, daemon_router, traces_router
 from backend.core.paths import FRONTEND_DIR
 import os
 import shutil
@@ -54,6 +54,7 @@ app.include_router(skills_router.router)
 app.include_router(voice_router.router, prefix="/api/voice")
 app.include_router(memory_router.router, prefix="/api/memory")
 app.include_router(daemon_router.router)
+app.include_router(traces_router.router)
 
 
 @app.get("/api/system/telemetry")

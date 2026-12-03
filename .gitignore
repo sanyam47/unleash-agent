@@ -58,6 +58,8 @@ backend/data/restored_sessions_backup.json
 backend/data/.vault_master.key
 backend/data/vault.enc
 backend/data/user_memory.json
+backend/data/traces/
+backend/data/evals/
 backend/data/snapshots/
 test_out/
 

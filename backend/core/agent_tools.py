@@ -1232,6 +1232,19 @@ def edit_project_file(
                     rep_block = replacement if replacement.endswith("\n") else replacement + "\n"
                     new_content = "".join(orig_lines[:matched_start]) + rep_block + "".join(orig_lines[matched_end:])
 
+        # Pass 4: Strip accidental read_file line-number prefixes (e.g. "4:   \"debug\": True,")
+        if new_content is None and re.search(r"^\s*\d+:\s?", target, flags=re.MULTILINE):
+            stripped_target = re.sub(r"(?m)^\s*\d+:\s?", "", target).strip("\n")
+            stripped_rep = re.sub(r"(?m)^\s*\d+:\s?", "", replacement).strip("\n")
+            if stripped_target:
+                normalized_orig = original_content.replace("\r\n", "\n")
+                normalized_st = stripped_target.replace("\r\n", "\n")
+                normalized_sr = stripped_rep.replace("\r\n", "\n")
+                if normalized_st in normalized_orig:
+                    occurrences = normalized_orig.count(normalized_st)
+                    count_to_rep = occurrences if replace_all else 1
+                    new_content = normalized_orig.replace(normalized_st, normalized_sr, count_to_rep)
+
         if new_content is None:
             return {
                 "status": "error",
@@ -1239,6 +1252,7 @@ def edit_project_file(
                 "hint": "Inspect the file first with 'read_project_file' to copy the exact lines to replace."
             }
 
+        json_repair_warning: Optional[str] = None
         # Multi-language Syntax Validation Gates
         ext = target_path.suffix.lower()
         if ext == ".js":
@@ -1262,10 +1276,19 @@ def edit_project_file(
                 import json
                 json.loads(new_content)
             except Exception as je:
-                return {
-                    "status": "error",
-                    "error": f"JSON syntax validation failed after edit in '{file_path}': {je}"
-                }
+                was_valid_json = False
+                try:
+                    import json as _json_check
+                    _json_check.loads(original_content)
+                    was_valid_json = True
+                except Exception:
+                    was_valid_json = False
+                if was_valid_json:
+                    return {
+                        "status": "error",
+                        "error": f"JSON syntax validation failed after edit in '{file_path}': {je}"
+                    }
+                json_repair_warning = f"JSON still has remaining syntax error ({je}); fix the remaining line(s) next."
 
         # Secret Scrubber: Redact any accidental secrets in replacement
         try:
@@ -1281,7 +1304,7 @@ def edit_project_file(
         
         orig_line_cnt = len(target.splitlines())
         rep_line_cnt = len(replacement.splitlines())
-        return {
+        res_payload: Dict[str, Any] = {
             "status": "success",
             "file": file_path,
             "bytes_written": len(new_content),
@@ -1290,6 +1313,9 @@ def edit_project_file(
             "occurrences_replaced": occurrences,
             "message": f"Successfully applied surgical edit to '{file_path}' (-{orig_line_cnt}/+{rep_line_cnt} lines)"
         }
+        if json_repair_warning:
+            res_payload["warning"] = json_repair_warning
+        return res_payload
     except Exception as e:
         return {"status": "error", "error": f"Failed to edit file '{file_path}': {str(e)}"}
 

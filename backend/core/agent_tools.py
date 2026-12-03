@@ -2,6 +2,8 @@ import os
 import re
 import json
 import subprocess
+import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
@@ -12,44 +14,89 @@ PROJECTS_ROOT.mkdir(parents=True, exist_ok=True)
 
 # Persistent registry mapping project_name -> custom workspace directory (Path)
 _CUSTOM_WORKSPACE_REGISTRY: Dict[str, Path] = {}
+_WORKSPACE_REGISTRY_LOCK = threading.Lock()
+
 
 def get_workspace_registry_file() -> Path:
     return Path(__file__).resolve().parent.parent / "data" / "workspace_registry.json"
 
+
+def _read_registry_dict_safe(reg_file: Path) -> Dict[str, str]:
+    if not reg_file.exists():
+        return {}
+    raw = reg_file.read_text(encoding="utf-8", errors="replace").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return dict(parsed) if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError:
+        # Auto-salvage first valid JSON object if a prior non-atomic write left trailing bytes
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(raw)
+            if isinstance(obj, dict):
+                return {str(k): str(v) for k, v in obj.items()}
+        except Exception:
+            pass
+    return {}
+
+
+def _write_registry_dict_atomic(reg_file: Path, data: Dict[str, str]) -> None:
+    reg_file.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".ws_reg_", suffix=".tmp", dir=str(reg_file.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except Exception:
+                pass
+        os.replace(tmp_name, str(reg_file))
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except Exception:
+            pass
+        raise
+
+
 def _load_workspace_registry():
     global _CUSTOM_WORKSPACE_REGISTRY
     reg_file = get_workspace_registry_file()
-    if reg_file.exists():
+    with _WORKSPACE_REGISTRY_LOCK:
         try:
-            with open(reg_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                for k, v in data.items():
-                    _CUSTOM_WORKSPACE_REGISTRY[k] = Path(v).resolve()
+            data = _read_registry_dict_safe(reg_file)
+            for k, v in data.items():
+                _CUSTOM_WORKSPACE_REGISTRY[k] = Path(v).resolve()
+            if reg_file.exists() and data:
+                # Heal any legacy trailing-junk JSON automatically once on load
+                try:
+                    json.loads(reg_file.read_text(encoding="utf-8", errors="replace"))
+                except json.JSONDecodeError:
+                    _write_registry_dict_atomic(reg_file, data)
         except Exception:
             pass
 
+
 def register_custom_workspace(project_name: str, custom_dir: Path):
-    """Registers a persistent custom OS directory for a project/chat session."""
+    """Registers a persistent custom OS directory for a project/chat session (thread-safe, atomic)."""
     global _CUSTOM_WORKSPACE_REGISTRY
     clean_proj = sanitize_project_name(project_name)
     resolved = Path(custom_dir).resolve()
     if resolved.exists() and resolved.is_file():
         resolved = resolved.parent
     resolved.mkdir(parents=True, exist_ok=True)
-    _CUSTOM_WORKSPACE_REGISTRY[clean_proj] = resolved
-    
-    # Persist to disk so it remembers across restarts
+
     reg_file = get_workspace_registry_file()
-    try:
-        data = {}
-        if reg_file.exists():
-            with open(reg_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        data[clean_proj] = str(resolved)
-        with open(reg_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except Exception as e:
-        print(f"[Workspace Registry Error]: {e}")
+    with _WORKSPACE_REGISTRY_LOCK:
+        _CUSTOM_WORKSPACE_REGISTRY[clean_proj] = resolved
+        try:
+            data = _read_registry_dict_safe(reg_file)
+            data[clean_proj] = str(resolved)
+            _write_registry_dict_atomic(reg_file, data)
+        except Exception as e:
+            print(f"[Workspace Registry Error]: {e}")
 
 
 def register_mounted_workspace(project_name: str, host_path: str) -> Dict[str, Any]:
@@ -1973,6 +2020,146 @@ def _prepare_desktop_message_hil(app_name: str, recipient: str, message: str, se
         return {"status": "error", "error": f"Desktop message HIL prepare failed: {e}"}
 
 
+def _parse_worktree_porcelain(status_stdout: str) -> Tuple[List[str], List[str]]:
+    """Extracts (modified_or_added_paths, deleted_paths) from `git status --porcelain -uall`."""
+    changed: List[str] = []
+    deleted: List[str] = []
+    for raw_ln in (status_stdout or "").splitlines():
+        if len(raw_ln) < 4:
+            continue
+        xy = raw_ln[:2]
+        body = raw_ln[3:].strip()
+        if " -> " in body and ("R" in xy or "C" in xy):
+            old_p, new_p = body.split(" -> ", 1)
+            deleted.append(old_p.strip().strip('"'))
+            changed.append(new_p.strip().strip('"'))
+        elif "D" in xy:
+            deleted.append(body.strip('"'))
+        else:
+            changed.append(body.strip('"'))
+    return changed, deleted
+
+
+def _three_way_merge_worktree_file(
+    git_repo_root: Path,
+    rel_f: str,
+    src_f: Path,
+    dst_f: Path,
+) -> str:
+    """
+    Attempts a 3-way `git merge-file` when two worktree workers edit the same file.
+    Returns: `'merged'` on clean merge (with `dst_f` updated), or `'conflict'` on true line conflict.
+    """
+    import shutil
+    cflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    posix_rel = Path(rel_f).as_posix()
+    show_proc = subprocess.run(
+        ["git", "-C", str(git_repo_root), "show", f"HEAD:{posix_rel}"],
+        capture_output=True,
+        timeout=8.0,
+        creationflags=cflags,
+    )
+    if show_proc.returncode != 0:
+        try:
+            if src_f.read_bytes() == dst_f.read_bytes():
+                return "merged"
+        except Exception:
+            pass
+        return "conflict"
+
+    fd_base, tmp_base_p = tempfile.mkstemp(prefix="wt_base_", suffix=".tmp")
+    fd_dst, tmp_dst_p = tempfile.mkstemp(prefix="wt_dst_", suffix=".tmp")
+    fd_src, tmp_src_p = tempfile.mkstemp(prefix="wt_src_", suffix=".tmp")
+    try:
+        base_bytes = show_proc.stdout.replace(b"\r\n", b"\n")
+        dst_raw = dst_f.read_bytes()
+        had_crlf = b"\r\n" in dst_raw
+        dst_bytes = dst_raw.replace(b"\r\n", b"\n")
+        src_bytes = src_f.read_bytes().replace(b"\r\n", b"\n")
+
+        with os.fdopen(fd_base, "wb") as fb:
+            fb.write(base_bytes)
+        with os.fdopen(fd_dst, "wb") as fd_f:
+            fd_f.write(dst_bytes)
+        with os.fdopen(fd_src, "wb") as fs:
+            fs.write(src_bytes)
+
+        merge_proc = subprocess.run(
+            ["git", "merge-file", "-p", tmp_dst_p, tmp_base_p, tmp_src_p],
+            capture_output=True,
+            timeout=10.0,
+            creationflags=cflags,
+        )
+        if merge_proc.returncode == 0:
+            merged_out = merge_proc.stdout
+            if had_crlf and b"\r\n" not in merged_out:
+                merged_out = merged_out.replace(b"\n", b"\r\n")
+            dst_f.write_bytes(merged_out)
+            return "merged"
+        return "conflict"
+    finally:
+        for p in (tmp_base_p, tmp_dst_p, tmp_src_p):
+            try:
+                os.unlink(p)
+            except Exception:
+                pass
+
+
+def merge_worktree_results(git_repo_root: Path, wt_results: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[str], List[str]]:
+    """
+    Merges changed and deleted files from detached worktree subagents back into `git_repo_root`.
+    Uses 3-way `git merge-file` when multiple workers modify the same file and syncs file deletions.
+    Returns `(final_results, conflicts, auto_merged_files)`.
+    """
+    import shutil
+    claimed_files: Dict[str, int] = {}
+    conflicts: List[str] = []
+    auto_merged: List[str] = []
+    final_results: List[Dict[str, Any]] = []
+
+    for r in wt_results:
+        w_root = r.pop("_wt_root")
+        merged_here: List[str] = []
+        deleted_here: List[str] = []
+
+        for rel_f in r.get("changed_files") or []:
+            src_f = w_root / rel_f
+            dst_f = git_repo_root / rel_f
+            if not src_f.exists() or not src_f.is_file():
+                continue
+            if rel_f in claimed_files:
+                merge_outcome = _three_way_merge_worktree_file(git_repo_root, rel_f, src_f, dst_f)
+                if merge_outcome == "merged":
+                    auto_merged.append(rel_f)
+                    merged_here.append(rel_f)
+                else:
+                    conflicts.append(f"{rel_f} (workers #{claimed_files[rel_f]} & #{r['task_index']})")
+                continue
+            dst_f.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_f, dst_f)
+            claimed_files[rel_f] = r["task_index"]
+            merged_here.append(rel_f)
+
+        for rel_d in r.get("deleted_files") or []:
+            if rel_d in claimed_files:
+                conflicts.append(f"{rel_d} (modified by #{claimed_files[rel_d]}, deleted by #{r['task_index']})")
+                continue
+            dst_d = git_repo_root / rel_d
+            if dst_d.exists() and dst_d.is_file():
+                try:
+                    dst_d.unlink()
+                    deleted_here.append(rel_d)
+                except Exception:
+                    pass
+
+        r["merged_files"] = merged_here
+        if deleted_here:
+            r["deleted_files_synced"] = deleted_here
+        final_results.append(r)
+
+    return final_results, conflicts, auto_merged
+
+
 def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
     """Dispatches a parsed tool call to its safe execution handler."""
     project_name = context.get("project_name", "default_project")
@@ -2757,45 +2944,24 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
                         w_idx, w_root, w_ws = entry
                         out = _exec_sub((w_idx, scoped_tasks[w_idx]), override_ws=str(w_ws))
                         st_proc = subprocess.run(
-                            ["git", "-C", str(w_root), "status", "--porcelain"],
+                            ["git", "-C", str(w_root), "status", "--porcelain", "-uall"],
                             capture_output=True, text=True, timeout=5.0,
                             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                         )
-                        changed = []
-                        if st_proc.returncode == 0:
-                            for ln in st_proc.stdout.splitlines():
-                                if len(ln) > 3:
-                                    changed.append(ln[3:].strip().strip('"'))
+                        changed, deleted = _parse_worktree_porcelain(st_proc.stdout if st_proc.returncode == 0 else "")
                         out["_wt_root"] = w_root
                         out["changed_files"] = changed
+                        out["deleted_files"] = deleted
                         return out
 
                     with ThreadPoolExecutor(max_workers=min(4, len(wt_entries))) as pool:
                         wt_results = list(pool.map(_exec_wt, wt_entries))
 
-                    claimed_files: Dict[str, int] = {}
-                    conflicts: List[str] = []
-                    for r in wt_results:
-                        w_root = r.pop("_wt_root")
-                        merged_here: List[str] = []
-                        for rel_f in r.get("changed_files") or []:
-                            if rel_f in claimed_files:
-                                conflicts.append(f"{rel_f} (workers #{claimed_files[rel_f]} & #{r['task_index']})")
-                                continue
-                            src_f = w_root / rel_f
-                            dst_f = git_repo_root / rel_f
-                            if src_f.exists() and src_f.is_file():
-                                dst_f.parent.mkdir(parents=True, exist_ok=True)
-                                shutil.copy2(src_f, dst_f)
-                                claimed_files[rel_f] = r["task_index"]
-                                merged_here.append(rel_f)
-                        r["merged_files"] = merged_here
-                        results.append(r)
-
-                    exec_mode = "parallel_worktree"
-                    if conflicts:
-                        exec_mode = "parallel_worktree_with_conflicts"
+                    results, wt_conflicts, wt_auto_merged = merge_worktree_results(git_repo_root, wt_results)
+                    exec_mode = "parallel_worktree_with_conflicts" if wt_conflicts else "parallel_worktree"
                 else:
+                    wt_conflicts = []
+                    wt_auto_merged = []
                     git_repo_root = None
             finally:
                 for _, w_root, _ in wt_entries:
@@ -2810,6 +2976,8 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
                 shutil.rmtree(tmp_base, ignore_errors=True)
 
         if not results:
+            wt_conflicts = []
+            wt_auto_merged = []
             if use_parallel and len(scoped_tasks) > 1:
                 from concurrent.futures import ThreadPoolExecutor
                 with ThreadPoolExecutor(max_workers=min(4, len(scoped_tasks))) as pool:
@@ -2820,13 +2988,18 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
                     results.append(_exec_sub(pair))
                 exec_mode = "sequential_vram_safe"
 
-        return {
+        sub_out: Dict[str, Any] = {
             "status": "success",
             "execution_mode": exec_mode,
             "hardware_parallel_capable": can_parallel,
             "vram_free_gb": tier.get("vram_free_gb"),
             "results": results,
         }
+        if wt_auto_merged:
+            sub_out["auto_merged_files"] = wt_auto_merged
+        if wt_conflicts:
+            sub_out["conflicts"] = wt_conflicts
+        return sub_out
 
     else:
         # Check dynamic MCP (Model Context Protocol) tools

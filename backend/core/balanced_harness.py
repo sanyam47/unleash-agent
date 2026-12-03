@@ -332,6 +332,7 @@ def run_balanced_harness(
     hard_step_ceiling = budget_steps if token_saver else min(36, budget_steps + 16)
     verification_prompts_sent = 0
     plan_gate_prompts_sent = 0
+    stop_hook_prompts_sent = 0
     json_repair_nudges = 0
     recent_action_sigs: List[str] = []
     consecutive_error_count = 0
@@ -431,7 +432,35 @@ def run_balanced_harness(
         except Exception as prog_exc:
             tracer.record_exception("set_project_progress", prog_exc, step=step_n)
 
-        res = tracer.dispatch_traced_tool(dispatch_tool, step_n, act, args, context, proj_dir=proj_dir)
+        res: Optional[Dict[str, Any]] = None
+        try:
+            from backend.core.hooks_manager import run_pre_tool_hooks
+            pre_hk = run_pre_tool_hooks(proj_dir, act, args)
+            if not pre_hk.get("allowed", True):
+                hk_name = str(pre_hk.get("hook_name") or "PreToolUse")
+                hk_reason = str(pre_hk.get("reason") or "Blocked by project PreToolUse hook.")
+                tracer.record_gate_trigger(step_n, "pre_tool_hook", f"{hk_name}: {hk_reason}")
+                res = {
+                    "status": "error",
+                    "blocked_by_hook": True,
+                    "hook_name": hk_name,
+                    "error": f"PRE-TOOL HOOK BLOCK ({hk_name}): {hk_reason}",
+                }
+        except Exception as hk_err:
+            tracer.record_exception("pre_tool_hook", hk_err, step=step_n)
+
+        if res is None:
+            res = tracer.dispatch_traced_tool(dispatch_tool, step_n, act, args, context, proj_dir=proj_dir)
+            try:
+                from backend.core.hooks_manager import run_post_tool_hooks
+                post_hk = run_post_tool_hooks(proj_dir, act, args, res)
+                if post_hk.get("notes") and isinstance(res, dict):
+                    res["hook_notes"] = post_hk["notes"]
+                if post_hk.get("hook_errors") and isinstance(res, dict):
+                    res["hook_errors"] = post_hk["hook_errors"]
+                    tracer.record_gate_trigger(step_n, "post_tool_hook", "; ".join(post_hk["hook_errors"])[:200])
+            except Exception as post_err:
+                tracer.record_exception("post_tool_hook", post_err, step=step_n)
         next_sig = f"{act}:{json.dumps(args or {}, sort_keys=True)}"
 
         if res.get("status") == "success":
@@ -858,6 +887,36 @@ def run_balanced_harness(
                             messages.append({
                                 "role": "user",
                                 "content": f"Observation: PLAN GATE: You still have {len(_incomplete)} unfinished plan step(s) ({preview_titles}). Execute them via your tools and mark them done in `update_plan`.",
+                            })
+                            continue
+
+                if not token_saver and stop_hook_prompts_sent < 2:
+                    try:
+                        from backend.core.hooks_manager import run_stop_hooks
+                        stop_hk = run_stop_hooks(proj_dir, files_written_this_run, steps)
+                    except Exception as stop_err:
+                        tracer.record_exception("stop_hook", stop_err, step=step_num)
+                        stop_hk = {"allowed": True}
+                    if not stop_hk.get("allowed", True):
+                        if step_num >= budget_steps:
+                            _maybe_extend_step_budget("Project Stop hook gate", increment=2)
+                        if step_num < budget_steps:
+                            stop_hook_prompts_sent += 1
+                            hk_name = str(stop_hk.get("hook_name") or "Stop")
+                            hk_reason = str(stop_hk.get("reason") or "Stop hook verification failed.")
+                            tracer.record_gate_trigger(step_num, "stop_hook", f"{hk_name}: {hk_reason[:160]}")
+                            steps.append({
+                                "step": step_num,
+                                "thought": thought or "Attempted exit before Stop hook passed",
+                                "action": None,
+                                "args": None,
+                                "observation": f"Stop hook gate ({hk_name}) blocked exit: {hk_reason}",
+                                "status": "re-prompted",
+                            })
+                            messages.append({"role": "assistant", "content": candidate_reply})
+                            messages.append({
+                                "role": "user",
+                                "content": f"Observation: STOP HOOK GATE: Project Stop hook '{hk_name}' failed: {hk_reason}. Fix the failure and re-verify before Final Answer:.",
                             })
                             continue
 

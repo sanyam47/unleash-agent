@@ -948,6 +948,8 @@ def test_11_frontier_harness_industry_standard():
         llm_turns = []
         turn_idx = {"i": 0}
         def fake_frontier_chat(model, messages, **kwargs):
+            if messages and "Extract up to 3 durable facts" in str(messages[0].get("content", "")):
+                return {"content": "{}", "eval_count": 0, "duration_sec": 0.0}
             llm_turns.append({"sys": messages[0]["content"], "tools_passed": bool(kwargs.get("tools")), "max_tokens": kwargs.get("max_tokens")})
             i = turn_idx["i"]
             turn_idx["i"] += 1
@@ -1028,6 +1030,8 @@ def test_11_frontier_harness_industry_standard():
     # 11f. Frontier OS Pilot execution parity via native tool_calls (e.g. list_open_windows + system_control)
     os_turns = {"i": 0}
     def fake_os_pilot_chat(model, messages, **kwargs):
+        if messages and "Extract up to 3 durable facts" in str(messages[0].get("content", "")):
+            return {"content": "{}", "eval_count": 0, "duration_sec": 0.0}
         idx = os_turns["i"]
         os_turns["i"] += 1
         if idx == 0:

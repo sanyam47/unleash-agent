@@ -176,6 +176,11 @@ class WindowsJobManager:
         if self.h_job:
             try:
                 import ctypes
+                ctypes.windll.kernel32.TerminateJobObject(self.h_job, 1)
+            except Exception:
+                pass
+            try:
+                import ctypes
                 ctypes.windll.kernel32.CloseHandle(self.h_job)
             except Exception:
                 pass
@@ -922,4 +927,301 @@ def evaluate_command_impact(command: str) -> Dict[str, Any]:
         "risk": "LOW",
         "blocked": False,
         "blast_radius": "Standard Execution"
+    }
+
+
+_SENSITIVE_ENV_EXACT = {
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GROQ_API_KEY",
+    "OPENROUTER_API_KEY",
+    "HUGGINGFACE_TOKEN",
+    "HF_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GITLAB_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AZURE_CLIENT_SECRET",
+    "DATABASE_URL",
+    "SMTP_PASSWORD",
+    "IMAP_PASSWORD",
+}
+
+_SENSITIVE_ENV_FRAGMENTS = (
+    "API_KEY",
+    "SECRET",
+    "TOKEN",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
+    "PRIVATE_KEY",
+    "ACCESS_KEY",
+    "AUTH_KEY",
+)
+
+_OBFUSCATED_EXEC_PATTERNS = (
+    (
+        r"\b(?:powershell|pwsh)(?:\.exe)?\s+(?:[^\r\n]*?\s)?-(?:e|ec|en|enc|encodedcommand)\b",
+        "Encoded PowerShell execution (-EncodedCommand) is strictly blocked",
+    ),
+    (
+        r"\b(?:invoke-expression|iex)\b\s*(?:\(|[`\"'$]|iwr|irm|invoke-webrequest|invoke-restmethod|frombase64string|downloadstring)",
+        "Obfuscated dynamic PowerShell Invoke-Expression execution is blocked",
+    ),
+    (
+        r"\bfrombase64string\b",
+        "Base64 payload decoding inside shell commands is blocked",
+    ),
+    (
+        r"\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\r\n]*\|\s*(?:sh|bash|zsh|dash|powershell|pwsh|cmd|iex)\b",
+        "Piping remote web downloads directly into a shell interpreter is blocked",
+    ),
+    (
+        r"\bcertutil(?:\.exe)?\s+[^\r\n]*-urlcache\b|\bbitsadmin(?:\.exe)?\s+[^\r\n]*/transfer\b",
+        "Suspicious remote payload staging binary usage is blocked",
+    ),
+)
+
+
+def is_within_workspace(candidate_path: Path, workspace_root: Path) -> bool:
+    """Returns True if `candidate_path` resolves inside (or equal to) `workspace_root`."""
+    try:
+        cand = Path(candidate_path).resolve()
+        root = Path(workspace_root).resolve()
+        c_str = str(cand)
+        w_str = str(root)
+        if os.name == "nt":
+            c_str = c_str.lower()
+            w_str = w_str.lower()
+            if cand.drive.lower() != root.drive.lower():
+                return False
+        return os.path.commonpath([c_str, w_str]) == w_str
+    except Exception:
+        return False
+
+
+def _iter_unquoted_shell_segments(command: str) -> List[str]:
+    """Splits a shell command by `;`, `&&`, `||`, `&`, and newlines outside single/double quotes."""
+    segments: List[str] = []
+    buf: List[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if ch == "\\" and in_double and i + 1 < n:
+            buf.append(ch)
+            buf.append(command[i + 1])
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+        elif not in_single and not in_double:
+            if ch in ("\r", "\n", ";"):
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf.clear()
+            elif ch in ("&", "|"):
+                if i + 1 < n and command[i + 1] == ch:
+                    i += 1
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf.clear()
+            else:
+                buf.append(ch)
+        else:
+            buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        segments.append(tail)
+    return segments
+
+
+def _extract_cd_target(segment: str) -> Optional[str]:
+    """Extracts the directory target from a leading `cd`/`chdir`/`pushd`/`Set-Location` segment."""
+    m = re.match(
+        r"^(?:cd|chdir|pushd|set-location|sl)\b(?:\s+/d)?\s*(.*)$",
+        segment.strip(),
+        re.IGNORECASE,
+    )
+    if not m:
+        return None
+    raw = m.group(1).strip()
+    if not raw:
+        return None
+    if raw.startswith('"') and '"' in raw[1:]:
+        return raw[1:raw.index('"', 1)].strip()
+    if raw.startswith("'") and "'" in raw[1:]:
+        return raw[1:raw.index("'", 1)].strip()
+    return raw.split()[0].strip()
+
+
+def get_sandboxed_shell_env(
+    workspace_dir: Optional[Path] = None,
+    extra_env: Optional[Dict[str, str]] = None,
+) -> Dict[str, str]:
+    """
+    Builds a practical, secret-stripped environment for persistent project shells:
+    - Strips API keys, tokens, passwords, cloud credentials, and DB URLs.
+    - Preserves PATH, Python/Node runtime vars, and workspace-safe TEMP/TMP when writable.
+    """
+    env: Dict[str, str] = {}
+    for k, v in os.environ.items():
+        ku = k.upper()
+        if ku in _SENSITIVE_ENV_EXACT:
+            continue
+        if any(frag in ku for frag in _SENSITIVE_ENV_FRAGMENTS):
+            continue
+        env[k] = v
+
+    py_dir = str(Path(sys.executable).parent)
+    py_scripts = str(Path(sys.executable).parent / "Scripts")
+    cur_path = env.get("PATH", "")
+    path_parts = [p for p in (py_dir, py_scripts) if p and p not in cur_path]
+    if path_parts:
+        env["PATH"] = os.pathsep.join(path_parts + ([cur_path] if cur_path else []))
+
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    if workspace_dir is not None:
+        ws_tmp = SANDBOX_BASE_DIR / "_pty_tmp"
+        try:
+            ws_tmp.mkdir(parents=True, exist_ok=True)
+            env["TEMP"] = str(ws_tmp)
+            env["TMP"] = str(ws_tmp)
+        except Exception:
+            pass
+
+    if extra_env:
+        for k, v in extra_env.items():
+            ku = str(k).upper()
+            if ku in _SENSITIVE_ENV_EXACT or any(frag in ku for frag in _SENSITIVE_ENV_FRAGMENTS):
+                continue
+            env[str(k)] = str(v)
+    return env
+
+
+def validate_sandboxed_command(
+    command: str,
+    cwd: Optional[str] = None,
+    workspace_root: Optional[str] = None,
+    allow_host_escape: bool = False,
+    confirm: bool = False,
+) -> Dict[str, Any]:
+    """
+    Hardened pre-execution gate for shell & persistent PTY commands:
+    1. Enforces PROHIBITED_HOST_PATTERNS and container_runner.BLOCKED_COMMANDS.
+    2. Blocks obfuscated/encoded PowerShell (`-enc`), IEX staging, and pipe-to-shell downloads.
+    3. Enforces workspace CWD confinement (initial CWD + static `cd`/`pushd` escape checks).
+    """
+    cmd_clean = str(command or "").strip()
+    if not cmd_clean:
+        return {"allowed": False, "status": "error", "error": "Command cannot be empty."}
+
+    for pat in PROHIBITED_HOST_PATTERNS:
+        m = re.search(pat, cmd_clean, re.IGNORECASE | re.MULTILINE)
+        if m:
+            return {
+                "allowed": False,
+                "status": "error",
+                "risk_level": "CRITICAL",
+                "error": f"SECURITY BLOCK: Destructive command detected ('{m.group(0).strip()}'). Execution blocked.",
+            }
+
+    try:
+        from backend.core.container_runner import BLOCKED_COMMANDS
+        cmd_lower = cmd_clean.lower()
+        for pat in BLOCKED_COMMANDS:
+            if re.search(pat, cmd_lower):
+                return {
+                    "allowed": False,
+                    "status": "error",
+                    "risk_level": "CRITICAL",
+                    "error": f"SECURITY BLOCK: Command '{cmd_clean[:120]}' matches restricted instruction pattern.",
+                }
+    except Exception:
+        pass
+
+    for pat, reason in _OBFUSCATED_EXEC_PATTERNS:
+        if re.search(pat, cmd_clean, re.IGNORECASE | re.MULTILINE):
+            return {
+                "allowed": False,
+                "status": "error",
+                "risk_level": "CRITICAL",
+                "error": f"SECURITY BLOCK: {reason}.",
+            }
+
+    impact = evaluate_command_impact(cmd_clean)
+    if impact.get("blocked"):
+        return {
+            "allowed": False,
+            "status": "error",
+            "risk_level": "CRITICAL",
+            "error": f"SECURITY BLOCK: {impact.get('reason')}",
+        }
+    if impact.get("risk") == "HIGH" and not confirm and not allow_host_escape:
+        # Allow local workspace testing while blocking host-wide high-risk tools unless confirmed
+        return {
+            "allowed": False,
+            "status": "confirmation_required",
+            "requires_confirmation": True,
+            "risk_level": "HIGH",
+            "warning": impact.get("warning"),
+            "error": f"SECURITY BLOCK: High blast-radius command requires confirmation ({impact.get('warning')}).",
+        }
+
+    # Workspace CWD Jail
+    ws_path: Optional[Path] = None
+    cur_path: Optional[Path] = None
+    if workspace_root:
+        ws_path = Path(os.path.expanduser(str(workspace_root))).resolve()
+        cur_path = Path(os.path.expanduser(str(cwd))).resolve() if cwd else ws_path
+        if not allow_host_escape and not is_within_workspace(cur_path, ws_path):
+            return {
+                "allowed": False,
+                "status": "error",
+                "risk_level": "HIGH",
+                "error": f"SECURITY BLOCK: Working directory '{cur_path}' escapes workspace jail '{ws_path}'.",
+            }
+
+        if not allow_host_escape:
+            sim_cwd = cur_path
+            for seg in _iter_unquoted_shell_segments(cmd_clean):
+                target = _extract_cd_target(seg)
+                if target is None:
+                    continue
+                if target.startswith(("~", "%", "$")):
+                    expanded = Path(os.path.expandvars(os.path.expanduser(target))).resolve()
+                else:
+                    cand_p = Path(target)
+                    expanded = cand_p.resolve() if cand_p.is_absolute() else (sim_cwd / cand_p).resolve()
+                if not is_within_workspace(expanded, ws_path):
+                    return {
+                        "allowed": False,
+                        "status": "error",
+                        "risk_level": "HIGH",
+                        "error": f"SECURITY BLOCK: Directory change to '{target}' escapes workspace jail '{ws_path}'.",
+                    }
+                sim_cwd = expanded
+
+    return {
+        "allowed": True,
+        "status": "ok",
+        "risk_level": impact.get("risk", "LOW"),
+        "workspace_root": str(ws_path) if ws_path else None,
+        "cwd": str(cur_path) if cur_path else None,
     }

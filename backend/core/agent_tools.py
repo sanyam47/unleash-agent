@@ -1838,6 +1838,32 @@ AGENT_TOOLS_SCHEMA = [
         }
     },
     {
+        "name": "pty_send_input",
+        "description": "Send stdin input to a running interactive or background PTY session and read the immediate output delta.",
+        "parameters": {
+            "session_id": "Active PTY session ID (e.g. 'bg_1a2b3c' or 'default')",
+            "text": "Input line or response to write to stdin",
+            "append_newline": "Optional boolean (default true)",
+            "wait_ms": "Optional integer milliseconds to wait for response (default 250)"
+        }
+    },
+    {
+        "name": "pty_read_output",
+        "description": "Read non-blocking stdout/stderr output from an active or exited PTY session.",
+        "parameters": {
+            "session_id": "PTY session ID to inspect",
+            "since_offset": "Optional integer character offset for incremental polling",
+            "tail_lines": "Optional integer trailing lines to return when since_offset is omitted (default 120)"
+        }
+    },
+    {
+        "name": "pty_kill",
+        "description": "Terminate a running PTY session and its entire child process tree.",
+        "parameters": {
+            "session_id": "PTY session ID to terminate"
+        }
+    },
+    {
         "name": "read_document",
         "description": "Read and extract structured text or tables from PDF, CSV, Excel (.xlsx/.xls), Word (.docx), PowerPoint (.pptx), image (OCR), or text files.",
         "parameters": {
@@ -2047,20 +2073,103 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
 
     elif tool_name in ("run_command", "run_shell", "powershell", "shell"):
         cmd = args.get("command") or args.get("cmd") or ""
-        cwd = args.get("cwd") or args.get("dir") or None
+        raw_cwd = args.get("cwd") or args.get("dir") or None
         timeout = int(args.get("timeout") or 30)
+        session_id = str(args.get("session_id") or "").strip() or None
+        background = bool(args.get("background", False))
         if not cmd:
             return {"status": "error", "error": "Missing 'command' argument for run_command"}
-        proj_dir = get_project_dir(sanitize_project_name(project_name))
-        if not cwd or str(cwd).strip() in (".", "./", ".\\"):
-            if proj_dir.exists() and (any(proj_dir.iterdir()) or cwd):
-                cwd = str(proj_dir)
-        elif not Path(str(cwd)).is_absolute() and proj_dir.exists():
-            rel_cwd = (proj_dir / str(cwd)).resolve()
-            if rel_cwd.exists() and rel_cwd.is_dir():
-                cwd = str(rel_cwd)
-        from backend.core.jarvis_executive import run_host_cli
-        return run_host_cli(str(cmd), timeout=timeout, cwd=str(cwd) if cwd else None)
+
+        clean_proj = sanitize_project_name(project_name)
+        proj_dir = get_project_dir(clean_proj)
+        is_bound_ws = (clean_proj in _CUSTOM_WORKSPACE_REGISTRY) or (
+            proj_dir.exists() and any(proj_dir.iterdir())
+        )
+
+        # Resolve workspace jail root and explicit cwd override without wiping stateful `cd`
+        explicit_cwd: Optional[str] = None
+        workspace_root: Optional[str] = str(proj_dir.resolve()) if proj_dir.exists() else None
+
+        if raw_cwd is not None:
+            raw_cwd_s = str(raw_cwd).strip()
+            if raw_cwd_s in ("", ".", "./", ".\\"):
+                # Only treat '.' as an explicit initial cwd if no active persistent session exists yet
+                from backend.core.pty_manager import get_pty_manager
+                mgr = get_pty_manager()
+                existing = [
+                    s for s in mgr.list_sessions(clean_proj)
+                    if s["session_id"] == (session_id or "default") and s.get("alive")
+                ]
+                if not existing and proj_dir.exists():
+                    explicit_cwd = str(proj_dir.resolve())
+            else:
+                cand = Path(os.path.expanduser(raw_cwd_s))
+                if not cand.is_absolute():
+                    base_dir = proj_dir if proj_dir.exists() else Path.cwd()
+                    explicit_cwd = str((base_dir / cand).resolve())
+                else:
+                    resolved_abs = cand.resolve()
+                    if _validate_safe_os_path(resolved_abs) is None:
+                        return {"status": "error", "error": f"SECURITY BLOCK: Execution directory '{raw_cwd_s}' is protected."}
+                    explicit_cwd = str(resolved_abs)
+                    # Unregistered default workspace with explicit safe directory -> jail to that directory
+                    if not is_bound_ws:
+                        workspace_root = explicit_cwd
+        else:
+            if proj_dir.exists() and any(proj_dir.iterdir()):
+                # Let persistent session keep its own `cd` once started; initial session starts at proj_dir
+                explicit_cwd = None
+
+        from backend.core.pty_manager import get_pty_manager
+        return get_pty_manager().run_command(
+            project_name=clean_proj,
+            command=str(cmd),
+            cwd=explicit_cwd,
+            workspace_root=workspace_root,
+            timeout=timeout,
+            session_id=session_id,
+            background=background,
+        )
+
+    elif tool_name in ("pty_send_input", "send_pty_input"):
+        sid = str(args.get("session_id") or "").strip()
+        text = args.get("text") if args.get("text") is not None else args.get("input", "")
+        if not sid:
+            return {"status": "error", "error": "Missing 'session_id' argument for pty_send_input"}
+        append_nl = True if args.get("append_newline") is None else bool(args.get("append_newline"))
+        wait_ms = int(args.get("wait_ms") or 250)
+        from backend.core.pty_manager import get_pty_manager
+        return get_pty_manager().send_input(
+            project_name=sanitize_project_name(project_name),
+            session_id=sid,
+            text=str(text),
+            append_newline=append_nl,
+            wait_ms=wait_ms,
+        )
+
+    elif tool_name in ("pty_read_output", "read_pty_output"):
+        sid = str(args.get("session_id") or "").strip()
+        if not sid:
+            return {"status": "error", "error": "Missing 'session_id' argument for pty_read_output"}
+        since_off = args.get("since_offset")
+        tail_lines = int(args.get("tail_lines") or 120)
+        from backend.core.pty_manager import get_pty_manager
+        return get_pty_manager().read_output(
+            project_name=sanitize_project_name(project_name),
+            session_id=sid,
+            since_offset=int(since_off) if since_off is not None else None,
+            tail_lines=tail_lines,
+        )
+
+    elif tool_name in ("pty_kill", "kill_pty"):
+        sid = str(args.get("session_id") or "").strip()
+        if not sid:
+            return {"status": "error", "error": "Missing 'session_id' argument for pty_kill"}
+        from backend.core.pty_manager import get_pty_manager
+        return get_pty_manager().kill_session(
+            project_name=sanitize_project_name(project_name),
+            session_id=sid,
+        )
 
     elif tool_name in ("remember_preference", "remember_user_preference", "save_memory", "record_memory"):
         from backend.core.memory_manager import remember_preference
@@ -2817,10 +2926,13 @@ FRONTIER_TOOLS_SCHEMA = [
     },
     {
         "name": "run_command",
-        "description": "Run a shell/terminal command on the Windows host (e.g. python tests, git status, dir, powershell scripts) and observe stdout, stderr, and exit_code.",
+        "description": "Run a shell/terminal command in a persistent stateful project PTY session (preserves cd, env vars, and venvs across calls; enforces sandbox jail) and observe stdout, stderr, cwd, and exit_code.",
         "parameters": {
             "command": "Command string to execute",
-            "cwd": "Optional working directory path"
+            "cwd": "Optional working directory override",
+            "timeout": "Optional timeout in seconds (default 30)",
+            "session_id": "Optional persistent PTY session ID (default 'default')",
+            "background": "Optional boolean (true to start non-blocking interactive/background PTY)"
         }
     },
     {
@@ -3034,6 +3146,32 @@ FRONTIER_PRO_EXTRA_TOOLS = [
         "parameters": {
             "max_chars": "Optional character budget (default 2500)"
         }
+    },
+    {
+        "name": "pty_send_input",
+        "description": "Send stdin input to a running interactive/background PTY session and return new output.",
+        "parameters": {
+            "session_id": "Active PTY session ID",
+            "text": "Text/line to write to stdin",
+            "append_newline": "Optional boolean (default true)",
+            "wait_ms": "Optional integer wait milliseconds (default 250)"
+        }
+    },
+    {
+        "name": "pty_read_output",
+        "description": "Read non-blocking stdout/stderr output from an interactive or background PTY session.",
+        "parameters": {
+            "session_id": "PTY session ID to inspect",
+            "since_offset": "Optional integer character offset for incremental polling",
+            "tail_lines": "Optional integer trailing lines (default 120)"
+        }
+    },
+    {
+        "name": "pty_kill",
+        "description": "Terminate a PTY session and its child process tree.",
+        "parameters": {
+            "session_id": "PTY session ID to terminate"
+        }
     }
 ]
 
@@ -3088,11 +3226,11 @@ def get_tool_schemas(mode: str = "full") -> List[Dict[str, Any]]:
 _INT_PARAM_NAMES = {
     "start_line", "end_line", "max_scrolls", "scroll_amount", "seconds",
     "x", "y", "camera_index", "start_page", "end_page", "limit",
-    "days_ago", "max_steps", "amount",
+    "days_ago", "max_steps", "amount", "timeout", "since_offset", "tail_lines", "wait_ms",
 }
 _BOOL_PARAM_NAMES = {
     "press_enter", "clear_existing", "park_turn", "confirm",
-    "unread_only", "include_details", "parallel",
+    "unread_only", "include_details", "parallel", "background", "append_newline",
 }
 
 

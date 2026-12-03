@@ -676,7 +676,20 @@ def run_host_cli(command: str, timeout: int = 15, confirm: bool = False, cwd: Op
 
     # Pre-Execution Impact Verification & Blast-Radius Audit (Tiered Clearance)
     try:
-        from backend.core.sandbox import evaluate_command_impact
+        from backend.core.sandbox import evaluate_command_impact, validate_sandboxed_command
+        sb_check = validate_sandboxed_command(
+            cmd_clean,
+            cwd=safe_cwd,
+            workspace_root=None,
+            allow_host_escape=True,
+            confirm=confirm,
+        )
+        if not sb_check.get("allowed") and sb_check.get("status") != "confirmation_required":
+            return {
+                "status": "error",
+                "error": sb_check.get("error") or "SECURITY BLOCK: Unsafe host command blocked.",
+                "risk_level": sb_check.get("risk_level", "CRITICAL"),
+            }
         impact = evaluate_command_impact(cmd_clean)
         if impact.get("blocked"):
             return {

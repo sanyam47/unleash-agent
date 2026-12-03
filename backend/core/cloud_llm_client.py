@@ -625,8 +625,8 @@ def _to_openai_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def _to_anthropic_payload(
     messages: List[Dict[str, Any]],
     tools: Optional[List[Dict[str, Any]]] = None,
-) -> Tuple[str, List[Dict[str, Any]], Optional[List[Dict[str, Any]]]]:
-    """Converts internal messages + OpenAI tool defs into Anthropic Messages API shape."""
+) -> Tuple[Any, List[Dict[str, Any]], Optional[List[Dict[str, Any]]]]:
+    """Converts internal messages + OpenAI tool defs into Anthropic Messages API shape with prompt-cache breakpoints."""
     system_parts: List[str] = []
     anth_msgs: List[Dict[str, Any]] = []
 
@@ -673,6 +673,15 @@ def _to_anthropic_payload(
     if not anth_msgs:
         anth_msgs = [{"role": "user", "content": "Proceed."}]
 
+    # Mark stable conversation prefix breakpoint (-3) with ephemeral cache_control on multi-turn agent loops
+    if len(anth_msgs) >= 4:
+        bp_msg = anth_msgs[-3]
+        bp_content = bp_msg.get("content")
+        if isinstance(bp_content, str) and bp_content.strip():
+            bp_msg["content"] = [{"type": "text", "text": bp_content, "cache_control": {"type": "ephemeral"}}]
+        elif isinstance(bp_content, list) and bp_content and isinstance(bp_content[-1], dict):
+            bp_content[-1]["cache_control"] = {"type": "ephemeral"}
+
     anth_tools = None
     if tools:
         anth_tools = []
@@ -685,8 +694,16 @@ def _to_anthropic_payload(
                 "description": str(fn.get("description") or ""),
                 "input_schema": fn.get("parameters") or {"type": "object", "properties": {}},
             })
+        if anth_tools:
+            anth_tools[-1]["cache_control"] = {"type": "ephemeral"}
 
-    return "\n\n".join(system_parts).strip(), anth_msgs, anth_tools
+    sys_joined = "\n\n".join(system_parts).strip()
+    sys_payload: Any = (
+        [{"type": "text", "text": sys_joined, "cache_control": {"type": "ephemeral"}}]
+        if (sys_joined and (len(sys_joined) >= 1024 or anth_tools))
+        else sys_joined
+    )
+    return sys_payload, anth_msgs, anth_tools
 
 
 def _sanitize_gemini_schema(schema: Any) -> Any:
@@ -843,6 +860,199 @@ def _extract_normalized_response(res_data: Dict[str, Any]) -> Tuple[str, List[Di
     return content, tool_calls, token_count
 
 
+def _extract_usage_metrics(res_data: Dict[str, Any]) -> Dict[str, int]:
+    """Extracts prompt_tokens & cached_tokens across OpenAI, Anthropic & Gemini responses."""
+    usage = res_data.get("usage") if isinstance(res_data.get("usage"), dict) else {}
+    gemini_meta = res_data.get("usageMetadata") if isinstance(res_data.get("usageMetadata"), dict) else {}
+    prompt_tokens = int(
+        usage.get("prompt_tokens")
+        or usage.get("input_tokens")
+        or gemini_meta.get("promptTokenCount")
+        or 0
+    )
+    oa_details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+    cached_tokens = int(
+        oa_details.get("cached_tokens")
+        or usage.get("cache_read_input_tokens")
+        or gemini_meta.get("cachedContentTokenCount")
+        or 0
+    )
+    cache_creation_tokens = int(usage.get("cache_creation_input_tokens") or 0)
+    return {
+        "prompt_tokens": prompt_tokens,
+        "cached_tokens": cached_tokens,
+        "cache_creation_tokens": cache_creation_tokens,
+    }
+
+
+def _stream_cloud_sse_response(
+    client: Any,
+    target_url: str,
+    payload: Dict[str, Any],
+    headers: Dict[str, str],
+    auth_type: str,
+    on_token: Any,
+) -> Dict[str, Any]:
+    """
+    Streams SSE chunks across OpenAI-compatible, Anthropic Messages & Gemini REST APIs,
+    emitting text deltas live via `on_token(delta)` while assembling native `tool_calls`
+    deltas and prompt-cache usage metrics.
+    """
+    stream_payload = dict(payload)
+    if auth_type != "gemini":
+        stream_payload["stream"] = True
+
+    streamed_parts: List[str] = []
+    streamed_tokens = 0
+    prompt_tokens = 0
+    cached_tokens = 0
+    cache_creation_tokens = 0
+    oa_tc_buf: Dict[int, Dict[str, Any]] = {}
+    anth_tc_buf: Dict[int, Dict[str, Any]] = {}
+    gemini_calls: List[Dict[str, Any]] = []
+
+    with client.stream("POST", target_url, json=stream_payload, headers=headers) as resp:
+        if resp.status_code >= 400:
+            resp.read()
+            resp.raise_for_status()
+
+        for raw_line in resp.iter_lines():
+            line = (raw_line or "").strip()
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if not data_str or data_str == "[DONE]":
+                continue
+            try:
+                chunk = json.loads(data_str)
+            except Exception:
+                continue
+
+            # Usage accounting across chunk formats
+            if isinstance(chunk.get("usage"), dict):
+                u = chunk["usage"]
+                if u.get("completion_tokens") or u.get("output_tokens"):
+                    streamed_tokens = int(u.get("completion_tokens") or u.get("output_tokens") or streamed_tokens)
+                u_met = _extract_usage_metrics({"usage": u})
+                prompt_tokens = u_met["prompt_tokens"] or prompt_tokens
+                cached_tokens = u_met["cached_tokens"] or cached_tokens
+                cache_creation_tokens = u_met["cache_creation_tokens"] or cache_creation_tokens
+
+            if chunk.get("type") == "message_start" and isinstance(chunk.get("message"), dict):
+                m_met = _extract_usage_metrics({"usage": chunk["message"].get("usage") or {}})
+                prompt_tokens = m_met["prompt_tokens"] or prompt_tokens
+                cached_tokens = m_met["cached_tokens"] or cached_tokens
+                cache_creation_tokens = m_met["cache_creation_tokens"] or cache_creation_tokens
+
+            if isinstance(chunk.get("usageMetadata"), dict):
+                gm = chunk["usageMetadata"]
+                if gm.get("candidatesTokenCount"):
+                    streamed_tokens = int(gm["candidatesTokenCount"])
+                g_met = _extract_usage_metrics({"usageMetadata": gm})
+                prompt_tokens = g_met["prompt_tokens"] or prompt_tokens
+                cached_tokens = g_met["cached_tokens"] or cached_tokens
+
+            delta = ""
+            # 1. OpenAI-compatible SSE chunk (content + delta.tool_calls[])
+            if "choices" in chunk and chunk["choices"]:
+                c_delta = chunk["choices"][0].get("delta") or {}
+                raw_txt = c_delta.get("content")
+                if raw_txt is None:
+                    raw_txt = c_delta.get("reasoning") or c_delta.get("reasoning_content")
+                if raw_txt:
+                    delta = str(raw_txt)
+                for tc_delta in c_delta.get("tool_calls") or []:
+                    idx = int(tc_delta.get("index", 0) or 0)
+                    slot = oa_tc_buf.setdefault(idx, {"id": "", "name": "", "arg_chunks": []})
+                    if tc_delta.get("id"):
+                        slot["id"] = str(tc_delta["id"])
+                    fn_d = tc_delta.get("function") if isinstance(tc_delta.get("function"), dict) else {}
+                    if fn_d.get("name"):
+                        slot["name"] += str(fn_d["name"])
+                    if fn_d.get("arguments") is not None:
+                        slot["arg_chunks"].append(str(fn_d["arguments"]))
+            # 2. Anthropic SSE events (content_block_start + text_delta / input_json_delta)
+            elif chunk.get("type") == "content_block_start":
+                cb = chunk.get("content_block") or {}
+                if cb.get("type") == "tool_use" and cb.get("name"):
+                    idx = int(chunk.get("index", len(anth_tc_buf)) or 0)
+                    anth_tc_buf[idx] = {
+                        "id": str(cb.get("id") or f"toolu_{idx}"),
+                        "name": str(cb["name"]),
+                        "input_obj": cb.get("input") if isinstance(cb.get("input"), dict) and cb.get("input") else None,
+                        "arg_chunks": [],
+                    }
+            elif chunk.get("type") == "content_block_delta":
+                d_obj = chunk.get("delta") or {}
+                d_type = d_obj.get("type")
+                if d_type == "input_json_delta":
+                    idx = int(chunk.get("index", 0) or 0)
+                    slot = anth_tc_buf.setdefault(idx, {"id": f"toolu_{idx}", "name": "", "input_obj": None, "arg_chunks": []})
+                    if d_obj.get("partial_json"):
+                        slot["arg_chunks"].append(str(d_obj["partial_json"]))
+                else:
+                    delta = str(d_obj.get("text") or "")
+            # 3. Gemini SSE chunk (parts[].text + parts[].functionCall)
+            elif "candidates" in chunk and chunk["candidates"]:
+                parts = ((chunk["candidates"][0] or {}).get("content") or {}).get("parts") or []
+                txt_bits: List[str] = []
+                for p in parts:
+                    if "text" in p and p["text"]:
+                        txt_bits.append(str(p["text"]))
+                    elif "functionCall" in p and isinstance(p["functionCall"], dict):
+                        fc = p["functionCall"]
+                        fc_name = str(fc.get("name") or "").strip()
+                        if fc_name:
+                            gemini_calls.append({
+                                "id": f"gem_{len(gemini_calls)}_{fc_name}",
+                                "name": fc_name,
+                                "arguments": _parse_tool_arguments(fc.get("args")),
+                            })
+                delta = "".join(txt_bits)
+
+            if delta:
+                streamed_parts.append(delta)
+                streamed_tokens += max(1, len(delta) // 4)
+                try:
+                    on_token(delta)
+                except Exception:
+                    pass
+
+    tool_calls: List[Dict[str, Any]] = []
+    if oa_tc_buf:
+        for idx in sorted(oa_tc_buf.keys()):
+            slot = oa_tc_buf[idx]
+            if slot.get("name"):
+                tool_calls.append({
+                    "id": slot["id"] or f"call_{idx}",
+                    "name": slot["name"].strip(),
+                    "arguments": _parse_tool_arguments("".join(slot["arg_chunks"])),
+                })
+    elif anth_tc_buf:
+        for idx in sorted(anth_tc_buf.keys()):
+            slot = anth_tc_buf[idx]
+            if slot.get("name"):
+                raw_json = "".join(slot["arg_chunks"]).strip()
+                args_dict = _parse_tool_arguments(raw_json) if raw_json else (slot.get("input_obj") or {})
+                tool_calls.append({
+                    "id": slot["id"] or f"toolu_{idx}",
+                    "name": slot["name"].strip(),
+                    "arguments": args_dict,
+                })
+    elif gemini_calls:
+        tool_calls = gemini_calls
+
+    return {
+        "content": "".join(streamed_parts),
+        "tool_calls": tool_calls,
+        "native_tools_unsupported": False,
+        "eval_count": streamed_tokens,
+        "prompt_tokens": prompt_tokens,
+        "cached_tokens": cached_tokens,
+        "cache_creation_tokens": cache_creation_tokens,
+    }
+
+
 _THREAD_STREAM_STATE = __import__("threading").local()
 
 
@@ -923,7 +1133,7 @@ def call_cloud_llm_chat(
         }
     elif meta["auth_type"] == "gemini":
         payload = _to_gemini_payload(messages, tools=tools, temperature=temperature, max_tokens=max_tokens)
-        action_verb = "streamGenerateContent" if (callable(on_token) and not tools) else "generateContent"
+        action_verb = "streamGenerateContent" if callable(on_token) else "generateContent"
         target_url = f"{target_url.rstrip('/')}/{actual_model}:{action_verb}"
         if action_verb == "streamGenerateContent":
             target_url += "?alt=sse"
@@ -942,6 +1152,8 @@ def call_cloud_llm_chat(
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice or "auto"
+        if callable(on_token) and provider_id in ("openai", "openrouter"):
+            payload["stream_options"] = {"include_usage": True}
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -973,49 +1185,19 @@ def call_cloud_llm_chat(
     for attempt in range(max_retries):
         try:
             with httpx.Client(timeout=cloud_timeout, follow_redirects=True) as client:
-                if callable(on_token) and not tools:
-                    if meta["auth_type"] != "gemini":
-                        payload["stream"] = True
-                    streamed_parts: List[str] = []
-                    streamed_tokens = 0
-                    with client.stream("POST", target_url, json=payload, headers=headers) as resp:
-                        if resp.status_code >= 400:
-                            resp.read()
-                            resp.raise_for_status()
-                        for raw_line in resp.iter_lines():
-                            line = (raw_line or "").strip()
-                            if not line.startswith("data:"):
-                                continue
-                            data_str = line[5:].strip()
-                            if not data_str or data_str == "[DONE]":
-                                continue
-                            try:
-                                chunk = json.loads(data_str)
-                            except Exception:
-                                continue
-                            delta = ""
-                            if "choices" in chunk and chunk["choices"]:
-                                delta = str((chunk["choices"][0].get("delta") or {}).get("content") or "")
-                            elif chunk.get("type") == "content_block_delta":
-                                delta = str((chunk.get("delta") or {}).get("text") or "")
-                            elif "candidates" in chunk and chunk["candidates"]:
-                                parts = ((chunk["candidates"][0] or {}).get("content") or {}).get("parts") or []
-                                delta = "".join(str(p.get("text", "")) for p in parts if "text" in p)
-                            if delta:
-                                streamed_parts.append(delta)
-                                streamed_tokens += max(1, len(delta) // 4)
-                                try:
-                                    on_token(delta)
-                                except Exception:
-                                    pass
+                if callable(on_token):
+                    stream_res = _stream_cloud_sse_response(
+                        client,
+                        target_url,
+                        payload,
+                        headers,
+                        meta["auth_type"],
+                        on_token,
+                    )
+                    stream_res["native_tools_unsupported"] = native_tools_unsupported
+                    stream_res["duration_sec"] = time.perf_counter() - start_t
                     set_cached_auth(provider_id, api_key, True, "Authentication verified.")
-                    return {
-                        "content": "".join(streamed_parts),
-                        "tool_calls": [],
-                        "native_tools_unsupported": False,
-                        "eval_count": streamed_tokens,
-                        "duration_sec": time.perf_counter() - start_t,
-                    }
+                    return stream_res
 
                 response = client.post(target_url, json=payload, headers=headers)
                 if response.status_code >= 400:
@@ -1039,6 +1221,9 @@ def call_cloud_llm_chat(
             elif code == 402:
                 set_cached_auth(provider_id, api_key, False, "HTTP 402: Insufficient credits")
                 raise RuntimeError("Cloud LLM API error (HTTP 402): Insufficient credits or quota exhausted.") from e
+            elif code in (400, 422) and "stream_options" in payload and "stream_options" in err_detail.lower():
+                payload.pop("stream_options", None)
+                continue
             elif code in (400, 422) and "tools" in payload and any(tok in err_detail.lower() for tok in ("tool", "function", "unsupported", "schema")):
                 print(f"[CloudLLM] Model '{actual_model}' rejected native tools (HTTP {code}); retrying without tools fallback.")
                 payload.pop("tools", None)
@@ -1081,11 +1266,15 @@ def call_cloud_llm_chat(
 
     dur = time.perf_counter() - start_t
     content, tool_calls, token_count = _extract_normalized_response(res_data)
+    usage_met = _extract_usage_metrics(res_data)
 
     return {
         "content": content,
         "tool_calls": tool_calls,
         "native_tools_unsupported": native_tools_unsupported,
         "eval_count": token_count,
+        "prompt_tokens": usage_met["prompt_tokens"],
+        "cached_tokens": usage_met["cached_tokens"],
+        "cache_creation_tokens": usage_met["cache_creation_tokens"],
         "duration_sec": dur,
     }

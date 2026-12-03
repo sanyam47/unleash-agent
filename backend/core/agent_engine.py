@@ -808,8 +808,17 @@ def call_unified_chat(
     )
 
 
-def read_ollama_stream_ndjson(resp, on_token) -> Tuple[str, int, int]:
-    """Reads Ollama `/api/chat` NDJSON stream lines, firing `on_token(delta)` live and returning (content, eval_count, eval_duration_ns)."""
+def read_ollama_stream_ndjson(
+    resp,
+    on_token,
+    collect_tool_calls: Optional[List[Dict[str, Any]]] = None,
+    usage_out: Optional[Dict[str, int]] = None,
+) -> Tuple[str, int, int]:
+    """
+    Reads Ollama `/api/chat` NDJSON stream lines, firing `on_token(delta)` live,
+    optionally collecting streamed `message.tool_calls` and `prompt_eval_count`,
+    and returning `(content, eval_count, eval_duration_ns)`.
+    """
     chunks: List[str] = []
     eval_count = 0
     eval_dur_ns = 0
@@ -821,16 +830,21 @@ def read_ollama_stream_ndjson(resp, on_token) -> Tuple[str, int, int]:
             obj = json.loads(line)
         except Exception:
             continue
-        delta = str((obj.get("message") or {}).get("content") or "")
+        msg_obj = obj.get("message") or {}
+        delta = str(msg_obj.get("content") or "")
         if delta:
             chunks.append(delta)
             try:
                 on_token(delta)
             except Exception:
                 pass
+        if collect_tool_calls is not None and isinstance(msg_obj.get("tool_calls"), list):
+            collect_tool_calls.extend(msg_obj["tool_calls"])
         if obj.get("done"):
             eval_count = int(obj.get("eval_count", 0) or 0)
             eval_dur_ns = int(obj.get("eval_duration", 0) or 0)
+            if usage_out is not None:
+                usage_out["prompt_tokens"] = int(obj.get("prompt_eval_count", 0) or 0)
     return "".join(chunks), eval_count, eval_dur_ns
 
 
@@ -865,7 +879,7 @@ def call_ollama_chat(
         except Exception:
             on_token = None
 
-    use_stream = bool(callable(on_token) and not tools)
+    use_stream = bool(callable(on_token))
     num_predict = int(max_tokens or (4096 if actual_ctx >= 8192 else 2048))
     options: Dict[str, Any] = {
         "temperature": temperature,
@@ -886,26 +900,43 @@ def call_ollama_chat(
     if tools:
         payload["tools"] = tools
 
-    def _send_ollama(req_payload: Dict[str, Any]) -> Tuple[Dict[str, Any], str, int]:
+    def _send_ollama(req_payload: Dict[str, Any]) -> Tuple[Dict[str, Any], str, int, int]:
         req_bytes = json.dumps(req_payload).encode("utf-8")
         req = urllib.request.Request(get_ollama_chat_url(), data=req_bytes, headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=300) as resp:
             if req_payload.get("stream") and callable(on_token):
-                txt, ev_cnt, _ = read_ollama_stream_ndjson(resp, on_token)
-                return {"message": {"content": txt}, "eval_count": ev_cnt}, txt, ev_cnt
+                streamed_tcs: List[Dict[str, Any]] = []
+                streamed_usage: Dict[str, int] = {}
+                txt, ev_cnt, _ = read_ollama_stream_ndjson(
+                    resp,
+                    on_token,
+                    collect_tool_calls=streamed_tcs,
+                    usage_out=streamed_usage,
+                )
+                return (
+                    {"message": {"content": txt, "tool_calls": streamed_tcs}, "eval_count": ev_cnt},
+                    txt,
+                    ev_cnt,
+                    int(streamed_usage.get("prompt_tokens", 0) or 0),
+                )
             data = json.loads(resp.read().decode("utf-8"))
-            return data, str((data.get("message") or {}).get("content", "") or ""), int(data.get("eval_count", 0) or 0)
+            return (
+                data,
+                str((data.get("message") or {}).get("content", "") or ""),
+                int(data.get("eval_count", 0) or 0),
+                int(data.get("prompt_eval_count", 0) or 0),
+            )
 
     start_t = time.perf_counter()
     native_tools_unsupported = False
     try:
-        res_data, txt_out, ev_count = _send_ollama(payload)
+        res_data, txt_out, ev_count, prompt_cnt = _send_ollama(payload)
     except urllib.error.HTTPError as http_err:
         if tools and http_err.code in (400, 422):
             payload.pop("tools", None)
             payload["options"]["stop"] = ["\nObservation:", "Observation:", "\nPlan updated:"]
             native_tools_unsupported = True
-            res_data, txt_out, ev_count = _send_ollama(payload)
+            res_data, txt_out, ev_count, prompt_cnt = _send_ollama(payload)
         else:
             raise
     dur = time.perf_counter() - start_t
@@ -936,6 +967,8 @@ def call_ollama_chat(
         "tool_calls": norm_tool_calls,
         "native_tools_unsupported": native_tools_unsupported,
         "eval_count": ev_count,
+        "prompt_tokens": prompt_cnt,
+        "cached_tokens": 0,
         "duration_sec": dur
     }
 

@@ -156,6 +156,9 @@ class RunTracer:
         self.tool_errors_count = 0
         self.format_repairs_count = 0
         self.gate_blocks_count = 0
+        self.total_prompt_tokens = 0
+        self.total_cached_tokens = 0
+        self._streamed_any_llm_text = False
         self._before_snapshots: Dict[str, Optional[str]] = {}
 
         prompt_clean = _scrub_text_safe(str(user_prompt or ""))
@@ -239,11 +242,21 @@ class RunTracer:
     def record_llm_response(self, step: int, resp: Dict[str, Any], latency_ms: float) -> None:
         content = str((resp or {}).get("content") or "")
         native_calls = (resp or {}).get("tool_calls") or []
+        prompt_tok = int((resp or {}).get("prompt_tokens", 0) or 0)
+        cached_tok = int((resp or {}).get("cached_tokens", 0) or 0)
+        cache_create_tok = int((resp or {}).get("cache_creation_tokens", 0) or 0)
+        self.total_prompt_tokens += prompt_tok
+        self.total_cached_tokens += cached_tok
+        if content.strip():
+            self._streamed_any_llm_text = True
         self._emit(
             "llm_response",
             {
                 "latency_ms": round(float(latency_ms), 2),
                 "eval_tokens": int((resp or {}).get("eval_count", 0) or 0),
+                "prompt_tokens": prompt_tok,
+                "cached_tokens": cached_tok,
+                "cache_creation_tokens": cache_create_tok,
                 "native_tool_calls_count": len(native_calls),
                 "native_tools_unsupported": bool((resp or {}).get("native_tools_unsupported", False)),
                 "content_preview": content[:800],
@@ -381,6 +394,14 @@ class RunTracer:
         max_tokens: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Executes `call_unified_chat` with request/response telemetry and mock-signature compatibility."""
+        if step > 1 and self._streamed_any_llm_text:
+            try:
+                from backend.core.cloud_llm_client import get_thread_token_callback
+                tok_cb = get_thread_token_callback()
+                if callable(tok_cb):
+                    tok_cb("\n\n")
+            except Exception:
+                pass
         self.record_llm_request(step, messages, tools_enabled=bool(tools), max_tokens=max_tokens)
         t0 = time.perf_counter()
         try:
@@ -475,6 +496,9 @@ class RunTracer:
             "duration_ms": dur_ms,
             "step_count": int(step_count or 0),
             "eval_tokens": int(eval_tokens or 0),
+            "prompt_tokens": self.total_prompt_tokens,
+            "cached_tokens": self.total_cached_tokens,
+            "cache_hit_rate": round(self.total_cached_tokens / self.total_prompt_tokens, 4) if self.total_prompt_tokens else 0.0,
             "tool_calls_count": self.tool_calls_count,
             "tool_errors_count": self.tool_errors_count,
             "format_repairs_count": self.format_repairs_count,

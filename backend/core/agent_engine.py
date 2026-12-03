@@ -1331,6 +1331,35 @@ def run_agentic_react_loop(
             _subagent_depth=_subagent_depth,
         )
 
+    # Tier-1 Dedicated Compact Harness (<= 6B Local Models on tight 2K-8K VRAM budgets)
+    # Routes coding, inspection, and multi-step workflows cleanly with 8+3 ToolRAG diet,
+    # on-demand `find_tools`, and 2-3 task-matched few-shot anchors while keeping trivial
+    # 1-step OS shortcuts ("mute", "open chrome") fast and greenfield websites in Builder mode.
+    _is_compact_eligible = (
+        param_profile.get("param_tier") == "compact"
+        and agent_mode not in ("builder", "executive")
+        and (not is_trivial_os_shortcut)
+        and (agent_mode == "frontier" or not is_greenfield_app)
+    )
+    if _is_compact_eligible:
+        from backend.core.compact_harness import run_compact_harness
+        caller_custom_steps = int(max_steps) if (max_steps != DEFAULT_MAX_STEPS) else None
+        return run_compact_harness(
+            model=model,
+            user_prompt=user_prompt,
+            tier_profile=tier_profile,
+            base_system_prompt=base_system_prompt,
+            project_name=clean_proj,
+            skills_prompt=skills_prompt,
+            temperature=temperature if temperature != 0.35 else float((param_profile.get("scaffolding") or {}).get("agent_temperature", 0.2)),
+            context_window=context_window,
+            max_steps=caller_custom_steps,
+            chat_history=chat_history,
+            resume_checkpoint=resume_checkpoint,
+            token_saver=token_saver,
+            _subagent_depth=_subagent_depth,
+        )
+
     # Adapt harness for compact (<=4B) models when agent_mode is auto:
     # route non-coding OS/GUI tasks to the lean ToolRAG executive mode instead of coding-only LEAN_TOOLS
     if agent_mode not in ("frontier", "builder", "executive") and param_profile.get("param_tier") == "compact":

@@ -1300,6 +1300,96 @@ def test_13_balanced_harness_7b_to_29b_and_toolrag_diet():
     print("-> PASS: Tier-2 Balanced Harness (<=6B/7B-29B cutoffs, ToolRAG ~19+5 diet, 4.5K cap, repair, 14B hybrid & offline Ollama SSE) verified.")
 
 
+def test_14_compact_harness_tier1_and_dynamic_expansion():
+    print("\n=== [14] Testing Tier-1 Compact Harness (<=6B, 8+3 Tool Diet, Dynamic Patterns, find_tools & Adaptive Context) ===")
+    from backend.core.adaptive_tier import get_model_parameter_profile
+    from backend.core.agent_engine import run_agentic_react_loop
+    from backend.core.compact_harness import (
+        COMPACT_CORE_HOT_TOOLS,
+        _resolve_compact_context,
+        _select_compact_examples,
+    )
+
+    # 14a. Cutoffs & dynamic context floor/upscaling
+    for m_name in ("qwen2.5:1.5b", "llama3.2:3b", "qwen3:4b", "qwen2.5:6b"):
+        assert get_model_parameter_profile(m_name)["param_tier"] == "compact", m_name
+
+    with mock.patch("backend.core.adaptive_tier.resolve_ollama_num_ctx", side_effect=lambda m, requested_ctx=4096: {"allocated_ctx": requested_ctx}):
+        # Unknown/small trained_max_ctx -> stays at safe 4K floor
+        ctx_floor = _resolve_compact_context("llama3.2:3b", 8192, {"param_profile": {"trained_max_ctx": None}})
+        assert ctx_floor == 4096, ctx_floor
+        # Large trained_max_ctx (e.g. 32K) -> scales up to 8K when GPU headroom allows
+        ctx_scaled = _resolve_compact_context("llama3.2:3b", 8192, {"param_profile": {"trained_max_ctx": 32768}})
+        assert ctx_scaled == 8192, ctx_scaled
+
+    # Low VRAM clamp overrides even large trained_max_ctx back to 4K floor
+    with mock.patch("backend.core.adaptive_tier.resolve_ollama_num_ctx", return_value={"allocated_ctx": 4096}):
+        ctx_clamped = _resolve_compact_context("llama3.2:3b", 8192, {"param_profile": {"trained_max_ctx": 32768}})
+        assert ctx_clamped == 4096, ctx_clamped
+
+    # Dynamic 3rd pattern switches between OS/App and Edit examples
+    assert "launch_application" in _select_compact_examples("open notepad and check my email")
+    assert "edit_file" in _select_compact_examples("fix the bug in app.py")
+
+    # 14b. End-to-End Tier-1 Compact Harness (llama3.2:3b):
+    # - Starts lean (<=11 tools: 8 pinned + <=3 ToolRAG)
+    # - Uses `find_tools` to unlock specialized tools mid-task
+    # - Caps oversized observation at 2K floor
+    # - Repairs broken ReAct formatting
+    # - Blocks premature unverified Final Answer via Verification Gate
+    # - Stays 100% offline/standalone (zero native tools, zero Cloud calls)
+    with tempfile.TemporaryDirectory() as td:
+        target_f = Path(td) / "worker.py"
+        target_f.write_text("# header\n" + ("# filler line\n" * 400) + "def ping():\n    return 'down'\n", encoding="utf-8")
+
+        seen_calls = []
+        seq = {"i": 0}
+        def fake_3b_chat(model, messages, **kwargs):
+            seen_calls.append({"sys": messages[0]["content"], "tools": kwargs.get("tools"), "last_user": messages[-1]["content"], "ctx": kwargs.get("context_window")})
+            i = seq["i"]
+            seq["i"] += 1
+            if i == 0:
+                return {"content": 'Thought: Unlock clipboard or email tools if needed.\nAction: find_tools({"query": "clipboard memory"})', "eval_count": 12, "duration_sec": 0.03}
+            if i == 1:
+                return {"content": 'Thought: Read worker.py first.\nAction: read_file({"file_path": "worker.py", "start_line": 1, "end_line": 500})', "eval_count": 14, "duration_sec": 0.03}
+            if i == 2:
+                return {"content": 'Thought: Edit worker.\n{"file_path": "worker.py", broken', "eval_count": 10, "duration_sec": 0.02}
+            if i == 3:
+                return {"content": 'Thought: Fix ping.\nAction: edit_file({"file_path": "worker.py", "target": "return \'down\'", "replacement": "return \'up\'"})', "eval_count": 16, "duration_sec": 0.03}
+            if i == 4:
+                return {"content": "Final Answer: Fixed ping().", "eval_count": 10, "duration_sec": 0.02}
+            if i == 5:
+                return {"content": 'Thought: Verify ping.\nAction: run_command({"command": "python -c \\"import worker; assert worker.ping()==\'up\'\\""})', "eval_count": 15, "duration_sec": 0.03}
+            return {"content": "Final Answer: Updated `worker.ping()` to return `'up'` and verified cleanly.", "eval_count": 14, "duration_sec": 0.02}
+
+        with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_3b_chat), \
+             mock.patch("backend.core.permission_controller.LocalPermissionController.evaluate_action", return_value={"requires_approval": False}), \
+             mock.patch("backend.core.memory_pilot.get_injected_context", return_value="<jarvis_memory>NOISE</jarvis_memory>") as m_mem, \
+             mock.patch("backend.core.agent_engine.execute_cloud_targeted_repair", side_effect=AssertionError("Tier 1 must NOT call Cloud!")):
+            res_3b = run_agentic_react_loop(
+                model="llama3.2:3b",
+                user_prompt=f"Fix worker.py in {td}",
+                project_name="compact_3b_ws",
+            )
+            assert res_3b["status"] == "completed", res_3b
+            assert res_3b.get("harness_tier") == "compact"
+            assert res_3b["obs_char_cap"] == 2000
+            assert len(COMPACT_CORE_HOT_TOOLS) == 8
+            assert res_3b["active_tool_count"] <= 14  # started <=11, unlocked up to 3
+            assert len(res_3b["mid_task_unlocked_tools"]) >= 1
+            assert m_mem.call_count == 0
+            assert "[ENV:" in seen_calls[0]["sys"] and "=== PATTERNS ===" in seen_calls[0]["sys"]
+            assert seen_calls[0]["tools"] is None
+            assert "unlocked_tools" in seen_calls[1]["last_user"]
+            assert "OBSERVATION TRUNCATED" in seen_calls[2]["last_user"]
+            assert len(seen_calls[2]["last_user"]) < 2600
+            assert "FORMAT REPAIR" in seen_calls[3]["last_user"]
+            assert any("Verification gate" in str(s.get("observation", "")) for s in res_3b["steps"])
+            assert "return 'up'" in target_f.read_text(encoding="utf-8")
+
+    print("-> PASS: Tier-1 Compact Harness (<=6B, 8+3 diet, find_tools, dynamic patterns, 2K floor/8K scale, format repair & offline guard) verified.")
+
+
 def main():
     test_1_parallel_batch_reads_and_safety()
     test_2_progress_extender_and_deadlock_stop()
@@ -1314,7 +1404,8 @@ def main():
     test_11_frontier_harness_industry_standard()
     test_12_gemini_direct_worktree_subagents_and_sse_stream()
     test_13_balanced_harness_7b_to_29b_and_toolrag_diet()
-    print("\n=== ALL 13 FRONTIER HARNESS V2 STRESS TESTS PASSED PERFECTLY! ===")
+    test_14_compact_harness_tier1_and_dynamic_expansion()
+    print("\n=== ALL 14 FRONTIER HARNESS V2 STRESS TESTS PASSED PERFECTLY! ===")
 
 
 if __name__ == "__main__":

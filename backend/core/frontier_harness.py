@@ -47,8 +47,8 @@ def cap_tool_observation(text: str, max_chars: int = 10000) -> str:
     """
     if not text or len(text) <= max_chars:
         return text
-    head_len = max(1000, int(max_chars * 0.45))
-    tail_len = max(1000, int(max_chars * 0.45))
+    head_len = max(350, int(max_chars * 0.42))
+    tail_len = max(350, int(max_chars * 0.42))
     omitted = len(text) - head_len - tail_len
     return (
         f"{text[:head_len]}\n\n"

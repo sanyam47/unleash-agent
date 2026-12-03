@@ -137,7 +137,7 @@ def extract_workspace_path_from_prompt(text: str) -> Optional[Path]:
     if not text:
         return None
     # 1. Quoted path: "C:\path with spaces" or 'C:/path'
-    m_quoted = re.search(r'(?:at|in|to|into|path|folder|directory)\s+["\'`]([a-zA-Z]:[\\/][^"\'`\r\n]+)["\'`]', text, re.IGNORECASE)
+    m_quoted = re.search(r'(?:at|in|to|into|path|folder|directory|workspace)\s+["\'`]([a-zA-Z]:[\\/][^"\'`\r\n]+)["\'`]', text, re.IGNORECASE)
     if m_quoted:
         p = Path(m_quoted.group(1).strip().rstrip('\\/')).resolve()
         if p.exists() and p.is_file():
@@ -147,7 +147,7 @@ def extract_workspace_path_from_prompt(text: str) -> Optional[Path]:
         return _validate_safe_os_path(p)
 
     # 2. Unquoted path: at C:\coding\my_project
-    m_unquoted = re.search(r'(?:at|in|to|into|path|folder|directory)\s+([a-zA-Z]:[\\/][^\s"\'`<>]+)', text, re.IGNORECASE)
+    m_unquoted = re.search(r'(?:at|in|to|into|path|folder|directory|workspace)\s+([a-zA-Z]:[\\/][^\s"\'`<>]+)', text, re.IGNORECASE)
     if m_unquoted:
         p = Path(m_unquoted.group(1).strip().rstrip('.,;:!\\/')).resolve()
         if p.exists() and p.is_file():
@@ -369,6 +369,15 @@ def write_project_file(project_name: str, file_path: str, content: str) -> Dict[
             "bytes_written": size_bytes,
             "message": f"Successfully wrote {size_bytes} bytes to '{file_path}'"
         }
+        try:
+            from backend.core.repo_intelligence import run_diagnostics
+            diag = run_diagnostics(get_project_dir(sanitize_project_name(project_name)), file_path, content=content)
+            if diag.get("diagnostics"):
+                res["diagnostics"] = diag["diagnostics"]
+                diag_msg = f"[DIAGNOSTICS]: {diag['summary']}"
+                warning_note = f"{warning_note}\n{diag_msg}".strip() if warning_note else diag_msg
+        except Exception:
+            pass
         if warning_note:
             res["warning"] = warning_note
         return res
@@ -1315,6 +1324,15 @@ def edit_project_file(
         }
         if json_repair_warning:
             res_payload["warning"] = json_repair_warning
+        try:
+            from backend.core.repo_intelligence import run_diagnostics
+            diag = run_diagnostics(get_project_dir(sanitize_project_name(project_name)), file_path, content=new_content)
+            if diag.get("diagnostics"):
+                res_payload["diagnostics"] = diag["diagnostics"]
+                diag_msg = f"[DIAGNOSTICS]: {diag['summary']}"
+                res_payload["warning"] = f"{res_payload['warning']}\n{diag_msg}".strip() if res_payload.get("warning") else diag_msg
+        except Exception:
+            pass
         return res_payload
     except Exception as e:
         return {"status": "error", "error": f"Failed to edit file '{file_path}': {str(e)}"}
@@ -1805,6 +1823,21 @@ AGENT_TOOLS_SCHEMA = [
         }
     },
     {
+        "name": "find_symbol_references",
+        "description": "Find all definitions, imports, and cross-file references to a symbol across nested subdirectories.",
+        "parameters": {
+            "symbol": "Exact function, class, or variable name to locate",
+            "dir_path": "Optional subdirectory filter (default '.')"
+        }
+    },
+    {
+        "name": "get_repo_map",
+        "description": "Return a ranked AST signature and cross-file import map of the repository.",
+        "parameters": {
+            "max_chars": "Optional character budget (default 2500)"
+        }
+    },
+    {
         "name": "read_document",
         "description": "Read and extract structured text or tables from PDF, CSV, Excel (.xlsx/.xls), Word (.docx), PowerPoint (.pptx), image (OCR), or text files.",
         "parameters": {
@@ -1994,6 +2027,20 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         max_r = int(args.get("max_results") or 100)
         return find_files(project_name, dir_path=str(d_path), name_pattern=str(pat), max_results=max_r)
 
+    elif tool_name in ("find_symbol_references", "find_references", "symbol_references"):
+        sym = str(args.get("symbol") or args.get("name") or args.get("query") or "").strip()
+        d_path = str(args.get("dir_path") or args.get("path") or ".")
+        from backend.core.repo_intelligence import find_symbol_references
+        return find_symbol_references(get_project_dir(sanitize_project_name(project_name)), sym, dir_path=d_path)
+
+    elif tool_name in ("get_repo_map", "repo_map"):
+        max_c = int(args.get("max_chars") or 2500)
+        from backend.core.repo_intelligence import build_repo_map, index_workspace
+        pdir = get_project_dir(sanitize_project_name(project_name))
+        rmap = build_repo_map(pdir, max_chars=max(500, min(max_c, 8000)))
+        idx_info = index_workspace(pdir)
+        return {"status": "success", "total_files": idx_info["total_files"], "repo_map": rmap or "No indexed code files."}
+
     elif tool_name in ("update_plan", "update_steps", "set_plan"):
         steps_arg = args.get("steps") or []
         return update_plan(project_name, steps_arg)
@@ -2004,10 +2051,14 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         timeout = int(args.get("timeout") or 30)
         if not cmd:
             return {"status": "error", "error": "Missing 'command' argument for run_command"}
-        if not cwd:
-            proj_dir = get_project_dir(sanitize_project_name(project_name))
-            if proj_dir.exists() and any(proj_dir.iterdir()):
+        proj_dir = get_project_dir(sanitize_project_name(project_name))
+        if not cwd or str(cwd).strip() in (".", "./", ".\\"):
+            if proj_dir.exists() and (any(proj_dir.iterdir()) or cwd):
                 cwd = str(proj_dir)
+        elif not Path(str(cwd)).is_absolute() and proj_dir.exists():
+            rel_cwd = (proj_dir / str(cwd)).resolve()
+            if rel_cwd.exists() and rel_cwd.is_dir():
+                cwd = str(rel_cwd)
         from backend.core.jarvis_executive import run_host_cli
         return run_host_cli(str(cmd), timeout=timeout, cwd=str(cwd) if cwd else None)
 
@@ -2967,6 +3018,21 @@ FRONTIER_PRO_EXTRA_TOOLS = [
         "parameters": {
             "tasks": "Array of sub-task prompts (max 4)",
             "max_steps": "Optional max steps per subagent (default 8)"
+        }
+    },
+    {
+        "name": "find_symbol_references",
+        "description": "Find all definitions, imports, and cross-file references to a symbol across nested subdirectories.",
+        "parameters": {
+            "symbol": "Exact function, class, or variable name to locate",
+            "dir_path": "Optional subdirectory filter (default '.')"
+        }
+    },
+    {
+        "name": "get_repo_map",
+        "description": "Return an import-centrality ranked AST signature and dependency map of the repository.",
+        "parameters": {
+            "max_chars": "Optional character budget (default 2500)"
         }
     }
 ]

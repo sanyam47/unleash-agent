@@ -132,12 +132,21 @@ CRITICAL: NEVER write "Observation:" yourself. Wait for the real tool output."""
     if skills_prompt and skills_prompt.strip():
         instructions += f"\n\n=== ACTIVE SKILLS ===\n{skills_prompt.strip()}"
 
-    if existing_files:
-        try:
+    try:
+        from backend.core.repo_intelligence import build_repo_map
+        rmap = build_repo_map(Path(workspace_dir), max_chars=1500)
+        if rmap:
+            instructions += f"\n\n=== REPOSITORY AST MAP ===\n{rmap}\n"
+        elif existing_files:
             from backend.core.symbol_extractor import get_workspace_tree
             instructions += f"\n\n=== WORKSPACE FILES ===\n{get_workspace_tree(Path(workspace_dir))}\n"
-        except Exception:
-            pass
+    except Exception:
+        if existing_files:
+            try:
+                from backend.core.symbol_extractor import get_workspace_tree
+                instructions += f"\n\n=== WORKSPACE FILES ===\n{get_workspace_tree(Path(workspace_dir))}\n"
+            except Exception:
+                pass
 
     return instructions
 

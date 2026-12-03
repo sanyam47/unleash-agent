@@ -124,20 +124,22 @@ def run_eval_suite(
                 prompt = task.prompt_builder(tmp_dir, state)
 
                 agent_mode = None if tier_hint == "auto" else ("frontier" if tier_hint == "frontier" else None)
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    fut = pool.submit(
-                        run_agentic_react_loop,
-                        model=model,
-                        user_prompt=prompt,
-                        project_name=proj_name,
-                        max_steps=task.max_steps or 14,
-                        agent_mode=agent_mode,
-                    )
-                    try:
-                        res = fut.result(timeout=timeout_sec)
-                    except FuturesTimeout:
-                        res = {"status": "timeout", "steps": [], "telemetry": {}}
-                        reason = f"Timed out after {timeout_sec}s"
+                pool = ThreadPoolExecutor(max_workers=1)
+                fut = pool.submit(
+                    run_agentic_react_loop,
+                    model=model,
+                    user_prompt=prompt,
+                    project_name=proj_name,
+                    max_steps=task.max_steps or 14,
+                    agent_mode=agent_mode,
+                )
+                try:
+                    res = fut.result(timeout=timeout_sec)
+                except FuturesTimeout:
+                    res = {"status": "timeout", "steps": [], "telemetry": {}}
+                    reason = f"Timed out after {timeout_sec}s"
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
 
                 if not reason:
                     passed, reason = task.grade_fn(tmp_dir, res, state)

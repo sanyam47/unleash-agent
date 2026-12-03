@@ -1894,6 +1894,26 @@ AGENT_TOOLS_SCHEMA = [
         }
     },
     {
+        "name": "semantic_code_search",
+        "description": "Search the repository semantically over AST-chunked functions, classes, and methods (supports natural language queries and camelCase/snake_case matching).",
+        "parameters": {
+            "query": "Natural language question or concept/identifier query (e.g. 'how are JWT tokens verified')",
+            "top_k": "Optional integer max results (default 8)",
+            "language": "Optional language filter (e.g. 'python', 'typescript', 'go', 'rust')",
+            "path_prefix": "Optional relative path prefix filter (e.g. 'backend/core')"
+        }
+    },
+    {
+        "name": "lsp_query",
+        "description": "Query live persistent LSP daemon (pyright / typescript-language-server) for go-to-definition, find-references, or hover type info at a file line/column.",
+        "parameters": {
+            "path": "Relative file path in the project",
+            "action": "LSP action: 'definition', 'references', or 'hover'",
+            "line": "1-based line number (default 1)",
+            "col": "1-based column number (default 1)"
+        }
+    },
+    {
         "name": "pty_send_input",
         "description": "Send stdin input to a running interactive or background PTY session and read the immediate output delta.",
         "parameters": {
@@ -2358,6 +2378,35 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         rmap = build_repo_map(pdir, max_chars=max(500, min(max_c, 8000)))
         idx_info = index_workspace(pdir)
         return {"status": "success", "total_files": idx_info["total_files"], "repo_map": rmap or "No indexed code files."}
+
+    elif tool_name in ("semantic_code_search", "semantic_search", "code_search"):
+        q = str(args.get("query") or args.get("q") or "").strip()
+        if not q:
+            return {"status": "error", "error": "Missing 'query' argument for semantic_code_search"}
+        top_k = int(args.get("top_k") or args.get("limit") or 8)
+        lang = args.get("language")
+        prefix = args.get("path_prefix") or args.get("dir_path")
+        use_emb = bool(args.get("use_embeddings", False))
+        from backend.core.semantic_code_index import semantic_code_search
+        pdir = get_project_dir(sanitize_project_name(project_name))
+        res = semantic_code_search(pdir, q, top_k=top_k, language=lang, path_prefix=prefix, use_embeddings=use_emb)
+        return {"status": "success", **res}
+
+    elif tool_name in ("lsp_query", "goto_definition", "lsp"):
+        rel_p = str(args.get("path") or args.get("file_path") or "").strip()
+        if not rel_p:
+            return {"status": "error", "error": "Missing 'path' argument for lsp_query"}
+        act = str(args.get("action") or ("definition" if tool_name == "goto_definition" else "definition")).strip()
+        line_no = int(args.get("line") or 1)
+        col_no = int(args.get("col") or args.get("column") or 1)
+        pdir = get_project_dir(sanitize_project_name(project_name))
+        target = (pdir / rel_p).resolve()
+        if pdir.resolve() not in target.parents and target != pdir.resolve():
+            return {"status": "error", "error": "Path outside project workspace."}
+        if not target.exists() or not target.is_file():
+            return {"status": "error", "error": f"File '{rel_p}' not found."}
+        from backend.core.lsp_client import get_lsp_manager
+        return get_lsp_manager().lsp_query(pdir, target, action=act, line=line_no, col=col_no)
 
     elif tool_name in ("update_plan", "update_steps", "set_plan"):
         steps_arg = args.get("steps") or []
@@ -3426,6 +3475,26 @@ FRONTIER_PRO_EXTRA_TOOLS = [
         }
     },
     {
+        "name": "semantic_code_search",
+        "description": "Search the codebase semantically across AST-chunked functions, classes, and methods.",
+        "parameters": {
+            "query": "Natural language question or concept/identifier query",
+            "top_k": "Optional integer max results (default 8)",
+            "language": "Optional language filter",
+            "path_prefix": "Optional relative path prefix filter"
+        }
+    },
+    {
+        "name": "lsp_query",
+        "description": "Query persistent LSP server for go-to-definition, find-references, or hover type info.",
+        "parameters": {
+            "path": "Relative file path in the project",
+            "action": "LSP action: 'definition', 'references', or 'hover'",
+            "line": "1-based line number (default 1)",
+            "col": "1-based column number (default 1)"
+        }
+    },
+    {
         "name": "pty_send_input",
         "description": "Send stdin input to a running interactive/background PTY session and return new output.",
         "parameters": {
@@ -3505,10 +3574,12 @@ _INT_PARAM_NAMES = {
     "start_line", "end_line", "max_scrolls", "scroll_amount", "seconds",
     "x", "y", "camera_index", "start_page", "end_page", "limit",
     "days_ago", "max_steps", "amount", "timeout", "since_offset", "tail_lines", "wait_ms",
+    "top_k", "line", "col",
 }
 _BOOL_PARAM_NAMES = {
     "press_enter", "clear_existing", "park_turn", "confirm",
     "unread_only", "include_details", "parallel", "background", "append_newline",
+    "use_embeddings",
 }
 
 

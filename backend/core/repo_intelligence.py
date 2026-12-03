@@ -40,7 +40,25 @@ _IGNORE_DIRS = {
     ".ruff_cache",
 }
 
-_CODE_EXTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html", ".css"}
+_CODE_EXTS = {
+    ".py",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".go",
+    ".rs",
+    ".java",
+    ".c",
+    ".h",
+    ".cpp",
+    ".cc",
+    ".hpp",
+    ".html",
+    ".css",
+}
 _PYTHON_BUILTINS: Set[str] = set(dir(builtins)) | {"__name__", "__file__", "__doc__", "__package__", "__spec__", "__all__", "__builtins__"}
 
 _INDEX_LOCK = threading.Lock()
@@ -229,6 +247,194 @@ def _parse_js_ts_file(text: str, ext: str) -> Dict[str, Any]:
     }
 
 
+_TS_LANG_MAP = {
+    ".js": ("javascript", "javascript"),
+    ".mjs": ("javascript", "javascript"),
+    ".cjs": ("javascript", "javascript"),
+    ".jsx": ("tsx", "javascript"),
+    ".ts": ("typescript", "typescript"),
+    ".tsx": ("tsx", "typescript"),
+    ".go": ("go", "go"),
+    ".rs": ("rust", "rust"),
+    ".java": ("java", "java"),
+    ".c": ("c", "c"),
+    ".h": ("c", "c"),
+    ".cpp": ("cpp", "cpp"),
+    ".cc": ("cpp", "cpp"),
+    ".hpp": ("cpp", "cpp"),
+}
+_TS_PARSER_CACHE: Dict[str, Any] = {}
+
+
+def _get_tree_sitter_parser(ts_lang: str) -> Any:
+    with _INDEX_LOCK:
+        if ts_lang in _TS_PARSER_CACHE:
+            return _TS_PARSER_CACHE[ts_lang]
+    try:
+        from tree_sitter_language_pack import get_parser  # type: ignore
+
+        parser = get_parser(ts_lang)
+    except Exception:
+        parser = None
+    with _INDEX_LOCK:
+        _TS_PARSER_CACHE[ts_lang] = parser
+    return parser
+
+
+def _ts_extract_name(node: Any, src_bytes: bytes) -> str:
+    for field_name in ("name", "declarator", "type"):
+        child = node.child_by_field_name(field_name)
+        if child is not None:
+            if child.type in ("identifier", "type_identifier", "property_identifier", "field_identifier"):
+                return src_bytes[child.start_byte : child.end_byte].decode("utf-8", errors="replace")
+            nested = child.child_by_field_name("declarator") or child.child_by_field_name("name")
+            if nested is not None:
+                return src_bytes[nested.start_byte : nested.end_byte].decode("utf-8", errors="replace")
+            raw = src_bytes[child.start_byte : child.end_byte].decode("utf-8", errors="replace").strip()
+            m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", raw)
+            if m:
+                return m.group(0)
+    for ch in getattr(node, "children", []):
+        if ch.type in ("identifier", "type_identifier", "property_identifier", "field_identifier"):
+            return src_bytes[ch.start_byte : ch.end_byte].decode("utf-8", errors="replace")
+        if ch.type == "type_spec":
+            spec_name = _ts_extract_name(ch, src_bytes)
+            if spec_name:
+                return spec_name
+    return ""
+
+
+def _find_first_ts_syntax_error(node: Any) -> Optional[Dict[str, Any]]:
+    if getattr(node, "type", "") == "ERROR" or getattr(node, "is_missing", False):
+        return {
+            "line": node.start_point[0] + 1,
+            "col": node.start_point[1] + 1,
+            "message": f"Syntax error near unexpected token ({node.type})",
+        }
+    if getattr(node, "has_error", False):
+        for ch in getattr(node, "children", []):
+            err = _find_first_ts_syntax_error(ch)
+            if err:
+                return err
+    return None
+
+
+def _parse_tree_sitter_file(text: str, ext: str) -> Optional[Dict[str, Any]]:
+    lang_info = _TS_LANG_MAP.get(ext.lower())
+    if not lang_info:
+        return None
+    ts_lang, display_lang = lang_info
+    parser = _get_tree_sitter_parser(ts_lang)
+    if parser is None:
+        return None
+
+    src_bytes = text.encode("utf-8", errors="replace")
+    try:
+        tree = parser.parse(src_bytes)
+    except Exception:
+        return None
+
+    lines = text.splitlines()
+    symbols: List[Dict[str, Any]] = []
+    imports: List[Dict[str, Any]] = []
+    exported_names: Set[str] = set()
+    syntax_err = _find_first_ts_syntax_error(tree.root_node)
+
+    sym_types = {
+        "function_declaration": "function",
+        "generator_function_declaration": "function",
+        "function_definition": "function",
+        "function_item": "function",
+        "method_declaration": "method",
+        "method_definition": "method",
+        "class_declaration": "class",
+        "class_specifier": "class",
+        "struct_item": "class",
+        "impl_item": "class",
+        "trait_item": "class",
+        "enum_item": "class",
+        "interface_declaration": "class",
+        "type_alias_declaration": "class",
+        "type_declaration": "class",
+    }
+
+    def sig_at(line_1: int, fallback: str) -> str:
+        if 1 <= line_1 <= len(lines):
+            return lines[line_1 - 1].strip()[:120]
+        return fallback
+
+    def walk(node: Any, exported: bool = False) -> None:
+        ntype = node.type
+        if ntype == "export_statement":
+            for ch in node.children:
+                walk(ch, exported=True)
+            return
+
+        if ntype in ("import_statement", "import_declaration", "use_declaration", "preproc_include"):
+            raw = src_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+            m = re.search(r"""["'<]([^"'>]+)["'>]""", raw)
+            mod = m.group(1) if m else raw.strip().rstrip(";")
+            if display_lang == "rust" and not m:
+                mod = re.sub(r"^\s*(?:pub\s+)?use\s+", "", raw).strip().rstrip(";")
+            imports.append({"module": mod, "names": [], "level": 0, "line": node.start_point[0] + 1})
+            return
+
+        if ntype == "lexical_declaration":
+            for ch in node.children:
+                if ch.type == "variable_declarator":
+                    name_node = ch.child_by_field_name("name")
+                    val_node = ch.child_by_field_name("value")
+                    if name_node is not None and val_node is not None and val_node.type in (
+                        "arrow_function",
+                        "function_expression",
+                        "function",
+                    ):
+                        nm = src_bytes[name_node.start_byte : name_node.end_byte].decode("utf-8", errors="replace")
+                        sline = node.start_point[0] + 1
+                        eline = node.end_point[0] + 1
+                        symbols.append({"name": nm, "kind": "function", "signature": sig_at(sline, nm), "line": sline, "end_line": eline})
+                        if exported:
+                            exported_names.add(nm)
+            return
+
+        if ntype in sym_types:
+            kind = sym_types[ntype]
+            nm = _ts_extract_name(node, src_bytes)
+            if nm:
+                sline = node.start_point[0] + 1
+                eline = node.end_point[0] + 1
+                symbols.append({"name": nm, "kind": kind, "signature": sig_at(sline, nm), "line": sline, "end_line": eline})
+                if exported or display_lang in ("go", "rust", "java", "c", "cpp"):
+                    exported_names.add(nm)
+            if kind == "class":
+                body = node.child_by_field_name("body")
+                if body is not None:
+                    for ch in body.children:
+                        walk(ch, exported=exported)
+            return
+
+        if ntype in ("program", "source_file", "compilation_unit", "declaration_list", "class_body", "translation_unit"):
+            for ch in node.children:
+                walk(ch, exported=exported)
+
+    walk(tree.root_node)
+
+    # Also capture CommonJS require("...") in JS/TS files
+    if display_lang in ("javascript", "typescript"):
+        req_pat = re.compile(r"""require\(\s*["']([^"']+)["']\s*\)""")
+        for lineno, line in enumerate(lines, start=1):
+            for rm in req_pat.finditer(line):
+                imports.append({"module": rm.group(1), "names": [], "level": 0, "line": lineno})
+
+    return {
+        "lang": display_lang,
+        "symbols": symbols,
+        "imports": imports,
+        "exported_names": exported_names,
+        "syntax_error": syntax_err,
+    }
+
+
 def _parse_single_file(file_path: Path) -> Dict[str, Any]:
     key = str(file_path.resolve())
     try:
@@ -250,8 +456,14 @@ def _parse_single_file(file_path: Path) -> Dict[str, Any]:
         text = file_path.read_text(encoding="utf-8", errors="replace")
         if ext == ".py":
             parsed = _parse_python_file(text)
-        elif ext in (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"):
-            parsed = _parse_js_ts_file(text, ext)
+        elif ext in _TS_LANG_MAP:
+            ts_parsed = _parse_tree_sitter_file(text, ext)
+            if ts_parsed is not None:
+                parsed = ts_parsed
+            elif ext in (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"):
+                parsed = _parse_js_ts_file(text, ext)
+            else:
+                parsed = {"lang": _TS_LANG_MAP[ext][1], "symbols": [], "imports": [], "exported_names": set(), "syntax_error": None}
         else:
             parsed = {"lang": ext.lstrip("."), "symbols": [], "imports": [], "exported_names": set(), "syntax_error": None}
 
@@ -788,20 +1000,40 @@ def run_diagnostics(
                     diagnostics.extend(normalize_ruff_json(p.stdout))
                 except Exception:
                     pass
-            pyright_cmd = _resolve_python_cli_cmd("pyright")
-            if pyright_cmd:
-                try:
-                    p = subprocess.run(
-                        pyright_cmd + ["--outputjson", str(target)],
-                        cwd=str(root), capture_output=True, text=True, timeout=12, creationflags=cflags,
-                    )
-                    diagnostics.extend(normalize_pyright_json(p.stdout))
-                except Exception:
-                    pass
+            pyright_diags: Optional[List[Dict[str, Any]]] = None
+            try:
+                from backend.core.lsp_client import get_lsp_manager
+
+                pyright_diags = get_lsp_manager().get_diagnostics(root, target, content=content, wait_sec=2.5)
+            except Exception:
+                pyright_diags = None
+
+            if pyright_diags is not None:
+                diagnostics.extend(pyright_diags)
+            else:
+                pyright_cmd = _resolve_python_cli_cmd("pyright")
+                if pyright_cmd:
+                    try:
+                        p = subprocess.run(
+                            pyright_cmd + ["--outputjson", str(target)],
+                            cwd=str(root), capture_output=True, text=True, timeout=12, creationflags=cflags,
+                        )
+                        diagnostics.extend(normalize_pyright_json(p.stdout))
+                    except Exception:
+                        pass
 
     elif ext in (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"):
-        # Check relative local JS/TS imports
-        parsed_js = _parse_js_ts_file(content, ext)
+        # Parse via tree-sitter (with regex fallback) and check relative local JS/TS imports
+        parsed_js = _parse_tree_sitter_file(content, ext) or _parse_js_ts_file(content, ext)
+        syn = parsed_js.get("syntax_error")
+        if isinstance(syn, dict):
+            diagnostics.append({
+                "line": int(syn.get("line") or 1),
+                "col": int(syn.get("col") or 1),
+                "severity": "error",
+                "code": "SYNTAX_ERROR",
+                "message": str(syn.get("message") or "Syntax error"),
+            })
         all_paths = set(index_workspace(root)["files"].keys())
         for imp in parsed_js.get("imports") or []:
             mod = str(imp.get("module") or "")
@@ -813,29 +1045,54 @@ def run_diagnostics(
                     "code": "BROKEN_LOCAL_IMPORT",
                     "message": f"Relative module '{mod}' not found in workspace.",
                 })
-        if ext in (".js", ".mjs", ".cjs") and shutil.which("node"):
+
+        lsp_ts_diags: Optional[List[Dict[str, Any]]] = None
+        if use_external and target.exists():
             try:
-                with tempfile.NamedTemporaryFile(suffix=".js", delete=False, mode="w", encoding="utf-8") as tmp:
-                    tmp.write(content)
-                    tmp_path = tmp.name
+                from backend.core.lsp_client import get_lsp_manager
+
+                lsp_ts_diags = get_lsp_manager().get_diagnostics(root, target, content=content, wait_sec=3.0)
+            except Exception:
+                lsp_ts_diags = None
+
+        if lsp_ts_diags is not None:
+            diagnostics.extend(lsp_ts_diags)
+        else:
+            if ext in (".js", ".mjs", ".cjs") and shutil.which("node"):
                 try:
-                    p = subprocess.run(["node", "-c", tmp_path], capture_output=True, text=True, timeout=5)
-                    if p.returncode != 0:
-                        err_ln = (p.stderr or "JavaScript syntax error").strip().splitlines()[0]
-                        diagnostics.append({"line": 1, "col": 1, "severity": "error", "code": "JS_SYNTAX", "message": err_ln})
-                finally:
-                    Path(tmp_path).unlink(missing_ok=True)
-            except Exception:
-                pass
-        if use_external and ext in (".ts", ".tsx") and (root / "tsconfig.json").exists() and shutil.which("tsc"):
-            try:
-                p = subprocess.run(["tsc", "--noEmit", "--pretty", "false"], cwd=str(root), capture_output=True, text=True, timeout=8)
-                if p.returncode != 0 and p.stdout:
-                    for line in p.stdout.splitlines()[:6]:
-                        if line.strip():
-                            diagnostics.append({"line": 1, "col": 1, "severity": "error", "code": "TSC", "message": line.strip()[:180]})
-            except Exception:
-                pass
+                    with tempfile.NamedTemporaryFile(suffix=".js", delete=False, mode="w", encoding="utf-8") as tmp:
+                        tmp.write(content)
+                        tmp_path = tmp.name
+                    try:
+                        p = subprocess.run(["node", "-c", tmp_path], capture_output=True, text=True, timeout=5)
+                        if p.returncode != 0:
+                            err_ln = (p.stderr or "JavaScript syntax error").strip().splitlines()[0]
+                            diagnostics.append({"line": 1, "col": 1, "severity": "error", "code": "JS_SYNTAX", "message": err_ln})
+                    finally:
+                        Path(tmp_path).unlink(missing_ok=True)
+                except Exception:
+                    pass
+            if use_external and ext in (".ts", ".tsx") and (root / "tsconfig.json").exists() and shutil.which("tsc"):
+                try:
+                    p = subprocess.run(["tsc", "--noEmit", "--pretty", "false"], cwd=str(root), capture_output=True, text=True, timeout=8)
+                    if p.returncode != 0 and p.stdout:
+                        for line in p.stdout.splitlines()[:6]:
+                            if line.strip():
+                                diagnostics.append({"line": 1, "col": 1, "severity": "error", "code": "TSC", "message": line.strip()[:180]})
+                except Exception:
+                    pass
+
+    elif ext in _TS_LANG_MAP:
+        parsed_ts = _parse_tree_sitter_file(content, ext)
+        if parsed_ts and isinstance(parsed_ts.get("syntax_error"), dict):
+            syn = parsed_ts["syntax_error"]
+            diagnostics.append({
+                "line": int(syn.get("line") or 1),
+                "col": int(syn.get("col") or 1),
+                "severity": "error",
+                "code": "SYNTAX_ERROR",
+                "message": str(syn.get("message") or "Syntax error"),
+            })
 
     # Deduplicate by (line, code, message) & sort cleanly
     deduped: List[Dict[str, Any]] = []

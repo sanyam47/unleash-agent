@@ -202,6 +202,15 @@ def extract_workspace_path_from_prompt(text: str) -> Optional[Path]:
         elif not p.exists() and p.suffix and len(p.suffix) <= 6:
             p = p.parent
         return _validate_safe_os_path(p)
+
+    # 3. Standalone existing Windows path mentioned directly (e.g. "Edit C:\myproj\app.py")
+    m_bare = re.search(r'(?:^|[\s"\'`(])([a-zA-Z]:[\\/][^\s"\'`<>)]+)', text)
+    if m_bare:
+        p = Path(m_bare.group(1).strip().rstrip('.,;:!\\/')).resolve()
+        if p.exists():
+            if p.is_file():
+                p = p.parent
+            return _validate_safe_os_path(p)
     return None
 
 def _validate_safe_os_path(p: Path) -> Optional[Path]:
@@ -2381,7 +2390,7 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
                 mgr = get_pty_manager()
                 existing = [
                     s for s in mgr.list_sessions(clean_proj)
-                    if s["session_id"] == (session_id or "default") and s.get("alive")
+                    if s["session_id"] == (session_id or "default")
                 ]
                 if not existing and proj_dir.exists():
                     explicit_cwd = str(proj_dir.resolve())

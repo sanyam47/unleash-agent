@@ -1097,10 +1097,12 @@ def get_sandboxed_shell_env(
                 user_scripts_list.append(sp)
     except Exception:
         pass
-    cur_path = env.get("PATH", "")
-    path_parts = [p for p in [py_dir, py_scripts, *user_scripts_list] if p and p not in cur_path]
+    # Case-insensitive PATH deduplication for Windows CreateProcessW Unicode env blocks
+    path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
+    cur_path = env.get(path_key, "")
+    path_parts = [p for p in [py_dir, py_scripts, *user_scripts_list] if p and p.lower() not in cur_path.lower()]
     if path_parts:
-        env["PATH"] = os.pathsep.join(path_parts + ([cur_path] if cur_path else []))
+        env[path_key] = os.pathsep.join(path_parts + ([cur_path] if cur_path else []))
 
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"

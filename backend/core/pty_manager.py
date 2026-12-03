@@ -24,14 +24,33 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
+from backend.core.kernel_sandbox import (
+    AppContainerPopen,
+    DockerContainerPopen,
+    resolve_posix_container_path,
+)
 from backend.core.sandbox import (
     SANDBOX_BASE_DIR,
     _kill_process_tree,
     WindowsJobManager,
+    get_docker_cmd,
     get_sandboxed_shell_env,
+    is_docker_available,
     is_within_workspace,
     validate_sandboxed_command,
 )
+
+_DOCKER_PROBE_CACHE: Tuple[float, bool] = (0.0, False)
+
+
+def _cached_docker_available() -> bool:
+    global _DOCKER_PROBE_CACHE
+    now = time.monotonic()
+    if (now - _DOCKER_PROBE_CACHE[0]) < 15.0:
+        return _DOCKER_PROBE_CACHE[1]
+    avail = is_docker_available()
+    _DOCKER_PROBE_CACHE = (now, avail)
+    return avail
 
 # Generous limits for real dev/test shells while blocking runaway leaks / fork-bombs
 PTY_JOB_MEMORY_BYTES = 1024 * 1024 * 1024  # 1 GB
@@ -117,6 +136,9 @@ class PersistentShellSession:
         self._stderr_eof = False
         self._exit_code: Optional[int] = None
         self._is_background = False
+        self.isolation_engine = "host_pty" if self.allow_host_escape else (
+            "windows_appcontainer_pty" if os.name == "nt" else "posix_sandbox_pty"
+        )
         self.created_at = time.time()
         self.last_active = time.time()
 
@@ -143,35 +165,75 @@ class PersistentShellSession:
         ws_dir = Path(self.workspace_root) if self.workspace_root else Path(self.cwd)
         return get_sandboxed_shell_env(workspace_dir=ws_dir, extra_env=self.env_overrides)
 
+    def _use_posix_shell_syntax(self) -> bool:
+        return (os.name != "nt") or (self.isolation_engine == "docker_airgap_pty")
+
     def _start_shell(self, idle_park: bool = True) -> None:
         self._terminate_locked(keep_buffers=False)
         env = self._build_env()
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        # Park idle synchronous shells in SANDBOX_BASE_DIR so Windows never holds a CWD lock on temp/user dirs
-        SANDBOX_BASE_DIR.mkdir(parents=True, exist_ok=True)
-        spawn_cwd = str(SANDBOX_BASE_DIR) if (os.name == "nt" and idle_park) else self.cwd
-        popen_kwargs: Dict[str, Any] = {
-            "stdin": subprocess.PIPE,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.PIPE,
-            "bufsize": 0,
-            "cwd": spawn_cwd,
-            "env": env,
-            "creationflags": creationflags,
-        }
-        if os.name == "nt":
-            shell_cmd = ["cmd.exe", "/Q", "/D", "/K", "@echo off"]
-        else:
-            bash_bin = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
-            shell_cmd = [bash_bin, "--noprofile", "--norc"] if "bash" in bash_bin else [bash_bin]
-            popen_kwargs["start_new_session"] = True
+        pty_tmp_dir = SANDBOX_BASE_DIR / "_pty_tmp"
+        pty_tmp_dir.mkdir(parents=True, exist_ok=True)
+        spawn_cwd = str(pty_tmp_dir) if (os.name == "nt" and idle_park) else self.cwd
 
-        self._proc = subprocess.Popen(shell_cmd, **popen_kwargs)
+        # Tier 1 Kernel Isolation: Persistent air-gapped Docker container when Docker is running
+        if not self.allow_host_escape and self.workspace_root and _cached_docker_available():
+            try:
+                self._proc = DockerContainerPopen(
+                    docker_bin=get_docker_cmd(),
+                    workspace_root=Path(self.workspace_root),
+                )
+                self.isolation_engine = "docker_airgap_pty"
+            except Exception:
+                self._proc = None
+
+        # Tier 2 Kernel Isolation: Windows AppContainer (zero network caps, workspace-only ACL)
+        if self._proc is None and os.name == "nt" and not self.allow_host_escape:
+            comspec = os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe")
+            grant_list: List[Path] = [pty_tmp_dir]
+            ws_grant = Path(self.workspace_root or self.cwd)
+            if ws_grant.exists():
+                grant_list.append(ws_grant)
+            ac_spawn_cwd = self.cwd if Path(self.cwd).exists() else spawn_cwd
+            try:
+                self._base_ac_env = dict(env)
+                self._proc = AppContainerPopen(
+                    command_line=f'"{comspec}" /Q /D /K @echo off',
+                    cwd=ac_spawn_cwd,
+                    env=env,
+                    grant_paths=grant_list,
+                )
+                self.isolation_engine = "windows_appcontainer_pty"
+            except Exception as ac_err:
+                print(f"[AppContainer Notice]: Falling back to host PTY with job limits: {ac_err}")
+                self._proc = None
+
+        # Host / Fallback subprocess spawn
+        if self._proc is None:
+            popen_kwargs: Dict[str, Any] = {
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "bufsize": 0,
+                "cwd": spawn_cwd,
+                "env": env,
+                "creationflags": creationflags,
+            }
+            if os.name == "nt":
+                shell_cmd = ["cmd.exe", "/Q", "/D", "/K", "@echo off"]
+                self.isolation_engine = "host_pty" if self.allow_host_escape else "windows_job_pty"
+            else:
+                bash_bin = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
+                shell_cmd = [bash_bin, "--noprofile", "--norc"] if "bash" in bash_bin else [bash_bin]
+                popen_kwargs["start_new_session"] = True
+                self.isolation_engine = "host_pty" if self.allow_host_escape else "posix_sandbox_pty"
+            self._proc = subprocess.Popen(shell_cmd, **popen_kwargs)
+
         self._stdout_eof = False
         self._stderr_eof = False
         self._exit_code = None
 
-        if os.name == "nt":
+        if os.name == "nt" and self.isolation_engine != "docker_airgap_pty":
             try:
                 jm = WindowsJobManager(
                     memory_limit_bytes=PTY_JOB_MEMORY_BYTES,
@@ -236,7 +298,7 @@ class PersistentShellSession:
             return
         uid = uuid.uuid4().hex[:10]
         marker = f"__PTY_READY_{uid}__"
-        if os.name == "nt":
+        if not self._use_posix_shell_syntax():
             payload = f"@echo off\r\n@echo {marker}\r\n"
         else:
             payload = f"printf '{marker}\\n'\n"
@@ -275,12 +337,8 @@ class PersistentShellSession:
             self.last_active = time.time()
             # If caller explicitly requests a valid subdirectory/directory shift
             requested_cwd = str(Path(cwd).resolve()) if cwd else None
-            if not self.is_alive():
-                if requested_cwd and os.path.isdir(requested_cwd):
-                    self.cwd = requested_cwd
-                self._start_shell()
 
-            # Check safety relative to the session's LIVE cwd (not stale initial cwd!)
+            # Check safety BEFORE spawning shell process
             effective_cwd = requested_cwd or self.cwd
             safety = validate_sandboxed_command(
                 cmd_clean,
@@ -296,16 +354,28 @@ class PersistentShellSession:
                     "risk_level": safety.get("risk_level", "HIGH"),
                     "session_id": self.session_id,
                     "cwd": self.cwd,
+                    "isolation": self.isolation_engine,
                     "mode": "pty_sandbox_gate",
                 }
 
+            if not self.is_alive():
+                if requested_cwd and os.path.isdir(requested_cwd):
+                    self.cwd = requested_cwd
+                self._start_shell(idle_park=False)
+            elif requested_cwd and os.path.normcase(requested_cwd) != os.path.normcase(self.cwd) and self.isolation_engine == "windows_appcontainer_pty":
+                if os.path.isdir(requested_cwd):
+                    self.cwd = requested_cwd
+                self._start_shell(idle_park=False)
+
             # Sync shell into effective session directory before running command, then park idle outside workspace
             target_run_cwd = requested_cwd or self.cwd
-            idle_park_dir = str(SANDBOX_BASE_DIR)
-            SANDBOX_BASE_DIR.mkdir(parents=True, exist_ok=True)
+            pty_tmp_dir = SANDBOX_BASE_DIR / "_pty_tmp"
+            pty_tmp_dir.mkdir(parents=True, exist_ok=True)
+            idle_park_dir = str(pty_tmp_dir)
 
             uid = uuid.uuid4().hex[:12]
             out_prefix = f"__PTY_OUT_{uid}__:"
+            env_marker = f"__PTY_ENV_{uid}__"
             end_marker = f"__PTY_END_{uid}__"
             err_marker = f"__PTY_ERR_{uid}__"
 
@@ -314,22 +384,43 @@ class PersistentShellSession:
                 err_start = self._err_buf.total_chars
 
             norm_cmd = cmd_clean.replace("\r\n", "\n")
-            if os.name == "nt":
+            is_ac = self.isolation_engine == "windows_appcontainer_pty"
+            if not self._use_posix_shell_syntax():
                 norm_cmd_nl = norm_cmd.replace("\n", "\r\n")
-                script = (
-                    f'@if exist "{target_run_cwd}" cd /d "{target_run_cwd}"\r\n'
-                    f"@ver >nul\r\n"
-                    f"{norm_cmd_nl}\r\n"
-                    f'@set "__PTY_RC__=%ERRORLEVEL%"\r\n'
-                    f"@echo off\r\n"
-                    f"@echo {out_prefix}%__PTY_RC__%\r\n"
-                    f"@cd\r\n"
-                    f'@cd /d "{idle_park_dir}"\r\n'
-                    f"@echo {end_marker}\r\n"
-                    f"@echo {err_marker} 1>&2\r\n"
-                )
+                if is_ac:
+                    # AppContainer starts directly in `self.cwd`, captures @cd + @set delta, and exits cleanly to avoid CWD handle locks
+                    script = (
+                        f"@ver >nul\r\n"
+                        f"{norm_cmd_nl}\r\n"
+                        f'@set "__PTY_RC__=%ERRORLEVEL%"\r\n'
+                        f"@echo off\r\n"
+                        f"@echo {out_prefix}%__PTY_RC__%\r\n"
+                        f"@cd\r\n"
+                        f"@echo {env_marker}\r\n"
+                        f"@set\r\n"
+                        f"@echo {end_marker}\r\n"
+                        f"@echo {err_marker} 1>&2\r\n"
+                        f"@exit\r\n"
+                    )
+                else:
+                    script = (
+                        f'@if exist "{target_run_cwd}" cd /d "{target_run_cwd}"\r\n'
+                        f"@ver >nul\r\n"
+                        f"{norm_cmd_nl}\r\n"
+                        f'@set "__PTY_RC__=%ERRORLEVEL%"\r\n'
+                        f"@echo off\r\n"
+                        f"@echo {out_prefix}%__PTY_RC__%\r\n"
+                        f"@cd\r\n"
+                        f'@cd /d "{idle_park_dir}"\r\n'
+                        f"@echo {end_marker}\r\n"
+                        f"@echo {err_marker} 1>&2\r\n"
+                    )
             else:
-                cd_prefix = f'cd "{target_run_cwd}"\n' if target_run_cwd else ""
+                if self.isolation_engine == "docker_airgap_pty" and self.workspace_root:
+                    container_cwd = resolve_posix_container_path(target_run_cwd, self.workspace_root)
+                    cd_prefix = f'cd "{container_cwd}"\n'
+                else:
+                    cd_prefix = f'cd "{target_run_cwd}"\n' if target_run_cwd else ""
                 script = (
                     f"{cd_prefix}"
                     f"true\n"
@@ -425,13 +516,40 @@ class PersistentShellSession:
                 pass  # preserve user newline naturally
 
             meta_block = raw_out[idx_out + len(out_prefix):idx_end]
-            meta_lines = [ln.strip() for ln in meta_block.splitlines() if ln.strip()]
+            env_section = ""
+            if env_marker in meta_block:
+                meta_head, env_section = meta_block.split(env_marker, 1)
+            else:
+                meta_head = meta_block
+            meta_lines = [ln.strip() for ln in meta_head.splitlines() if ln.strip()]
             exit_code = 0
             if meta_lines:
                 m_rc = re.search(r"(-?\d+)", meta_lines[0])
                 if m_rc:
                     exit_code = int(m_rc.group(1))
             observed_cwd = meta_lines[1] if len(meta_lines) >= 2 else self.cwd
+
+            if is_ac:
+                # Persist modified/added env vars from @set and close AppContainer handle so workspace locks release cleanly
+                if env_section:
+                    base_ci = {str(k).upper(): str(v) for k, v in getattr(self, "_base_ac_env", {}).items()}
+                    for eln in env_section.splitlines():
+                        if "=" in eln and not eln.startswith("="):
+                            ek, ev = eln.split("=", 1)
+                            ek_clean = ek.strip()
+                            if not ek_clean or ek_clean.upper() in ("__PTY_RC__", "PROMPT", "ERRORLEVEL"):
+                                continue
+                            if base_ci.get(ek_clean.upper()) != ev:
+                                self.env_overrides[ek_clean] = ev
+                try:
+                    if self._proc is not None:
+                        self._proc.wait(timeout=1.5)
+                except Exception:
+                    pass
+                self._terminate_locked(keep_buffers=True)
+            if self.isolation_engine == "docker_airgap_pty" and self.workspace_root and observed_cwd.startswith("/workspace"):
+                rel_obs = observed_cwd[len("/workspace"):].lstrip("/")
+                observed_cwd = str((Path(self.workspace_root) / rel_obs).resolve()) if rel_obs else str(Path(self.workspace_root).resolve())
 
             idx_err = raw_err.find(err_marker)
             clean_stderr = raw_err[:idx_err] if idx_err != -1 else raw_err
@@ -451,6 +569,7 @@ class PersistentShellSession:
                         "execution_time_sec": dur,
                         "session_id": self.session_id,
                         "cwd": self.cwd,
+                        "isolation": self.isolation_engine,
                         "mode": "pty_sandbox_gate",
                     }
             if observed_cwd and os.path.isdir(observed_cwd):
@@ -465,6 +584,7 @@ class PersistentShellSession:
                 "execution_time_sec": dur,
                 "session_id": self.session_id,
                 "cwd": self.cwd,
+                "isolation": self.isolation_engine,
                 "mode": "persistent_pty",
             }
 
@@ -504,7 +624,7 @@ class PersistentShellSession:
                 err_off = self._err_buf.total_chars
 
             norm_cmd = cmd_clean.replace("\r\n", "\n")
-            if os.name == "nt":
+            if not self._use_posix_shell_syntax():
                 payload = norm_cmd.replace("\n", "\r\n") + "\r\n"
             else:
                 payload = norm_cmd + "\n"
@@ -555,7 +675,7 @@ class PersistentShellSession:
 
             payload = str(text or "")
             if append_newline:
-                payload += "\r\n" if os.name == "nt" else "\n"
+                payload += "\n" if self._use_posix_shell_syntax() else "\r\n"
 
             try:
                 self._proc.stdin.write(payload.encode("utf-8", errors="replace"))
@@ -646,6 +766,12 @@ class PersistentShellSession:
                         stream.close()
                 except Exception:
                     pass
+            cleanup_fn = getattr(proc, "cleanup_container", None)
+            if callable(cleanup_fn):
+                cleanup_fn()
+            close_fn = getattr(proc, "close_handle", None)
+            if callable(close_fn):
+                close_fn()
         if jm is not None:
             jm.close()
         if not keep_buffers:
@@ -818,6 +944,7 @@ class PTYSessionManager:
                         "alive": sess.is_alive(),
                         "pid": sess.pid,
                         "cwd": sess.cwd,
+                        "isolation": sess.isolation_engine,
                         "background": sess._is_background,
                         "last_active": round(sess.last_active, 2),
                     }

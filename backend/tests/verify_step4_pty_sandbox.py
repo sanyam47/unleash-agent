@@ -220,10 +220,85 @@ def test_3_hardened_sandbox_jail_secrets_obfuscation_and_timeout():
     print("-> PASS: Sandbox CWD jail, obfuscation blocks, secret env stripping, and timeout kill verified.")
 
 
+def test_4_real_kernel_appcontainer_and_docker_spec():
+    print("\n=== [4] Testing Real OS-Kernel Isolation (Windows AppContainer Read/Write/Net Block + Docker Spec) ===")
+    import socket as _sock
+    from unittest import mock
+    from backend.core.agent_tools import dispatch_tool, register_custom_workspace
+    from backend.core.kernel_sandbox import DockerContainerPopen, resolve_posix_container_path
+    from backend.core.pty_manager import get_pty_manager
+
+    assert resolve_posix_container_path(r"C:\proj\sub\a.py", r"C:\proj") == "/workspace/sub/a.py"
+
+    # Verify DockerContainerPopen hardened flags (--network none, --cap-drop=ALL, no-new-privileges)
+    docker_cmds = []
+    class _FakeSubRes:
+        returncode = 0
+        stderr = ""
+        stdout = "cid123"
+    class _FakeExec:
+        stdin = stdout = stderr = None
+        pid = 999
+        returncode = None
+        def poll(self): return None
+        def wait(self, timeout=None): return 0
+    with mock.patch("backend.core.kernel_sandbox.subprocess.run", side_effect=lambda cmd, **kw: (docker_cmds.append(cmd), _FakeSubRes())[1]), \
+         mock.patch("backend.core.kernel_sandbox.subprocess.Popen", return_value=_FakeExec()):
+        d_proc = DockerContainerPopen("docker", ROOT_DIR)
+        assert "--network" in d_proc_cmd_args(docker_cmds[0]) if False else "--network" in docker_cmds[0]
+        assert "none" in docker_cmds[0] and "--cap-drop=ALL" in docker_cmds[0]
+        assert "--security-opt=no-new-privileges:true" in docker_cmds[0]
+        d_proc.cleanup_container()
+        assert any("rm" in c and d_proc.container_name in c for c in docker_cmds)
+
+    if os.name == "nt":
+        with tempfile.TemporaryDirectory() as td_ws, tempfile.NamedTemporaryFile(delete=False) as out_secret:
+            outside_path = Path(out_secret.name).resolve()
+            out_secret.write(b"TOP_SECRET_HOST_CONTENT")
+            out_secret.close()
+            try:
+                ws = Path(td_ws).resolve()
+                proj = "step4_kernel_ac_ws"
+                register_custom_workspace(proj, ws)
+                mgr = get_pty_manager()
+                probe_script = ws / "kernel_probe.py"
+                probe_script.write_text(
+                    "import pathlib, socket\n"
+                    f"(pathlib.Path(r'{ws}') / 'inside.txt').write_text('ok', encoding='utf-8')\n"
+                    f"assert (pathlib.Path(r'{ws}') / 'inside.txt').read_text(encoding='utf-8') == 'ok'\n"
+                    f"for label, fn in [\n"
+                    f"    ('OUTSIDE_READ', lambda: pathlib.Path(r'{outside_path}').read_text()),\n"
+                    f"    ('OUTSIDE_WRITE', lambda: pathlib.Path(r'{outside_path}').write_text('pwn')),\n"
+                    f"    ('NET_CONNECT', lambda: socket.create_connection(('1.1.1.1', 80), timeout=2)),\n"
+                    f"]:\n"
+                    f"    try:\n"
+                    f"        fn()\n"
+                    f"        raise AssertionError(label + ' was NOT blocked!')\n"
+                    f"    except PermissionError as pe:\n"
+                    f"        print(label + '_BLOCKED:' + type(pe).__name__, flush=True)\n",
+                    encoding="utf-8",
+                )
+                try:
+                    res = dispatch_tool("run_command", {"command": "python kernel_probe.py"}, {"project_name": proj})
+                    assert res.get("exit_code") == 0, res
+                    assert res.get("isolation") == "windows_appcontainer_pty", res
+                    out = res.get("stdout", "")
+                    assert "OUTSIDE_READ_BLOCKED:PermissionError" in out, out
+                    assert "OUTSIDE_WRITE_BLOCKED:PermissionError" in out, out
+                    assert "NET_CONNECT_BLOCKED:PermissionError" in out, out
+                finally:
+                    mgr.kill_session(proj, "default")
+            finally:
+                outside_path.unlink(missing_ok=True)
+
+    print("-> PASS: Real Windows AppContainer kernel read/write/network block & Docker hardened spec verified.")
+
+
 def main():
     test_1_persistent_state_and_exit_codes()
     test_2_interactive_and_background_pty_lifecycle()
     test_3_hardened_sandbox_jail_secrets_obfuscation_and_timeout()
+    test_4_real_kernel_appcontainer_and_docker_spec()
     print("\n=== ALL STEP 4 PERSISTENT PTY & HARDENED SANDBOX VERIFICATION TESTS PASSED! ===")
 
 

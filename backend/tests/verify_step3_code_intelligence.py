@@ -130,6 +130,18 @@ def test_2_builtin_semantic_and_external_diagnostics():
         js_codes = {d["code"] for d in w_js.get("diagnostics") or []}
         assert "BROKEN_LOCAL_IMPORT" in js_codes, w_js
 
+        # Live ruff & pyright execution when installed (even in Windows --user Scripts)
+        from backend.core.repo_intelligence import _resolve_python_cli_cmd
+        if _resolve_python_cli_cmd("ruff") and _resolve_python_cli_cmd("pyright"):
+            (ws / "typed_bug.py").write_text(
+                "import sys\n\ndef bad_ret(x: int) -> str:\n    return x\n",
+                encoding="utf-8",
+            )
+            ext_diag = run_diagnostics(ws, "typed_bug.py", use_external=True)
+            ext_codes = {d["code"] for d in ext_diag.get("diagnostics") or []}
+            assert "F401" in ext_codes, ext_diag
+            assert any("Type" in c or "Return" in c for c in ext_codes), ext_diag
+
     # External ruff & pyright JSON normalization
     ruff_parsed = normalize_ruff_json(json.dumps([{"code": "F821", "message": "Undefined name `foo`", "location": {"row": 4, "column": 5}}]))
     assert ruff_parsed == [{"line": 4, "col": 5, "severity": "error", "code": "F821", "message": "Undefined name `foo`"}]

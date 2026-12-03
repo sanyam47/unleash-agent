@@ -36,6 +36,16 @@ def test_1_smart_two_strike_loop_recovery():
     )
     assert "[LOOP GUARD]" in nudge_3 and "3 times" in det_3
 
+    # Guard against multi-word prose `Action:` sentences (e.g. from 8B models)
+    from backend.core.agent_engine import parse_react_output
+    th_p, act_p, args_p, _ = parse_react_output(
+        "Thought: Let me verify.\nAction: Verify that all necessary tools are called.\n\nFinal Answer: Done."
+    )
+    assert act_p is None and args_p is None, (th_p, act_p, args_p)
+    # Valid zero-arg & paren calls still parse cleanly
+    _, act_ok, args_ok, _ = parse_react_output("Thought: Checking time.\nAction: get_current_time()")
+    assert act_ok == "get_current_time" and args_ok == {}, (act_ok, args_ok)
+
     with tempfile.TemporaryDirectory() as td_ws, tempfile.TemporaryDirectory() as td_trace:
         os.environ["UNLEASH_TRACE_DIR"] = td_trace
         try:
@@ -54,15 +64,18 @@ def test_1_smart_two_strike_loop_recovery():
                 seen_msgs.append(list(messages))
                 i = turn["i"]
                 turn["i"] += 1
-                if i in (0, 1):
+                if i == 0:
+                    # Prose Action + premature Final Answer triggers FORMAT REPAIR cleanly instead of Unknown tool 'Verify'
+                    return {"content": "Thought: Need to check.\nAction: Verify the name of the test file first.\n\nFinal Answer: Checked.", "eval_count": 10, "duration_sec": 0.02}
+                if i in (1, 2):
                     # Model stalls twice calling list_dir('.')
                     return {"content": 'Thought: Listing workspace.\nAction: list_dir({"dir_path": "."})', "eval_count": 10, "duration_sec": 0.02}
-                if i == 2:
+                if i == 3:
                     # Receives 2-strike nudge naming discovered files -> reads pkg/calc.py
                     return {"content": 'Thought: Reading pkg/calc.py.\nAction: read_file({"file_path": "pkg/calc.py", "start_line": 1, "end_line": 20})', "eval_count": 10, "duration_sec": 0.02}
-                if i == 3:
-                    return {"content": 'Thought: Fix double().\nAction: edit_file({"file_path": "pkg/calc.py", "target": "return x + 1", "replacement": "return x * 2"})', "eval_count": 12, "duration_sec": 0.02}
                 if i == 4:
+                    return {"content": 'Thought: Fix double().\nAction: edit_file({"file_path": "pkg/calc.py", "target": "return x + 1", "replacement": "return x * 2"})', "eval_count": 12, "duration_sec": 0.02}
+                if i == 5:
                     return {"content": 'Thought: Verify main.py.\nAction: run_command({"command": "python main.py"})', "eval_count": 10, "duration_sec": 0.02}
                 return {"content": "Final Answer: Fixed `pkg/calc.py` (`double(4) == 8`) after recovering from repeat `list_dir`.", "eval_count": 10, "duration_sec": 0.02}
 
@@ -76,12 +89,13 @@ def test_1_smart_two_strike_loop_recovery():
                 )
 
             assert res["status"] == "completed", res
-            # Turn 2 input (right after second list_dir) must carry file-aware [LOOP GUARD] nudge!
-            turn2_last = str(seen_msgs[2][-1].get("content", ""))
-            assert "[LOOP GUARD]" in turn2_last and "main.py" in turn2_last and "read_file" in turn2_last, turn2_last
+            assert "FORMAT REPAIR" in str(seen_msgs[1][-1].get("content", "")), seen_msgs[1][-1]
+            # Turn 3 input (right after second list_dir) must carry file-aware [LOOP GUARD] nudge!
+            turn3_last = str(seen_msgs[3][-1].get("content", ""))
+            assert "[LOOP GUARD]" in turn3_last and "main.py" in turn3_last and "read_file" in turn3_last, turn3_last
             tr = get_run_trace(res["run_id"], trace_dir=Path(td_trace))
             gates = [e.get("gate_type") for e in tr["events"] if e.get("event") == "gate_trigger"]
-            assert "loop_guard" in gates, gates
+            assert "format_repair" in gates and "loop_guard" in gates, gates
         finally:
             os.environ.pop("UNLEASH_TRACE_DIR", None)
 

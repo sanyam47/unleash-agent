@@ -1088,8 +1088,17 @@ def get_sandboxed_shell_env(
 
     py_dir = str(Path(sys.executable).parent)
     py_scripts = str(Path(sys.executable).parent / "Scripts")
+    user_scripts_list: List[str] = []
+    try:
+        import sysconfig
+        for scheme in ("nt_user", "posix_user"):
+            sp = sysconfig.get_path("scripts", scheme)
+            if sp and os.path.isdir(sp):
+                user_scripts_list.append(sp)
+    except Exception:
+        pass
     cur_path = env.get("PATH", "")
-    path_parts = [p for p in (py_dir, py_scripts) if p and p not in cur_path]
+    path_parts = [p for p in [py_dir, py_scripts, *user_scripts_list] if p and p not in cur_path]
     if path_parts:
         env["PATH"] = os.pathsep.join(path_parts + ([cur_path] if cur_path else []))
 

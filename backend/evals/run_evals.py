@@ -123,23 +123,46 @@ def run_eval_suite(
                 register_custom_workspace(proj_name, tmp_dir)
                 prompt = task.prompt_builder(tmp_dir, state)
 
+                import threading
+                from backend.core.execution_controller import AgentExecutionController
+                from backend.core.pty_manager import get_pty_manager
+
                 agent_mode = None if tier_hint == "auto" else ("frontier" if tier_hint == "frontier" else None)
-                pool = ThreadPoolExecutor(max_workers=1)
-                fut = pool.submit(
-                    run_agentic_react_loop,
-                    model=model,
-                    user_prompt=prompt,
-                    project_name=proj_name,
-                    max_steps=task.max_steps or 14,
-                    agent_mode=agent_mode,
-                )
-                try:
-                    res = fut.result(timeout=timeout_sec)
-                except FuturesTimeout:
+                res_box: Dict[str, Any] = {}
+                err_box: List[BaseException] = []
+
+                def _run_eval_target():
+                    try:
+                        res_box["result"] = run_agentic_react_loop(
+                            model=model,
+                            user_prompt=prompt,
+                            project_name=proj_name,
+                            max_steps=task.max_steps or 14,
+                            agent_mode=agent_mode,
+                        )
+                    except BaseException as exc:
+                        err_box.append(exc)
+
+                t_worker = threading.Thread(target=_run_eval_target, daemon=True)
+                t_worker.start()
+                t_worker.join(timeout=timeout_sec)
+
+                if t_worker.is_alive():
+                    try:
+                        AgentExecutionController.request_cancel(proj_name)
+                    except Exception:
+                        pass
+                    try:
+                        get_pty_manager().kill_session(proj_name, "default")
+                    except Exception:
+                        pass
+                    t_worker.join(timeout=2.0)
                     res = {"status": "timeout", "steps": [], "telemetry": {}}
                     reason = f"Timed out after {timeout_sec}s"
-                finally:
-                    pool.shutdown(wait=False, cancel_futures=True)
+                elif err_box:
+                    raise err_box[0]
+                else:
+                    res = res_box.get("result") or {"status": "error", "steps": [], "telemetry": {}}
 
                 if not reason:
                     passed, reason = task.grade_fn(tmp_dir, res, state)

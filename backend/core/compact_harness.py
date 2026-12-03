@@ -651,7 +651,8 @@ def run_compact_harness(
 
             # Malformed ReAct output -> 1-line format repair nudge (max 2) before treating as final prose
             has_explicit_final = "final answer:" in content.lower()
-            if not final_ans and not has_explicit_final and json_repair_nudges < 2 and (not content.strip() or "{" in content or "Action" in content):
+            has_malformed_action = bool(re.search(r"^\s*Action\s*:", content, re.IGNORECASE | re.MULTILINE))
+            if not final_ans and (not has_explicit_final or has_malformed_action) and json_repair_nudges < 2 and (not content.strip() or "{" in content or "Action" in content):
                 json_repair_nudges += 1
                 tracer.record_gate_trigger(step_num, "format_repair", f"Nudge {json_repair_nudges}")
                 messages.append({"role": "assistant", "content": content or "(empty)"})

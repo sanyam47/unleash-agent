@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -702,6 +703,41 @@ def normalize_pyright_json(raw_json: str) -> List[Dict[str, Any]]:
     return out
 
 
+def _resolve_python_cli_cmd(tool_name: str) -> Optional[List[str]]:
+    """
+    Finds an external CLI tool across PATH, virtualenv Scripts, Windows --user Scripts,
+    and `python -m <tool_name>` so user-site `pip install` packages work out of the box.
+    """
+    direct = shutil.which(tool_name)
+    if direct:
+        return [direct]
+
+    exe_suffix = ".exe" if os.name == "nt" else ""
+    candidates: List[Path] = [
+        Path(sys.executable).parent / "Scripts" / f"{tool_name}{exe_suffix}",
+        Path(sys.executable).parent / f"{tool_name}{exe_suffix}",
+    ]
+    try:
+        import sysconfig
+        for scheme in ("nt_user", "posix_user", "nt", "posix_prefix"):
+            try:
+                sp = sysconfig.get_path("scripts", scheme)
+                if sp:
+                    candidates.append(Path(sp) / f"{tool_name}{exe_suffix}")
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    for c in candidates:
+        if c.exists() and c.is_file():
+            return [str(c)]
+
+    if importlib.util.find_spec(tool_name) is not None:
+        return [sys.executable, "-m", tool_name]
+    return None
+
+
 def run_diagnostics(
     project_dir: Path,
     rel_file_path: str,
@@ -723,6 +759,7 @@ def run_diagnostics(
         content = target.read_text(encoding="utf-8", errors="replace")
 
     diagnostics: List[Dict[str, Any]] = []
+    cflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
     if ext == ".py":
         try:
@@ -741,17 +778,23 @@ def run_diagnostics(
             })
 
         if use_external and target.exists():
-            ruff_bin = shutil.which("ruff")
-            if ruff_bin:
+            ruff_cmd = _resolve_python_cli_cmd("ruff")
+            if ruff_cmd:
                 try:
-                    p = subprocess.run([ruff_bin, "check", "--output-format", "json", str(target)], capture_output=True, text=True, timeout=6)
+                    p = subprocess.run(
+                        ruff_cmd + ["check", "--output-format", "json", str(target)],
+                        capture_output=True, text=True, timeout=8, creationflags=cflags,
+                    )
                     diagnostics.extend(normalize_ruff_json(p.stdout))
                 except Exception:
                     pass
-            pyright_bin = shutil.which("pyright")
-            if pyright_bin:
+            pyright_cmd = _resolve_python_cli_cmd("pyright")
+            if pyright_cmd:
                 try:
-                    p = subprocess.run([pyright_bin, "--outputjson", str(target)], cwd=str(root), capture_output=True, text=True, timeout=6)
+                    p = subprocess.run(
+                        pyright_cmd + ["--outputjson", str(target)],
+                        cwd=str(root), capture_output=True, text=True, timeout=12, creationflags=cflags,
+                    )
                     diagnostics.extend(normalize_pyright_json(p.stdout))
                 except Exception:
                     pass

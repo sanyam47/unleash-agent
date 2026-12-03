@@ -542,14 +542,22 @@ def parse_react_output(text: Optional[str], allow_code_harvest: bool = True) -> 
 
 
             # Fallback 2: regex key-value extraction
-
             if action_args is None:
-
-                action_args = {}
-
+                kv_args = {}
                 for match in re.finditer(r'(\w+)\s*=\s*["\'](.*?)["\']', text[search_start:], re.DOTALL):
+                    kv_args[match.group(1)] = match.group(2)
 
-                    action_args[match.group(1)] = match.group(2)
+                # Guard against 8B models writing prose sentences on `Action:` (e.g. "Action: Verify that all...")
+                tail_line = (text[search_start:].splitlines()[0] if text[search_start:] else "").strip()
+                has_call_parens = tail_line.startswith(("(", "{"))
+                if not kv_args and not has_call_parens:
+                    looks_like_prose = len(tail_line.split()) >= 2 or (bool(tail_line) and bool(re.match(r"^[a-zA-Z\"']", tail_line)))
+                    if looks_like_prose or (action_name and action_name[0].isupper()):
+                        thought_match = re.search(r"Thought\s*:\s*([\s\S]+?)(?=Action|$)", text, re.IGNORECASE)
+                        thought = thought_match.group(1).strip() if thought_match else None
+                        return thought, None, None, None
+
+                action_args = kv_args
 
 
 

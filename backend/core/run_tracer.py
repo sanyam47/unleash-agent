@@ -341,7 +341,13 @@ class RunTracer:
                         diff_text += f"\n... (+{len(diff_lines) - 160} more diff lines)"
                     self._emit(
                         "file_diff",
-                        {"file_path": rel, "unified_diff": diff_text},
+                        {
+                            "file_path": rel,
+                            "project_name": self.project_name,
+                            "unified_diff": diff_text,
+                            "before_content": _scrub_text_safe(before_txt[:32000]),
+                            "after_content": _scrub_text_safe(after_txt[:32000]),
+                        },
                         step=step,
                     )
 

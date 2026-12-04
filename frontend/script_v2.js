@@ -9767,6 +9767,9 @@ function _escapeTraceHtml(str) {
 }
 
 window.initTracesInspector = function() {
+    if (typeof window._ensureXtermInstance === 'function') {
+        setTimeout(() => { window._ensureXtermInstance(); }, 60);
+    }
     window.refreshTracesInspector();
 };
 
@@ -9841,7 +9844,10 @@ window.refreshTracesInspector = async function() {
                             <div style="font-size:0.74rem; font-weight:600; color:var(--text-primary); font-family:var(--font-mono);">${proj} / ${sid} · ${badge}</div>
                             <div style="font-size:0.7rem; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${_escapeTraceHtml(s.cwd || '')} (pid ${s.pid || '-'})</div>
                         </div>
-                        <button type="button" onclick="killInspectorPtySession('${proj}', '${sid}')" class="btn-quiet" style="padding:3px 8px; font-size:0.7rem; color:#f87171; border-color:rgba(248,113,113,0.3); cursor:pointer;">Kill</button>
+                        <div style="display:flex; gap:5px; flex-shrink:0;">
+                            <button type="button" onclick="attachLivePtyTerminal('${proj}', '${sid}')" class="btn-quiet" style="padding:3px 8px; font-size:0.7rem; color:#60a5fa; border-color:rgba(96,165,250,0.35); cursor:pointer;">Open</button>
+                            <button type="button" onclick="killInspectorPtySession('${proj}', '${sid}')" class="btn-quiet" style="padding:3px 8px; font-size:0.7rem; color:#f87171; border-color:rgba(248,113,113,0.3); cursor:pointer;">Kill</button>
+                        </div>
                     </div>`;
                 }).join('');
             }
@@ -9870,6 +9876,217 @@ window.refreshTracesInspector = async function() {
     }
 };
 
+window._traceDiffViewMode = window._traceDiffViewMode || 'side-by-side';
+window._currentTraceRunData = null;
+window._diffDecisions = window._diffDecisions || {};
+
+window._parseUnifiedDiffRows = function(diffText) {
+    const lines = String(diffText || '').split(/\r?\n/);
+    const rows = [];
+    let oldNo = 0;
+    let newNo = 0;
+    let i = 0;
+    while (i < lines.length) {
+        const ln = lines[i];
+        if (ln.startsWith('--- ') || ln.startsWith('+++ ')) {
+            i++;
+            continue;
+        }
+        if (ln.startsWith('@@')) {
+            const m = ln.match(/@@\s*-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s*@@/);
+            if (m) {
+                oldNo = parseInt(m[1], 10);
+                newNo = parseInt(m[2], 10);
+            }
+            rows.push({ kind: 'hunk', leftNo: '', left: ln, rightNo: '', right: ln });
+            i++;
+            continue;
+        }
+        if (ln.startsWith('-')) {
+            const dels = [];
+            while (i < lines.length && lines[i].startsWith('-') && !lines[i].startsWith('--- ')) {
+                dels.push({ no: oldNo++, txt: lines[i].slice(1) });
+                i++;
+            }
+            const adds = [];
+            while (i < lines.length && lines[i].startsWith('+') && !lines[i].startsWith('+++ ')) {
+                adds.push({ no: newNo++, txt: lines[i].slice(1) });
+                i++;
+            }
+            const pairs = Math.max(dels.length, adds.length);
+            for (let k = 0; k < pairs; k++) {
+                rows.push({
+                    kind: 'change',
+                    leftNo: dels[k] ? dels[k].no : '',
+                    left: dels[k] ? dels[k].txt : '',
+                    hasLeft: !!dels[k],
+                    rightNo: adds[k] ? adds[k].no : '',
+                    right: adds[k] ? adds[k].txt : '',
+                    hasRight: !!adds[k],
+                });
+            }
+            continue;
+        }
+        if (ln.startsWith('+')) {
+            rows.push({
+                kind: 'change',
+                leftNo: '',
+                left: '',
+                hasLeft: false,
+                rightNo: newNo++,
+                right: ln.slice(1),
+                hasRight: true,
+            });
+            i++;
+            continue;
+        }
+        const ctx = ln.startsWith(' ') ? ln.slice(1) : ln;
+        rows.push({
+            kind: 'ctx',
+            leftNo: oldNo || '',
+            left: ctx,
+            hasLeft: true,
+            rightNo: newNo || '',
+            right: ctx,
+            hasRight: true,
+        });
+        if (oldNo) oldNo++;
+        if (newNo) newNo++;
+        i++;
+    }
+    return rows;
+};
+
+window._renderDiffCardHtml = function(runId, projectName, ev, idx) {
+    const filePath = String(ev.file_path || '');
+    const decKey = `${runId}::${filePath}::${idx}`;
+    const dec = window._diffDecisions[decKey] || null;
+    const canRollback = typeof ev.before_content === 'string';
+    const diffText = String(ev.unified_diff || '');
+
+    let badgeHtml = '';
+    if (dec === 'accepted') {
+        badgeHtml = '<span style="font-size:0.68rem; font-weight:700; color:#34d399; background:rgba(52,211,153,0.14); padding:2px 7px; border-radius:999px;">ACCEPTED</span>';
+    } else if (dec === 'rolled_back') {
+        badgeHtml = '<span style="font-size:0.68rem; font-weight:700; color:#fbbf24; background:rgba(251,191,36,0.14); padding:2px 7px; border-radius:999px;">ROLLED BACK</span>';
+    }
+
+    const safeProj = _escapeTraceHtml(projectName || ev.project_name || 'default');
+    const safeRun = _escapeTraceHtml(runId);
+    const safeFile = _escapeTraceHtml(filePath);
+    const safeKey = _escapeTraceHtml(decKey);
+
+    let bodyHtml = '';
+    if (window._traceDiffViewMode === 'side-by-side') {
+        const rows = window._parseUnifiedDiffRows(diffText);
+        const trs = rows.map(r => {
+            if (r.kind === 'hunk') {
+                return `<tr style="background:rgba(96,165,250,0.1); color:#93c5fd;"><td colspan="4" style="padding:2px 6px; font-family:var(--font-mono); font-size:0.68rem;">${_escapeTraceHtml(r.left)}</td></tr>`;
+            }
+            const lBg = (r.kind === 'change' && r.hasLeft) ? 'rgba(248,113,113,0.16)' : 'transparent';
+            const rBg = (r.kind === 'change' && r.hasRight) ? 'rgba(52,211,153,0.14)' : 'transparent';
+            const lCol = (r.kind === 'change' && r.hasLeft) ? '#fca5a5' : 'var(--text-secondary)';
+            const rCol = (r.kind === 'change' && r.hasRight) ? '#86efac' : 'var(--text-secondary)';
+            return `<tr>
+                <td style="width:28px; text-align:right; padding:1px 4px; color:var(--text-muted); font-family:var(--font-mono); font-size:0.67rem; user-select:none;">${r.leftNo}</td>
+                <td style="width:48%; padding:1px 6px; background:${lBg}; color:${lCol}; font-family:var(--font-mono); font-size:0.7rem; white-space:pre-wrap; word-break:break-word; border-right:1px solid var(--border-subtle);">${_escapeTraceHtml(r.left)}</td>
+                <td style="width:28px; text-align:right; padding:1px 4px; color:var(--text-muted); font-family:var(--font-mono); font-size:0.67rem; user-select:none;">${r.rightNo}</td>
+                <td style="width:48%; padding:1px 6px; background:${rBg}; color:${rCol}; font-family:var(--font-mono); font-size:0.7rem; white-space:pre-wrap; word-break:break-word;">${_escapeTraceHtml(r.right)}</td>
+            </tr>`;
+        }).join('');
+        bodyHtml = `<div style="overflow-x:auto; background:#0b0f14; border-radius:6px; border:1px solid rgba(255,255,255,0.06);"><table style="width:100%; border-collapse:collapse;">${trs || '<tr><td style="padding:6px; color:var(--text-muted);">No diff lines</td></tr>'}</table></div>`;
+    } else {
+        const uLines = diffText.split(/\r?\n/).map(ln => {
+            let bg = 'transparent';
+            let col = 'var(--text-secondary)';
+            if (ln.startsWith('+') && !ln.startsWith('+++')) { bg = 'rgba(52,211,153,0.14)'; col = '#86efac'; }
+            else if (ln.startsWith('-') && !ln.startsWith('---')) { bg = 'rgba(248,113,113,0.16)'; col = '#fca5a5'; }
+            else if (ln.startsWith('@@')) { bg = 'rgba(96,165,250,0.1)'; col = '#93c5fd'; }
+            return `<div style="padding:1px 6px; background:${bg}; color:${col}; font-family:var(--font-mono); font-size:0.7rem; white-space:pre-wrap; word-break:break-word;">${_escapeTraceHtml(ln)}</div>`;
+        }).join('');
+        bodyHtml = `<div style="overflow-x:auto; background:#0b0f14; border-radius:6px; border:1px solid rgba(255,255,255,0.06); padding:4px 0;">${uLines}</div>`;
+    }
+
+    return `<div class="inline-diff-card" data-diff-key="${safeKey}" style="border:1px solid var(--border-subtle); border-radius:8px; padding:8px; background:rgba(255,255,255,0.02); margin-top:4px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
+            <div style="display:flex; align-items:center; gap:8px;">
+                <span style="font-weight:600; font-family:var(--font-mono); font-size:0.75rem; color:var(--text-primary);">${safeFile}</span>
+                ${badgeHtml}
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+                <button type="button" class="diff-accept-btn btn-quiet" onclick="handleDiffAction('${safeRun}', '${safeProj}', '${safeFile}', 'accept', '${safeKey}')" style="padding:2px 8px; font-size:0.69rem; color:#34d399; border-color:rgba(52,211,153,0.35); cursor:pointer;">Accept</button>
+                <button type="button" class="diff-rollback-btn btn-quiet" ${canRollback ? '' : 'disabled title="No before_content snapshot in trace"'} onclick="handleDiffAction('${safeRun}', '${safeProj}', '${safeFile}', 'reject', '${safeKey}')" style="padding:2px 8px; font-size:0.69rem; color:#f87171; border-color:rgba(248,113,113,0.35); cursor:pointer; ${canRollback ? '' : 'opacity:0.45; cursor:not-allowed;'}">Rollback</button>
+            </div>
+        </div>
+        ${bodyHtml}
+    </div>`;
+};
+
+window.renderTraceRunDetailView = function() {
+    const data = window._currentTraceRunData;
+    const detailEl = document.getElementById('tracesRunDetail');
+    if (!detailEl || !data) return;
+    const runId = data.run_id || '';
+    const projectName = (data.summary && data.summary.project_name) || (data.events && data.events[0] && data.events[0].project_name) || 'default';
+    const events = Array.isArray(data.events) ? data.events : [];
+    if (!events.length) {
+        detailEl.innerHTML = '<div style="color:var(--text-muted);">No events recorded for this run.</div>';
+        return;
+    }
+    detailEl.innerHTML = events.map((ev, idx) => {
+        const kind = ev.event || 'event';
+        let body = '';
+        if (kind === 'file_diff') {
+            body = window._renderDiffCardHtml(runId, ev.project_name || projectName, ev, idx);
+        } else if (kind === 'gate_trigger') {
+            body = `<span style="color:#fbbf24; font-weight:600;">[${_escapeTraceHtml(ev.gate_type)}]</span> ${_escapeTraceHtml(ev.detail || '')}`;
+        } else if (kind === 'run_end') {
+            const chr = ev.cache_hit_rate != null ? ` · Cache hit ${(Number(ev.cache_hit_rate) * 100).toFixed(1)}%` : '';
+            body = `Status: <strong>${_escapeTraceHtml(ev.status)}</strong> · Steps: ${ev.step_count || 0} · Eval tokens: ${ev.total_eval_tokens || 0}${chr}`;
+        } else {
+            const clone = Object.assign({}, ev);
+            delete clone.event;
+            delete clone.ts;
+            body = `<code style="font-size:0.71rem; word-break:break-word;">${_escapeTraceHtml(JSON.stringify(clone).slice(0, 420))}</code>`;
+        }
+        return `<div style="padding:7px 9px; border-bottom:1px solid var(--border-subtle);">
+            <div style="font-size:0.68rem; color:var(--text-muted); font-family:var(--font-mono); margin-bottom:2px;">step ${ev.step ?? '-'} · <strong>${_escapeTraceHtml(kind)}</strong></div>
+            <div>${body}</div>
+        </div>`;
+    }).join('');
+};
+
+window.toggleDiffViewMode = function() {
+    window._traceDiffViewMode = (window._traceDiffViewMode === 'side-by-side') ? 'unified' : 'side-by-side';
+    const btn = document.getElementById('diffViewModeBtn');
+    if (btn) btn.textContent = `View: ${window._traceDiffViewMode === 'side-by-side' ? 'Side-by-Side' : 'Unified'}`;
+    window.renderTraceRunDetailView();
+};
+
+window.handleDiffAction = async function(runId, projectName, filePath, action, decKey) {
+    try {
+        const res = await fetch('/api/traces/diff/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                run_id: runId,
+                project_name: projectName,
+                file_path: filePath,
+                action: action,
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            alert(data.detail || data.error || 'Diff action failed');
+            return;
+        }
+        window._diffDecisions[decKey] = (action === 'accept') ? 'accepted' : 'rolled_back';
+        window.renderTraceRunDetailView();
+    } catch (err) {
+        console.warn('[Diff Action]', err);
+    }
+};
+
 window.loadTraceRunDetail = async function(runId) {
     const idLabel = document.getElementById('traceDetailRunId');
     const detailEl = document.getElementById('tracesRunDetail');
@@ -9879,35 +10096,180 @@ window.loadTraceRunDetail = async function(runId) {
 
     try {
         const data = await fetch('/api/traces/runs/' + encodeURIComponent(runId)).then(r => r.json());
-        const events = Array.isArray(data.events) ? data.events : [];
-        if (!events.length) {
-            detailEl.innerHTML = '<div style="color:var(--text-muted);">No events recorded for this run.</div>';
-            return;
-        }
-        detailEl.innerHTML = events.map(ev => {
-            const kind = ev.event || 'event';
-            let body = '';
-            if (kind === 'file_diff') {
-                body = `<div style="font-weight:600; margin-bottom:4px;">${_escapeTraceHtml(ev.file_path)}</div><pre style="margin:0; padding:8px; background:rgba(0,0,0,0.35); border-radius:6px; overflow-x:auto; font-size:0.7rem;">${_escapeTraceHtml(ev.unified_diff || '')}</pre>`;
-            } else if (kind === 'gate_trigger') {
-                body = `<span style="color:#fbbf24; font-weight:600;">[${_escapeTraceHtml(ev.gate_type)}]</span> ${_escapeTraceHtml(ev.detail || '')}`;
-            } else if (kind === 'run_end') {
-                const chr = ev.cache_hit_rate != null ? ` · Cache hit ${(Number(ev.cache_hit_rate) * 100).toFixed(1)}%` : '';
-                body = `Status: <strong>${_escapeTraceHtml(ev.status)}</strong> · Steps: ${ev.step_count || 0} · Eval tokens: ${ev.total_eval_tokens || 0}${chr}`;
-            } else {
-                const clone = Object.assign({}, ev);
-                delete clone.event;
-                delete clone.ts;
-                body = `<code style="font-size:0.71rem; word-break:break-word;">${_escapeTraceHtml(JSON.stringify(clone).slice(0, 420))}</code>`;
-            }
-            return `<div style="padding:7px 9px; border-bottom:1px solid var(--border-subtle);">
-                <div style="font-size:0.68rem; color:var(--text-muted); font-family:var(--font-mono); margin-bottom:2px;">step ${ev.step ?? '-'} · <strong>${_escapeTraceHtml(kind)}</strong></div>
-                <div>${body}</div>
-            </div>`;
-        }).join('');
+        data.run_id = data.run_id || runId;
+        window._currentTraceRunData = data;
+        window.renderTraceRunDetailView();
     } catch (err) {
         detailEl.innerHTML = `<div style="color:#f87171;">Failed to load trace: ${_escapeTraceHtml(err.message)}</div>`;
     }
+};
+
+window._livePtyState = window._livePtyState || {
+    term: null,
+    fitAddon: null,
+    ws: null,
+    lineBuf: '',
+    project: 'default',
+    sessionId: 'ui_shell',
+};
+
+window._setPtyStatusBadge = function(label, color) {
+    const el = document.getElementById('ptyWsStatus');
+    if (!el) return;
+    el.textContent = label;
+    el.style.color = color || 'var(--text-muted)';
+};
+
+window._ensureXtermInstance = function() {
+    const container = document.getElementById('livePtyTerminal');
+    if (!container) return null;
+    if (window._livePtyState.term) return window._livePtyState.term;
+
+    if (typeof window.Terminal === 'function') {
+        const term = new window.Terminal({
+            cursorBlink: true,
+            fontSize: 12,
+            fontFamily: 'Consolas, "Courier New", monospace',
+            convertEol: true,
+            theme: { background: '#0b0f14', foreground: '#e2e8f0', cursor: '#34d399' },
+        });
+        let fitAddon = null;
+        if (window.FitAddon && typeof window.FitAddon.FitAddon === 'function') {
+            fitAddon = new window.FitAddon.FitAddon();
+            term.loadAddon(fitAddon);
+        }
+        term.open(container);
+        if (fitAddon) {
+            try { fitAddon.fit(); } catch (_) {}
+        }
+        term.onData(data => {
+            const st = window._livePtyState;
+            if (!st.ws || st.ws.readyState !== WebSocket.OPEN) return;
+            if (data === '\r') {
+                term.write('\r\n');
+                const cmd = st.lineBuf;
+                st.lineBuf = '';
+                st.ws.send(JSON.stringify({ type: 'command', data: cmd, append_newline: true }));
+            } else if (data === '\x7f' || data === '\b') {
+                if (st.lineBuf.length > 0) {
+                    st.lineBuf = st.lineBuf.slice(0, -1);
+                    term.write('\b \b');
+                }
+            } else if (data === '\x03') {
+                st.lineBuf = '';
+                term.write('^C\r\n');
+                st.ws.send(JSON.stringify({ type: 'input', data: '\x03', append_newline: false }));
+            } else {
+                st.lineBuf += data;
+                term.write(data);
+            }
+        });
+        window._livePtyState.term = term;
+        window._livePtyState.fitAddon = fitAddon;
+        return term;
+    }
+
+    // Fallback plain pre terminal if xterm failed to load
+    container.innerHTML = '<pre id="ptyFallbackPre" style="margin:0; height:100%; overflow:auto; color:#e2e8f0; font-size:12px; font-family:monospace;"></pre>';
+    const fallbackTerm = {
+        write: (txt) => {
+            const pre = document.getElementById('ptyFallbackPre');
+            if (pre) { pre.textContent += txt; pre.scrollTop = pre.scrollHeight; }
+        },
+        clear: () => {
+            const pre = document.getElementById('ptyFallbackPre');
+            if (pre) pre.textContent = '';
+        },
+    };
+    window._livePtyState.term = fallbackTerm;
+    return fallbackTerm;
+};
+
+window.clearLivePtyTerminal = function() {
+    if (window._livePtyState.term && typeof window._livePtyState.term.clear === 'function') {
+        window._livePtyState.term.clear();
+    }
+};
+
+window.attachLivePtyTerminal = async function(optProj, optSid) {
+    const projEl = document.getElementById('ptyProjectInput');
+    const sidEl = document.getElementById('ptySessionInput');
+    if (optProj && projEl) projEl.value = optProj;
+    if (optSid && sidEl) sidEl.value = optSid;
+    const project = (projEl && projEl.value.trim()) || 'default';
+    const sid = (sidEl && sidEl.value.trim()) || 'ui_shell';
+
+    const term = window._ensureXtermInstance();
+    if (!term) return;
+    if (window._livePtyState.ws) {
+        try { window._livePtyState.ws.close(); } catch (_) {}
+        window._livePtyState.ws = null;
+    }
+    window._livePtyState.project = project;
+    window._livePtyState.sessionId = sid;
+    window._livePtyState.lineBuf = '';
+    window._setPtyStatusBadge('CONNECTING...', '#fbbf24');
+
+    const proto = (window.location.protocol === 'https:') ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/api/traces/ws/pty/${encodeURIComponent(project)}/${encodeURIComponent(sid)}`;
+    const ws = new WebSocket(wsUrl);
+    window._livePtyState.ws = ws;
+
+    ws.onopen = () => {
+        window._setPtyStatusBadge('CONNECTED', '#34d399');
+        if (window._livePtyState.fitAddon) {
+            try { window._livePtyState.fitAddon.fit(); } catch (_) {}
+        }
+    };
+    ws.onmessage = (ev) => {
+        try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === 'ready') {
+                term.write(`\r\n[PTY Ready: ${msg.project_name}/${msg.session_id} (${msg.isolation || 'sandbox'}) @ ${msg.cwd}]\r\n`);
+                if (msg.data) term.write(msg.data);
+            } else if ((msg.type === 'output' || msg.type === 'error') && msg.data) {
+                term.write(msg.data);
+            }
+        } catch (_) {}
+    };
+    ws.onerror = () => {
+        window._setPtyStatusBadge('ERROR', '#f87171');
+    };
+    ws.onclose = () => {
+        if (window._livePtyState.ws === ws) {
+            window._setPtyStatusBadge('DISCONNECTED', 'var(--text-muted)');
+        }
+    };
+};
+
+window.sendLivePtyCommand = async function() {
+    const inp = document.getElementById('ptyQuickCmdInput');
+    if (!inp) return;
+    const cmd = inp.value;
+    if (!cmd.trim()) return;
+    inp.value = '';
+    const st = window._livePtyState;
+    if (!st.ws || st.ws.readyState !== WebSocket.OPEN) {
+        await window.attachLivePtyTerminal();
+        await new Promise(r => setTimeout(r, 250));
+    }
+    if (window._livePtyState.ws && window._livePtyState.ws.readyState === WebSocket.OPEN) {
+        if (window._livePtyState.term) window._livePtyState.term.write(cmd + '\r\n');
+        window._livePtyState.ws.send(JSON.stringify({ type: 'command', data: cmd, append_newline: true }));
+    }
+};
+
+window.killActiveLivePty = async function() {
+    const projEl = document.getElementById('ptyProjectInput');
+    const sidEl = document.getElementById('ptySessionInput');
+    const project = (projEl && projEl.value.trim()) || window._livePtyState.project || 'default';
+    const sid = (sidEl && sidEl.value.trim()) || window._livePtyState.sessionId || 'ui_shell';
+    if (window._livePtyState.ws) {
+        try { window._livePtyState.ws.close(); } catch (_) {}
+        window._livePtyState.ws = null;
+    }
+    await window.killInspectorPtySession(project, sid);
+    window._setPtyStatusBadge('KILLED', '#f87171');
 };
 
 window.killInspectorPtySession = async function(proj, sid) {

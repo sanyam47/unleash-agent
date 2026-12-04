@@ -7,6 +7,9 @@
     <link rel="icon" type="image/svg+xml" href="/static/assets/logo.svg">
     <link rel="alternate icon" href="/static/assets/favicon.ico">
     <link rel="stylesheet" href="/static/style_v2.css?v=1795683000">
+    <link rel="stylesheet" href="/static/vendor/xterm.css">
+    <script src="/static/vendor/xterm.js"></script>
+    <script src="/static/vendor/addon-fit.js"></script>
     <script>
         // Immediate Theme Application (Zero Flash of Unstyled Content)
         (function() {
@@ -2397,14 +2400,40 @@
                     </div>
                 </div>
 
-                <!-- Right Column: Run Replay Timeline & Unified Diffs -->
-                <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px; min-height: 560px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-                        <div style="font-size: 0.85rem; font-weight: 600; color: var(--text-primary);">Run Replay &amp; Unified Diffs</div>
-                        <span id="traceDetailRunId" style="font-size: 0.72rem; color: var(--text-muted); font-family: var(--font-mono);"></span>
+                <!-- Right Column: Live Interactive xterm.js PTY & Inline Diff Replay -->
+                <div style="display: flex; flex-direction: column; gap: 14px;">
+                    <div id="livePtyCard" style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span style="font-size: 0.85rem; font-weight: 600; color: var(--text-primary);">Live Interactive Terminal (PTY)</span>
+                                <span id="ptyWsStatus" style="font-size: 0.68rem; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: rgba(148,163,184,0.16); color: var(--text-muted); font-family: var(--font-mono);">DISCONNECTED</span>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                <input id="ptyProjectInput" type="text" value="default" placeholder="project" style="width: 96px; padding: 4px 8px; font-size: 0.72rem; font-family: var(--font-mono); background: var(--input-bg); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: 6px;" />
+                                <input id="ptySessionInput" type="text" value="ui_shell" placeholder="session" style="width: 88px; padding: 4px 8px; font-size: 0.72rem; font-family: var(--font-mono); background: var(--input-bg); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: 6px;" />
+                                <button id="ptyStartBtn" type="button" onclick="attachLivePtyTerminal()" class="btn-primary-quiet" style="padding: 4px 10px; font-size: 0.72rem; border-radius: 6px; cursor: pointer;">Connect Shell</button>
+                                <button id="ptyClearBtn" type="button" onclick="clearLivePtyTerminal()" class="btn-quiet" style="padding: 4px 8px; font-size: 0.72rem; cursor: pointer;">Clear</button>
+                                <button id="ptyKillBtn" type="button" onclick="killActiveLivePty()" class="btn-quiet" style="padding: 4px 8px; font-size: 0.72rem; color: #f87171; border-color: rgba(248,113,113,0.3); cursor: pointer;">Kill</button>
+                            </div>
+                        </div>
+                        <div id="livePtyTerminal" style="height: 230px; background: #0b0f14; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 6px; overflow: hidden;"></div>
+                        <div style="display: flex; gap: 6px; margin-top: 8px;">
+                            <input id="ptyQuickCmdInput" type="text" placeholder="Type directly in terminal above or run command here (e.g. dir, python --version)..." onkeydown="if(event.key==='Enter'){event.preventDefault();sendLivePtyCommand();}" style="flex: 1; padding: 6px 10px; font-size: 0.75rem; font-family: var(--font-mono); background: var(--input-bg); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: 6px;" />
+                            <button id="ptySendCmdBtn" type="button" onclick="sendLivePtyCommand()" class="btn-primary-quiet" style="padding: 6px 12px; font-size: 0.74rem; border-radius: 6px; cursor: pointer;">Send</button>
+                        </div>
                     </div>
-                    <div id="tracesRunDetail" style="font-size: 0.78rem; color: var(--text-secondary); max-height: 680px; overflow-y: auto;">
-                        Select a run on the left to inspect its LLM/tool timeline, gate triggers (`verification`, `loop_guard`, `pre_tool_hook`, `stop_hook`), and unified diffs.
+
+                    <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px; min-height: 360px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; flex-wrap: wrap;">
+                            <div style="font-size: 0.85rem; font-weight: 600; color: var(--text-primary);">Run Replay &amp; Inline Diff Viewer</div>
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <button id="diffViewModeBtn" type="button" onclick="toggleDiffViewMode()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.7rem; cursor: pointer;">View: Side-by-Side</button>
+                                <span id="traceDetailRunId" style="font-size: 0.72rem; color: var(--text-muted); font-family: var(--font-mono);"></span>
+                            </div>
+                        </div>
+                        <div id="tracesRunDetail" style="font-size: 0.78rem; color: var(--text-secondary); max-height: 520px; overflow-y: auto;">
+                            Select a run on the left to inspect its LLM/tool timeline, gate triggers (`verification`, `loop_guard`, `pre_tool_hook`, `stop_hook`), and interactive file diffs.
+                        </div>
                     </div>
                 </div>
             </div>

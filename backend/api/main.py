@@ -8,7 +8,6 @@ from backend.core.schemas import TrainingRequest, JobResponse, JobStatusResponse
 from backend.core.router import interpret_intent
 from backend.db.database import engine, Base, get_db
 from backend.db.models import Job
-from backend.workers.tasks import run_auto_train_pipeline, run_manual_train_pipeline
 from backend.api import lab_router, llm_studio_router, chat_router, skills_router, voice_router, memory_router, daemon_router, traces_router
 from backend.core.paths import FRONTEND_DIR
 import os
@@ -137,8 +136,10 @@ def auto_train(req: TrainingRequest, background_tasks: BackgroundTasks, db: Sess
     db.commit()
     db.refresh(job)
     if _use_local_background_fallback():
+        from backend.workers.tasks import run_auto_train_pipeline
         background_tasks.add_task(run_auto_train_pipeline.run, job.id)
     else:
+        from backend.workers.tasks import run_auto_train_pipeline
         run_auto_train_pipeline.delay(job.id)
     return JobResponse(job_id=job.id, status=job.status, message="Job queued successfully")
 
@@ -173,8 +174,10 @@ async def train_manual(
     db.commit()
     db.refresh(job)
     if _use_local_background_fallback():
+        from backend.workers.tasks import run_manual_train_pipeline
         background_tasks.add_task(run_manual_train_pipeline.run, job.id, final_path)
     else:
+        from backend.workers.tasks import run_manual_train_pipeline
         run_manual_train_pipeline.delay(job.id, final_path)
     return JobResponse(job_id=job.id, status=job.status, message="Manual training queued")
 

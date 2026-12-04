@@ -4,19 +4,22 @@ from sqlalchemy.orm import Session
 from typing import List
 import os
 import shutil
-import joblib
 from backend.db.database import get_db
 from backend.db.models import Job
 from backend.core.schemas import LabRequest, LabAnalysis, JobResponse, LabChatRequest, LabExecutionRequest, LabPredictRequest
 from backend.core.config import settings
-from backend.core.data_validator import DataValidator
 import json
 from backend.core.paths import MODELS_DIR, LAB_SESSIONS_DIR
-from backend.core.gemini_client import analyze_lab_instruction_gemini, refine_lab_chat_gemini, gemini_available
-from backend.pipelines.image_pipeline import extract_image_features
 
 router = APIRouter(prefix="/lab", tags=["Model Lab"])
-validator = DataValidator()
+_validator_instance = None
+
+def _get_validator():
+    global _validator_instance
+    if _validator_instance is None:
+        from backend.core.data_validator import DataValidator
+        _validator_instance = DataValidator()
+    return _validator_instance
 
 @router.post("/inject")
 async def inject_custom_data(
@@ -33,7 +36,7 @@ async def inject_custom_data(
         shutil.copyfileobj(file.file, buffer)
     
     # Validate
-    results = validator.validate_csv(file_path, classes, goal_description)
+    results = _get_validator().validate_csv(file_path, classes, goal_description)
     results["file_path"] = file_path
     
     return results
@@ -113,6 +116,7 @@ def analyze_lab_instruction(req: LabRequest):
         raise HTTPException(status_code=404, detail="Model not found")
     
     try:
+        import joblib
         model = joblib.load(model_path)
         current_classes = getattr(model, "classes_", [])
         if hasattr(current_classes, "tolist"):
@@ -130,6 +134,8 @@ def analyze_lab_instruction(req: LabRequest):
     """
     
     try:
+        from backend.core.gemini_client import analyze_lab_instruction_gemini, gemini_available
+        from backend.core.gemini_client import refine_lab_chat_gemini, gemini_available
         if gemini_available():
             result = analyze_lab_instruction_gemini(req.model_name, current_classes, req.instruction)
             return LabAnalysis(**result)
@@ -199,6 +205,8 @@ def refine_lab_instruction(req: LabChatRequest):
     """
     
     try:
+        from backend.core.gemini_client import analyze_lab_instruction_gemini, gemini_available
+        from backend.core.gemini_client import refine_lab_chat_gemini, gemini_available
         if gemini_available():
             result = refine_lab_chat_gemini(req.previous_analysis.model_dump(), req.feedback)
             return LabAnalysis(**result)
@@ -232,13 +240,7 @@ def refine_lab_instruction(req: LabChatRequest):
         return LabAnalysis(**analysis)
 
 
-from fastapi import File, Form, UploadFile
 import io
-from PIL import Image
-import numpy as np
-from sklearn.pipeline import Pipeline
-from backend.pipelines.text_pipeline import clean_text
-from backend.pipelines.audio_pipeline import extract_audio_features
 
 @router.post("/predict")
 async def live_prediction(
@@ -248,6 +250,13 @@ async def live_prediction(
     db: Session = Depends(get_db)
 ):
     """Instantly predicts using a specific model."""
+    import joblib
+    import numpy as np
+    from PIL import Image
+    from sklearn.pipeline import Pipeline
+    from backend.pipelines.text_pipeline import clean_text
+    from backend.pipelines.audio_pipeline import extract_audio_features
+    from backend.pipelines.image_pipeline import extract_image_features
     if not model_name:
         raise HTTPException(status_code=400, detail="Model name required")
     

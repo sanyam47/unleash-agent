@@ -654,25 +654,38 @@ class SemanticCodeIndex:
                 if total_score > 0.0:
                     scored.append((total_score, ch))
 
-            # Optional neural dense similarity boost when requested
+            # Optional neural dense similarity boost via isolated embedding worker (with in-process fallback)
             if use_embeddings and candidates:
-                embedder = self._maybe_get_embedder()
-                if embedder is not None:
+                try:
+                    top_pool = [ch for _, ch in sorted(scored, key=lambda x: x[0], reverse=True)[: max(30, top_k * 4)]] or candidates[:40]
+                    texts = [f"{c.file} {c.symbol} {c.signature}\n{c.text[:600]}" for c in top_pool]
+                    q_vec = None
+                    c_vecs = None
                     try:
-                        import numpy as np  # type: ignore
+                        from backend.core.embedding_worker import get_embedding_worker
 
-                        top_pool = [ch for _, ch in sorted(scored, key=lambda x: x[0], reverse=True)[: max(30, top_k * 4)]] or candidates[:40]
-                        texts = [f"{c.file} {c.symbol} {c.signature}\n{c.text[:600]}" for c in top_pool]
-                        q_vec = embedder.encode([query_str], normalize_embeddings=True)[0]
-                        c_vecs = embedder.encode(texts, normalize_embeddings=True)
-                        sims = np.dot(c_vecs, q_vec)
+                        encoded = get_embedding_worker().encode([query_str] + texts, normalize=True)
+                        if encoded and len(encoded) == 1 + len(texts):
+                            q_vec = encoded[0]
+                            c_vecs = encoded[1:]
+                    except Exception:
+                        encoded = None
+
+                    if q_vec is None or c_vecs is None:
+                        embedder = self._maybe_get_embedder()
+                        if embedder is not None:
+                            q_vec = embedder.encode([query_str], normalize_embeddings=True)[0].tolist()
+                            c_vecs = [v.tolist() for v in embedder.encode(texts, normalize_embeddings=True)]
+
+                    if q_vec is not None and c_vecs is not None:
                         reranked: List[Tuple[float, CodeChunk]] = []
                         score_map = {id(ch): sc for sc, ch in scored}
-                        for ch, sim in zip(top_pool, sims):
-                            reranked.append((score_map.get(id(ch), 0.0) + float(sim) * 3.0, ch))
+                        for ch, cv in zip(top_pool, c_vecs):
+                            sim = sum(float(a) * float(b) for a, b in zip(cv, q_vec))
+                            reranked.append((score_map.get(id(ch), 0.0) + sim * 3.0, ch))
                         scored = reranked
-                    except Exception as exc:
-                        logger.debug("Optional dense embedding rerank skipped: %s", exc)
+                except Exception as exc:
+                    logger.debug("Optional dense embedding rerank skipped: %s", exc)
 
             scored.sort(key=lambda item: item[0], reverse=True)
             results: List[Dict[str, Any]] = []

@@ -185,7 +185,7 @@ def test_dynamic_context_compaction():
     steps = []
     for i in range(1, 9):
         msgs.append({"role": "assistant", "content": f"Thought: Step {i}\nAction: read_file({{\"file_path\": \"f{i}.py\"}})"})
-        msgs.append({"role": "user", "content": ("line content " * 140)})
+        msgs.append({"role": "user", "content": ("line content " * 220)})
         steps.append({"step": i, "action": "read_file", "args": {"file_path": f"f{i}.py"}, "status": "success"})
 
     # 32K model keeps full history untouched

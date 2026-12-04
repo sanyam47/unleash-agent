@@ -431,7 +431,7 @@ def run_compact_harness(
             step_num += 1
             before_m = len(messages)
             messages = engine.compact_frontier_messages(
-                messages, context_window, steps, clean_proj, keep_recent_messages=keep_recent_turns
+                messages, context_window, steps, clean_proj, keep_recent_messages=keep_recent_turns, model=model
             )
             tracer.record_compaction(step_num, before_m, len(messages))
 

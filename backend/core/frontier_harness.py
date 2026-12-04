@@ -511,12 +511,22 @@ def run_frontier_harness(
         return res, None
 
     step_num = start_step - 1
+    last_prompt_tokens = 0
+    last_prompt_msg_count = 0
     try:
         while step_num < budget_steps:
             step_num += 1
             before_m = len(messages)
             messages = engine.compact_frontier_messages(
-                messages, context_window, steps, clean_proj, keep_recent_messages=keep_recent_turns
+                messages,
+                context_window,
+                steps,
+                clean_proj,
+                keep_recent_messages=keep_recent_turns,
+                model=model,
+                tools=(openai_tools if use_native_tools else None),
+                last_prompt_tokens=last_prompt_tokens,
+                last_prompt_msg_count=last_prompt_msg_count,
             )
             tracer.record_compaction(step_num, before_m, len(messages))
 
@@ -623,6 +633,9 @@ def run_frontier_harness(
             native_calls = resp.get("tool_calls") or []
             total_eval_tokens += int(resp.get("eval_count", 0) or 0)
             total_time_sec += float(resp.get("duration_sec", 0.0) or 0.0)
+            if int(resp.get("prompt_tokens", 0) or 0) > 0:
+                last_prompt_tokens = int(resp["prompt_tokens"])
+                last_prompt_msg_count = len(messages)
 
             # ------------------------------------------------------------------
             # PATH A: Native Structured Tool Calls (`tools` API response)

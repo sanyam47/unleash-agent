@@ -1940,6 +1940,23 @@ AGENT_TOOLS_SCHEMA = [
         }
     },
     {
+        "name": "board_publish_artifact",
+        "description": "Publish a named shared artifact or status note onto the multi-agent SubagentBoard so peer or downstream subagents can read it.",
+        "parameters": {
+            "name": "Unique artifact key (e.g. 'api_contract', 'audit_findings')",
+            "content": "Artifact content (text, JSON, or code)",
+            "artifact_type": "Optional type: 'text', 'json', or 'code' (default 'text')",
+            "note": "Optional short note to post to the shared board log"
+        }
+    },
+    {
+        "name": "board_read_board",
+        "description": "Read the shared SubagentBoard tasks, dependencies, published artifacts, and coordinator notes for this project.",
+        "parameters": {
+            "artifact_name": "Optional specific artifact key to fetch"
+        }
+    },
+    {
         "name": "read_document",
         "description": "Read and extract structured text or tables from PDF, CSV, Excel (.xlsx/.xls), Word (.docx), PowerPoint (.pptx), image (OCR), or text files.",
         "parameters": {
@@ -2999,6 +3016,36 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
             job_id=str(j_id) if j_id else None,
         )
 
+    elif tool_name in ("board_publish_artifact", "publish_board_artifact"):
+        from backend.core.subagent_board import get_subagent_board
+        clean_p = sanitize_project_name(project_name)
+        board = get_subagent_board(clean_p)
+        art_name = str(args.get("name") or args.get("artifact_name") or "").strip()
+        if not art_name:
+            return {"status": "error", "error": "Missing 'name' for board_publish_artifact."}
+        author = str(args.get("author") or f"agent_depth_{context.get('_subagent_depth', 0)}")
+        art = board.publish_artifact(
+            name=art_name,
+            content=args.get("content", ""),
+            author=author,
+            artifact_type=str(args.get("artifact_type") or "text"),
+        )
+        if args.get("note"):
+            board.post_note(author, str(args["note"]))
+        return {"status": "success", "artifact": art}
+
+    elif tool_name in ("board_read_board", "read_subagent_board"):
+        from backend.core.subagent_board import get_subagent_board
+        clean_p = sanitize_project_name(project_name)
+        board = get_subagent_board(clean_p)
+        art_name = str(args.get("artifact_name") or args.get("name") or "").strip()
+        if art_name:
+            art = board.read_artifact(art_name)
+            if art is None:
+                return {"status": "error", "error": f"Artifact '{art_name}' not found on SubagentBoard."}
+            return {"status": "success", "artifact": art}
+        return {"status": "success", "board": board.snapshot()}
+
     elif tool_name in ("run_subagent_tasks", "fanout_subagents"):
         raw_tasks = args.get("tasks") or args.get("subtasks") or []
         if isinstance(raw_tasks, str):
@@ -3006,30 +3053,57 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         if not isinstance(raw_tasks, list) or not raw_tasks:
             return {"status": "error", "error": "Provide a non-empty list of 'tasks' for run_subagent_tasks."}
         depth = int(context.get("_subagent_depth") or 0)
-        if depth >= 1:
-            return {"status": "error", "error": "Nested subagent recursion is blocked (max depth=1)."}
+        max_depth = int(args.get("max_depth") or context.get("_max_subagent_depth") or 1)
+        if depth >= max(1, min(max_depth, 2)):
+            return {"status": "error", "error": f"Nested subagent recursion is blocked (max depth={max_depth})."}
 
         from backend.core.adaptive_tier import probe_active_compute_tier
         from backend.core.agent_engine import run_agentic_react_loop
+        from backend.core.subagent_board import get_subagent_board
+
         active_model = str(args.get("model") or context.get("model") or "qwen2.5-coder:7b")
         tier = probe_active_compute_tier(model_name=active_model)
         can_parallel = bool(tier.get("is_cloud")) or float(tier.get("vram_free_gb") or tier.get("vram_gb") or 0.0) >= 12.0
         req_parallel = args.get("parallel")
         use_parallel = bool(req_parallel) if req_parallel is not None else can_parallel
-        # Never allow parallel local GPU execution if VRAM < 12GB
         if not can_parallel:
             use_parallel = False
 
-        scoped_tasks = [str(t).strip() for t in raw_tasks[:4] if str(t).strip()]
+        # Normalize either flat string prompts or structured DAG task specs {id, task/prompt, depends_on}
+        task_specs: List[Dict[str, Any]] = []
+        has_dag_deps = False
+        for idx, raw_item in enumerate(raw_tasks[:6]):
+            if isinstance(raw_item, dict):
+                prompt_txt = str(raw_item.get("task") or raw_item.get("prompt") or "").strip()
+                if not prompt_txt:
+                    continue
+                tid = str(raw_item.get("id") or f"task_{idx + 1}").strip()
+                deps = [str(d).strip() for d in (raw_item.get("depends_on") or []) if str(d).strip()]
+                if deps:
+                    has_dag_deps = True
+                task_specs.append({"id": tid, "prompt": prompt_txt, "depends_on": deps})
+            else:
+                prompt_txt = str(raw_item).strip()
+                if prompt_txt:
+                    task_specs.append({"id": f"task_{idx + 1}", "prompt": prompt_txt, "depends_on": []})
+        if not task_specs:
+            return {"status": "error", "error": "Provide at least one non-empty sub-task."}
+
+        scoped_tasks = [s["prompt"] for s in task_specs]
         clean_p = sanitize_project_name(project_name)
         ws_dir = str(get_project_dir(clean_p))
         sub_max_steps = max(4, min(int(args.get("max_steps") or 8), 12))
+        board = get_subagent_board(clean_p)
+        batch_ids = set()
+        for spec in task_specs:
+            board.upsert_task(spec["id"], spec["prompt"], depends_on=spec["depends_on"], status="pending")
+            batch_ids.add(spec["id"])
 
         _write_intent_re = re.compile(r"\b(write|edit|create|implement|fix|refactor|modify|update|build|patch|add)\b", re.IGNORECASE)
         wants_isolated_writes = bool(args.get("isolate_writes")) or any(_write_intent_re.search(t) for t in scoped_tasks)
 
         git_repo_root: Optional[Path] = None
-        if use_parallel and len(scoped_tasks) > 1 and wants_isolated_writes:
+        if (not has_dag_deps) and use_parallel and len(scoped_tasks) > 1 and wants_isolated_writes:
             try:
                 g_chk = subprocess.run(
                     ["git", "-C", ws_dir, "rev-parse", "--show-toplevel"],
@@ -3041,14 +3115,22 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
             except Exception:
                 git_repo_root = None
 
-        def _exec_sub(idx_task, override_ws: Optional[str] = None):
-            idx, sub_prompt = idx_task
+        def _exec_sub(idx_spec, override_ws: Optional[str] = None):
+            idx, spec = idx_spec
+            tid = spec["id"]
+            sub_prompt = spec["prompt"]
+            deps = spec.get("depends_on") or []
             target_ws = override_ws or ws_dir
             sub_proj = clean_p
             if override_ws:
                 sub_proj = sanitize_project_name(f"{clean_p}_wt_{idx + 1}")
                 register_custom_workspace(sub_proj, target_ws)
-            scoped_prompt = f"[SUBAGENT #{idx + 1} | WORKSPACE: {target_ws}]\n{sub_prompt}"
+
+            board.update_task_status(tid, "in_progress", owner=f"subagent_{idx + 1}")
+            upstream_ctx = board.format_upstream_context(deps)
+            ctx_block = f"\n\n=== SHARED SUBAGENT BOARD CONTEXT ===\n{upstream_ctx}\n" if upstream_ctx else ""
+            scoped_prompt = f"[SUBAGENT #{idx + 1} ({tid}) | WORKSPACE: {target_ws}]{ctx_block}\n{sub_prompt}"
+
             sub_res = run_agentic_react_loop(
                 model=active_model,
                 user_prompt=scoped_prompt,
@@ -3058,17 +3140,32 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
                 token_saver=bool(context.get("token_saver", False)),
                 _subagent_depth=depth + 1,
             )
+            ok = sub_res.get("status") != "error"
+            reply_txt = (sub_res.get("reply") or "")[:1200]
+            created_list = list(sub_res.get("created_files") or [])
+            board.update_task_status(
+                tid,
+                status="completed" if ok else "failed",
+                result_summary=reply_txt,
+                created_files=created_list,
+            )
             return {
+                "task_id": tid,
                 "task_index": idx + 1,
+                "depends_on": deps,
                 "prompt": sub_prompt[:140],
                 "status": sub_res.get("status"),
-                "reply": (sub_res.get("reply") or "")[:1200],
+                "reply": reply_txt,
                 "steps_used": len(sub_res.get("steps") or []),
-                "created_files": list(sub_res.get("created_files") or []),
+                "created_files": created_list,
             }
 
         results = []
-        if use_parallel and len(scoped_tasks) > 1 and git_repo_root is not None:
+        wt_conflicts: List[Any] = []
+        wt_auto_merged: List[Any] = []
+        exec_mode = "sequential_vram_safe"
+
+        if (not has_dag_deps) and use_parallel and len(task_specs) > 1 and git_repo_root is not None:
             import tempfile
             import shutil
             from concurrent.futures import ThreadPoolExecutor
@@ -3083,7 +3180,7 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
             wt_entries: List[Tuple[int, Path, Path]] = []
             repo_root_str = str(git_repo_root)
             try:
-                for idx in range(len(scoped_tasks)):
+                for idx in range(len(task_specs)):
                     wt_path = tmp_base / f"worker_{idx + 1}"
                     add_proc = subprocess.run(
                         ["git", "-C", repo_root_str, "worktree", "add", "--detach", str(wt_path), "HEAD"],
@@ -3093,10 +3190,10 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
                     if add_proc.returncode == 0:
                         wt_entries.append((idx, wt_path, (wt_path / rel_ws)))
 
-                if len(wt_entries) == len(scoped_tasks):
+                if len(wt_entries) == len(task_specs):
                     def _exec_wt(entry):
                         w_idx, w_root, w_ws = entry
-                        out = _exec_sub((w_idx, scoped_tasks[w_idx]), override_ws=str(w_ws))
+                        out = _exec_sub((w_idx, task_specs[w_idx]), override_ws=str(w_ws))
                         st_proc = subprocess.run(
                             ["git", "-C", str(w_root), "status", "--porcelain", "-uall"],
                             capture_output=True, text=True, timeout=5.0,
@@ -3114,8 +3211,6 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
                     results, wt_conflicts, wt_auto_merged = merge_worktree_results(git_repo_root, wt_results)
                     exec_mode = "parallel_worktree_with_conflicts" if wt_conflicts else "parallel_worktree"
                 else:
-                    wt_conflicts = []
-                    wt_auto_merged = []
                     git_repo_root = None
             finally:
                 for _, w_root, _ in wt_entries:
@@ -3130,15 +3225,31 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
                 shutil.rmtree(tmp_base, ignore_errors=True)
 
         if not results:
-            wt_conflicts = []
-            wt_auto_merged = []
-            if use_parallel and len(scoped_tasks) > 1:
+            idx_by_id = {spec["id"]: idx for idx, spec in enumerate(task_specs)}
+            if has_dag_deps:
                 from concurrent.futures import ThreadPoolExecutor
-                with ThreadPoolExecutor(max_workers=min(4, len(scoped_tasks))) as pool:
-                    results = list(pool.map(_exec_sub, enumerate(scoped_tasks)))
+
+                wave_count = 0
+                while True:
+                    ready = board.ready_tasks(only_ids=batch_ids)
+                    if not ready:
+                        break
+                    wave_count += 1
+                    wave_pairs = [(idx_by_id[bt.task_id], task_specs[idx_by_id[bt.task_id]]) for bt in ready]
+                    if use_parallel and len(wave_pairs) > 1:
+                        with ThreadPoolExecutor(max_workers=min(4, len(wave_pairs))) as pool:
+                            results.extend(list(pool.map(_exec_sub, wave_pairs)))
+                    else:
+                        for pair in wave_pairs:
+                            results.append(_exec_sub(pair))
+                exec_mode = "dag_parallel_waves" if use_parallel else "dag_sequential_waves"
+            elif use_parallel and len(task_specs) > 1:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=min(4, len(task_specs))) as pool:
+                    results = list(pool.map(_exec_sub, enumerate(task_specs)))
                 exec_mode = "parallel"
             else:
-                for pair in enumerate(scoped_tasks):
+                for pair in enumerate(task_specs):
                     results.append(_exec_sub(pair))
                 exec_mode = "sequential_vram_safe"
 
@@ -3148,6 +3259,7 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
             "hardware_parallel_capable": can_parallel,
             "vram_free_gb": tier.get("vram_free_gb"),
             "results": results,
+            "board_snapshot": board.snapshot(),
         }
         if wt_auto_merged:
             sub_out["auto_merged_files"] = wt_auto_merged
@@ -3453,10 +3565,26 @@ FRONTIER_PRO_EXTRA_TOOLS = [
     },
     {
         "name": "run_subagent_tasks",
-        "description": "Delegate independent sub-tasks to scoped helper subagents. Runs in parallel automatically on Cloud / >=12GB VRAM, and sequentially on smaller local GPUs.",
+        "description": "Delegate sub-tasks (flat or dependency-ordered DAG objects with id/task/depends_on) to scoped subagents backed by the shared SubagentBoard. Runs parallel waves on Cloud / >=12GB VRAM, and sequentially on smaller GPUs.",
         "parameters": {
-            "tasks": "Array of sub-task prompts (max 4)",
+            "tasks": "Array of task strings OR objects {id, task, depends_on} (max 6)",
             "max_steps": "Optional max steps per subagent (default 8)"
+        }
+    },
+    {
+        "name": "board_publish_artifact",
+        "description": "Publish a named shared artifact or note onto the project SubagentBoard for downstream workers.",
+        "parameters": {
+            "name": "Artifact key (e.g. 'api_contract')",
+            "content": "Artifact payload text/JSON",
+            "artifact_type": "Optional 'text' | 'json' | 'code'"
+        }
+    },
+    {
+        "name": "board_read_board",
+        "description": "Inspect the project SubagentBoard tasks, dependencies, published artifacts, and notes.",
+        "parameters": {
+            "artifact_name": "Optional artifact key to read"
         }
     },
     {

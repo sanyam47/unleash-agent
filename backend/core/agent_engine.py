@@ -1156,12 +1156,17 @@ def compact_frontier_messages(
     context_window: int,
     steps: List[Dict[str, Any]],
     project_name: str,
-    keep_recent_messages: int = 8
+    keep_recent_messages: int = 8,
+    model: Optional[str] = None,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    last_prompt_tokens: Optional[int] = None,
+    last_prompt_msg_count: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """
     Structured long-horizon context compaction:
     - Scales dynamically with ANY context_window (4K, 16K, 32K, 128K+).
-    - Triggers cleanly when estimated tokens exceed 72% of context_window.
+    - Uses exact `tiktoken` BPE tokenization calibrated with live provider `prompt_tokens`.
+    - Triggers cleanly when counted tokens exceed 72% of context_window.
     - Preserves System Prompt, initial User Prompt, active update_plan checklist,
       modified/created files list, and the latest failing command/error trace,
       while keeping `tool_calls` -> `tool` message pairs atomic.
@@ -1169,7 +1174,15 @@ def compact_frontier_messages(
     if len(messages) <= keep_recent_messages + 2:
         return messages
 
-    est_tokens = sum(len(str(m.get("content", "")) + str(m.get("tool_calls", ""))) for m in messages) / 3.5
+    from backend.core.token_budget import count_messages_tokens
+    tok_info = count_messages_tokens(
+        messages,
+        model=model,
+        tools=tools,
+        last_provider_prompt_tokens=last_prompt_tokens,
+        last_provider_msg_count=last_prompt_msg_count,
+    )
+    est_tokens = tok_info["total_tokens"]
     budget = max(2048, int(context_window))
     if est_tokens <= budget * 0.72:
         return messages
@@ -1889,7 +1902,10 @@ Final Answer: <clear 1-2 sentence spoken response>"""
         while step_num < max_steps:
             step_num += 1
             if is_frontier_mode:
-                messages = compact_frontier_messages(messages, context_window, steps, clean_proj, keep_recent_messages=keep_recent_turns)
+                messages = compact_frontier_messages(
+                    messages, context_window, steps, clean_proj,
+                    keep_recent_messages=keep_recent_turns, model=model,
+                )
             # Check execution controls: Cancellation
             if AgentExecutionController.is_cancel_requested(clean_proj):
                 set_project_progress(clean_proj, phase="cancelled", headline="Execution cancelled by user", detail="Halted active turn", step=step_num)

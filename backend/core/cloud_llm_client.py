@@ -750,7 +750,11 @@ def _to_gemini_payload(
                 if tc_name:
                     id_to_name[tc_id] = tc_name
                     tc_args = _parse_tool_arguments(tc.get("arguments") if "arguments" in tc else fn.get("arguments"))
-                    parts.append({"functionCall": {"name": tc_name, "args": tc_args}})
+                    fc_part: Dict[str, Any] = {"functionCall": {"name": tc_name, "args": tc_args}}
+                    sig = tc.get("thought_signature") or tc.get("thoughtSignature")
+                    if sig:
+                        fc_part["thoughtSignature"] = sig
+                    parts.append(fc_part)
             if not parts:
                 parts.append({"text": ""})
             contents.append({"role": "model", "parts": parts})
@@ -849,11 +853,15 @@ def _extract_normalized_response(res_data: Dict[str, Any]) -> Tuple[str, List[Di
                 fc = part["functionCall"]
                 fc_name = str(fc.get("name") or "").strip()
                 if fc_name:
-                    tool_calls.append({
+                    tc_obj: Dict[str, Any] = {
                         "id": f"gem_{idx}_{fc_name}",
                         "name": fc_name,
                         "arguments": _parse_tool_arguments(fc.get("args")),
-                    })
+                    }
+                    sig = part.get("thoughtSignature") or part.get("thought_signature")
+                    if sig:
+                        tc_obj["thought_signature"] = sig
+                    tool_calls.append(tc_obj)
         content = "".join(text_parts)
         token_count = int((res_data.get("usageMetadata") or {}).get("candidatesTokenCount", 0) or 0)
 
@@ -1003,11 +1011,15 @@ def _stream_cloud_sse_response(
                         fc = p["functionCall"]
                         fc_name = str(fc.get("name") or "").strip()
                         if fc_name:
-                            gemini_calls.append({
+                            tc_obj_s: Dict[str, Any] = {
                                 "id": f"gem_{len(gemini_calls)}_{fc_name}",
                                 "name": fc_name,
                                 "arguments": _parse_tool_arguments(fc.get("args")),
-                            })
+                            }
+                            sig = p.get("thoughtSignature") or p.get("thought_signature")
+                            if sig:
+                                tc_obj_s["thought_signature"] = sig
+                            gemini_calls.append(tc_obj_s)
                 delta = "".join(txt_bits)
 
             if delta:
@@ -1231,8 +1243,23 @@ def call_cloud_llm_chat(
                 native_tools_unsupported = True
                 continue
             elif code in (429, 502, 503, 504) and attempt < max_retries - 1:
-                print(f"[CloudLLM] Transient HTTP {code} (attempt {attempt+1}/{max_retries}). Backing off for {backoff:.1f}s...")
-                time.sleep(backoff)
+                wait_s = backoff
+                if code == 429:
+                    ra = e.response.headers.get("retry-after")
+                    if ra:
+                        try:
+                            wait_s = max(wait_s, float(ra))
+                        except ValueError:
+                            pass
+                    m_wait = re.search(r"(?:try again|retry)\s+in\s+(\d+(?:\.\d+)?)\s*(ms|s)", err_detail or "", re.IGNORECASE)
+                    if m_wait:
+                        val = float(m_wait.group(1))
+                        if m_wait.group(2).lower() == "ms":
+                            val /= 1000.0
+                        wait_s = max(wait_s, val + 0.5)
+                    wait_s = min(wait_s, 25.0)
+                print(f"[CloudLLM] Transient HTTP {code} (attempt {attempt+1}/{max_retries}). Backing off for {wait_s:.1f}s...")
+                time.sleep(wait_s)
                 backoff *= 2.0
                 continue
 

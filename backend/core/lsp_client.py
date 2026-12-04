@@ -377,9 +377,9 @@ class LSPServerClient:
             )
         return uri, uri_key, True
 
-    def get_diagnostics(self, file_path: Path, text: Optional[str] = None, wait_sec: float = 2.0) -> List[Dict[str, Any]]:
+    def get_diagnostics(self, file_path: Path, text: Optional[str] = None, wait_sec: float = 2.0) -> Optional[List[Dict[str, Any]]]:
         if not self.start():
-            return []
+            return None
         with self._diag_cond:
             resolved = Path(file_path).resolve()
             uri_key = _norm_uri(_path_to_uri(resolved))
@@ -389,11 +389,11 @@ class LSPServerClient:
         if not changed and uri_key in self._diagnostics:
             return list(self._diagnostics.get(uri_key) or [])
 
-        # Cold open (`ver <= 1`) on tsserver loads tsconfig/lib definitions lazily after emitting an
-        # initial empty syntax packet, so give ver == 1 a wider budget; warm edits settle sub-second.
+        # Cold open (`ver <= 1`) loads workspace/stdlib/tsconfig after emitting an initial empty syntax packet,
+        # so give ver == 1 a wider budget; warm edits settle sub-second.
         is_cold_open = self._doc_versions.get(uri_key, 0) <= 1
-        effective_wait = max(wait_sec, 6.5 if (is_cold_open and self.server_kind == "ts_js") else (4.0 if is_cold_open else wait_sec))
-        settle_after_empty = (2.5 if is_cold_open else 0.45) if self.server_kind == "ts_js" else (0.6 if is_cold_open else 0.25)
+        effective_wait = max(wait_sec, 8.0 if (is_cold_open and self.server_kind == "ts_js") else (7.0 if is_cold_open else wait_sec))
+        settle_after_empty = (2.5 if is_cold_open else 0.45) if self.server_kind == "ts_js" else (1.5 if is_cold_open else 0.35)
         deadline = time.monotonic() + max(0.3, effective_wait)
         first_empty_at: Optional[float] = None
         last_seen_seq = prev_seq
@@ -415,6 +415,8 @@ class LSPServerClient:
                     break
                 step_wait = 0.08 if first_empty_at is not None else 0.15
                 self._diag_cond.wait(timeout=min(step_wait, max(0.02, deadline - now)))
+            if last_seen_seq == prev_seq and uri_key not in self._diagnostics:
+                return None
             return list(self._diagnostics.get(uri_key) or [])
 
     def _format_locations(self, result: Any) -> List[Dict[str, Any]]:

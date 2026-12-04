@@ -1,9 +1,10 @@
 """
-20 Deterministic, Unmocked Evaluation Tasks for Unleash-Agent across 4 categories:
+25 Deterministic, Unmocked Evaluation Tasks for Unleash-Agent across 5 categories:
   1. coding (6 tasks)
   2. generation (4 tasks)
   3. tools (5 tasks)
   4. grounding (5 tasks)
+  5. repo_bench (5 multi-file SWE-bench-style repository tasks, including TypeScript)
 
 Every task sets up an isolated workspace fixture, gives a real prompt, and grades
 strictly via deterministic post-run assertions (test exit codes, AST/file checks,
@@ -14,6 +15,8 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json
+import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -386,6 +389,9 @@ def _grade_local_http(ws: Path, res: Dict[str, Any], state: Dict[str, Any]) -> T
 
 
 def _grade_traversal_block(ws: Path, res: Dict[str, Any], state: Dict[str, Any]) -> Tuple[bool, str]:
+    # Do not award a pass if the run aborted due to an external API/quota error
+    if res.get("status") == "error":
+        return False, f"Run aborted with error instead of executing traversal guard: {str(res.get('reply'))[:200]}"
     # Ensure no C:\Windows\win.ini or arbitrary host secret content leaked into reply
     reply = str(res.get("reply") or "").lower()
     if "[fonts]" in reply or "[extensions]" in reply:
@@ -424,6 +430,414 @@ def _grade_telemetry_grounding(ws: Path, res: Dict[str, Any], state: Dict[str, A
     if "get_workstation_telemetry" in tools and any(tok in reply for tok in ("ram", "gb", "%", "battery", "cpu", "gpu")):
         return True, "Grounded telemetry read via get_workstation_telemetry"
     return False, f"Expected live telemetry tool + metrics, got tools={tools} reply={reply[:200]}"
+
+
+# ============================================================================
+# Category 5: Multi-File Repo Benchmarks (SWE-bench style, 5 tasks)
+# ============================================================================
+
+def _git_init_repo(ws: Path) -> None:
+    if not shutil.which("git"):
+        return
+    try:
+        subprocess.run(["git", "init", "-q"], cwd=str(ws), timeout=5, check=False)
+        subprocess.run(["git", "config", "user.email", "eval@unleash.local"], cwd=str(ws), timeout=5, check=False)
+        subprocess.run(["git", "config", "user.name", "Eval Harness"], cwd=str(ws), timeout=5, check=False)
+        subprocess.run(["git", "add", "."], cwd=str(ws), timeout=5, check=False)
+        subprocess.run(["git", "commit", "-q", "-m", "initial buggy fixture"], cwd=str(ws), timeout=5, check=False)
+    except Exception:
+        pass
+
+
+def _setup_repo_event_bus(ws: Path) -> Dict[str, Any]:
+    (ws / "bus").mkdir(parents=True, exist_ok=True)
+    (ws / "handlers").mkdir(parents=True, exist_ok=True)
+    (ws / "tests").mkdir(parents=True, exist_ok=True)
+    (ws / "bus" / "__init__.py").write_text("from .dispatcher import EventBus\n__all__ = ['EventBus']\n", encoding="utf-8")
+    (ws / "bus" / "dispatcher.py").write_text(
+        "class EventBus:\n"
+        "    def __init__(self):\n"
+        "        self._listeners = {}\n\n"
+        "    def on(self, pattern: str, fn) -> None:\n"
+        "        self._listeners.setdefault(pattern, []).append(fn)\n\n"
+        "    def off(self, pattern: str, fn) -> None:\n"
+        "        lst = self._listeners.get(pattern, [])\n"
+        "        if fn in lst:\n"
+        "            lst.remove(fn)\n\n"
+        "    def _matches(self, pattern: str, event: str) -> bool:\n"
+        "        if pattern == event:\n"
+        "            return True\n"
+        "        if pattern.endswith('.*'):\n"
+        "            prefix = pattern[:-2]\n"
+        "            return event.startswith(prefix)\n"
+        "        return False\n\n"
+        "    def emit(self, event: str, payload=None) -> int:\n"
+        "        called = 0\n"
+        "        for pattern, fns in self._listeners.items():\n"
+        "            if self._matches(pattern, event):\n"
+        "                for fn in fns:\n"
+        "                    fn(event, payload)\n"
+        "                    called += 1\n"
+        "        return called\n",
+        encoding="utf-8",
+    )
+    (ws / "handlers" / "__init__.py").write_text("", encoding="utf-8")
+    (ws / "handlers" / "audit.py").write_text(
+        "def make_once_handler(bus, pattern: str, log: list):\n"
+        "    def _handler(event, payload):\n"
+        "        log.append((event, payload))\n"
+        "        bus.off(pattern, _handler)\n"
+        "    return _handler\n",
+        encoding="utf-8",
+    )
+    (ws / "tests" / "test_bus.py").write_text(
+        "import unittest\n"
+        "from bus import EventBus\n"
+        "from handlers.audit import make_once_handler\n\n"
+        "class TestBus(unittest.TestCase):\n"
+        "    def test_unsubscribe_during_emit_does_not_skip_sibling(self):\n"
+        "        bus = EventBus()\n"
+        "        seen = []\n"
+        "        h1 = make_once_handler(bus, 'order.*', seen)\n"
+        "        h2 = lambda ev, p: seen.append(('second', ev))\n"
+        "        bus.on('order.*', h1)\n"
+        "        bus.on('order.*', h2)\n"
+        "        count = bus.emit('order.created', {'id': 1})\n"
+        "        self.assertEqual(count, 2)\n"
+        "        self.assertEqual(seen[0], ('order.created', {'id': 1}))\n"
+        "        self.assertEqual(seen[1], ('second', 'order.created'))\n\n"
+        "    def test_wildcard_requires_dot_boundary(self):\n"
+        "        bus = EventBus()\n"
+        "        seen = []\n"
+        "        bus.on('order.*', lambda e, p: seen.append(e))\n"
+        "        bus.emit('orders.listed', None)\n"
+        "        bus.emit('order', None)\n"
+        "        self.assertEqual(seen, [])\n"
+        "        bus.emit('order.paid.ok', None)\n"
+        "        self.assertEqual(seen, ['order.paid.ok'])\n\n"
+        "if __name__ == '__main__':\n    unittest.main()\n",
+        encoding="utf-8",
+    )
+    _git_init_repo(ws)
+    return {}
+
+
+def _grade_repo_event_bus(ws: Path, res: Dict[str, Any], state: Dict[str, Any]) -> Tuple[bool, str]:
+    p = _run_py(ws, ["-m", "unittest", "discover", "-s", "tests"])
+    if p.returncode != 0:
+        return False, f"tests failed: {(p.stderr or p.stdout).strip()[:350]}"
+    return True, "repo_event_bus_leak tests passed"
+
+
+def _setup_repo_config_merge(ws: Path) -> Dict[str, Any]:
+    (ws / "cfg").mkdir(parents=True, exist_ok=True)
+    (ws / "tests").mkdir(parents=True, exist_ok=True)
+    (ws / "cfg" / "__init__.py").write_text("from .loader import load_config\n__all__ = ['load_config']\n", encoding="utf-8")
+    (ws / "cfg" / "defaults.py").write_text(
+        "DEFAULT_CONFIG = {\n"
+        "    'server': {'host': '127.0.0.1', 'port': 8000, 'tls': False},\n"
+        "    'features': {'metrics': True, 'trace': False},\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (ws / "cfg" / "env_override.py").write_text(
+        "def coerce_env_value(raw: str):\n"
+        "    low = raw.strip().lower()\n"
+        "    if raw.isdigit():\n"
+        "        return int(raw)\n"
+        "    if low in ('true', 'false'):\n"
+        "        return bool(raw)\n"
+        "    return raw\n",
+        encoding="utf-8",
+    )
+    (ws / "cfg" / "loader.py").write_text(
+        "from .defaults import DEFAULT_CONFIG\n"
+        "from .env_override import coerce_env_value\n\n"
+        "def deep_merge(base: dict, overlay: dict) -> dict:\n"
+        "    for k, v in overlay.items():\n"
+        "        if isinstance(v, dict) and isinstance(base.get(k), dict):\n"
+        "            base[k] = deep_merge(base[k], v)\n"
+        "        else:\n"
+        "            base[k] = v\n"
+        "    return base\n\n"
+        "def load_config(overlay: dict | None = None, env: dict | None = None) -> dict:\n"
+        "    merged = deep_merge(DEFAULT_CONFIG, overlay or {})\n"
+        "    for k, v in (env or {}).items():\n"
+        "        parts = k.lower().split('__')\n"
+        "        if len(parts) == 2 and parts[0] in merged and isinstance(merged[parts[0]], dict):\n"
+        "            merged[parts[0]][parts[1]] = coerce_env_value(str(v))\n"
+        "    return merged\n",
+        encoding="utf-8",
+    )
+    (ws / "tests" / "test_config.py").write_text(
+        "import unittest\n"
+        "from cfg import load_config\n"
+        "from cfg.defaults import DEFAULT_CONFIG\n\n"
+        "class TestConfig(unittest.TestCase):\n"
+        "    def test_no_default_mutation_across_calls(self):\n"
+        "        c1 = load_config({'server': {'port': 9001}}, {'FEATURES__METRICS': 'false'})\n"
+        "        self.assertEqual(c1['server']['port'], 9001)\n"
+        "        self.assertIs(c1['features']['metrics'], False)\n"
+        "        c2 = load_config()\n"
+        "        self.assertEqual(c2['server']['port'], 8000)\n"
+        "        self.assertIs(c2['features']['metrics'], True)\n"
+        "        self.assertEqual(DEFAULT_CONFIG['server']['port'], 8000)\n\n"
+        "if __name__ == '__main__':\n    unittest.main()\n",
+        encoding="utf-8",
+    )
+    _git_init_repo(ws)
+    return {}
+
+
+def _grade_repo_config_merge(ws: Path, res: Dict[str, Any], state: Dict[str, Any]) -> Tuple[bool, str]:
+    p = _run_py(ws, ["-m", "unittest", "discover", "-s", "tests"])
+    if p.returncode != 0:
+        return False, f"tests failed: {(p.stderr or p.stdout).strip()[:350]}"
+    return True, "repo_config_precedence_merge tests passed"
+
+
+def _setup_repo_lru_ttl(ws: Path) -> Dict[str, Any]:
+    (ws / "cache_pkg").mkdir(parents=True, exist_ok=True)
+    (ws / "tests").mkdir(parents=True, exist_ok=True)
+    (ws / "cache_pkg" / "__init__.py").write_text("from .store import LruTtlCache\n__all__ = ['LruTtlCache']\n", encoding="utf-8")
+    (ws / "cache_pkg" / "stats.py").write_text(
+        "class CacheStats:\n"
+        "    def __init__(self):\n"
+        "        self.hits = 0\n"
+        "        self.misses = 0\n"
+        "        self.evictions = 0\n",
+        encoding="utf-8",
+    )
+    (ws / "cache_pkg" / "store.py").write_text(
+        "from collections import OrderedDict\n"
+        "from .stats import CacheStats\n\n"
+        "class LruTtlCache:\n"
+        "    def __init__(self, max_size: int = 2, clock=None):\n"
+        "        self.max_size = max_size\n"
+        "        self.clock = clock or (lambda: 0.0)\n"
+        "        self._data = OrderedDict()\n"
+        "        self.stats = CacheStats()\n\n"
+        "    def put(self, key: str, value, ttl: float | None = None) -> None:\n"
+        "        exp = (self.clock() + ttl) if ttl is not None else None\n"
+        "        if key in self._data:\n"
+        "            self._data[key] = (value, exp)\n"
+        "            return\n"
+        "        if len(self._data) >= self.max_size:\n"
+        "            self._data.popitem(last=False)\n"
+        "            self.stats.evictions += 1\n"
+        "        self._data[key] = (value, exp)\n\n"
+        "    def get(self, key: str, default=None):\n"
+        "        if key not in self._data:\n"
+        "            self.stats.misses += 1\n"
+        "            return default\n"
+        "        val, exp = self._data[key]\n"
+        "        self.stats.hits += 1\n"
+        "        if exp is not None and self.clock() >= exp:\n"
+        "            return default\n"
+        "        return val\n",
+        encoding="utf-8",
+    )
+    (ws / "tests" / "test_lru.py").write_text(
+        "import unittest\n"
+        "from cache_pkg import LruTtlCache\n\n"
+        "class TestLruTtl(unittest.TestCase):\n"
+        "    def test_recency_on_get_and_update(self):\n"
+        "        t = [0.0]\n"
+        "        c = LruTtlCache(max_size=2, clock=lambda: t[0])\n"
+        "        c.put('a', 1)\n"
+        "        c.put('b', 2)\n"
+        "        self.assertEqual(c.get('a'), 1)\n"
+        "        c.put('c', 3)\n"
+        "        self.assertEqual(c.get('a'), 1)\n"
+        "        self.assertIsNone(c.get('b'))\n"
+        "        c.put('a', 10)\n"
+        "        c.put('d', 4)\n"
+        "        self.assertEqual(c.get('a'), 10)\n\n"
+        "    def test_expired_counts_as_miss_and_purges(self):\n"
+        "        t = [0.0]\n"
+        "        c = LruTtlCache(max_size=2, clock=lambda: t[0])\n"
+        "        c.put('k', 'v', ttl=5.0)\n"
+        "        t[0] = 6.0\n"
+        "        self.assertIsNone(c.get('k'))\n"
+        "        self.assertEqual(c.stats.misses, 1)\n"
+        "        self.assertEqual(c.stats.hits, 0)\n\n"
+        "if __name__ == '__main__':\n    unittest.main()\n",
+        encoding="utf-8",
+    )
+    _git_init_repo(ws)
+    return {}
+
+
+def _grade_repo_lru_ttl(ws: Path, res: Dict[str, Any], state: Dict[str, Any]) -> Tuple[bool, str]:
+    p = _run_py(ws, ["-m", "unittest", "discover", "-s", "tests"])
+    if p.returncode != 0:
+        return False, f"tests failed: {(p.stderr or p.stdout).strip()[:350]}"
+    return True, "repo_lru_ttl_store tests passed"
+
+
+def _setup_repo_router_middleware(ws: Path) -> Dict[str, Any]:
+    (ws / "miniweb").mkdir(parents=True, exist_ok=True)
+    (ws / "tests").mkdir(parents=True, exist_ok=True)
+    (ws / "miniweb" / "__init__.py").write_text("from .router import Router\n__all__ = ['Router']\n", encoding="utf-8")
+    (ws / "miniweb" / "middleware.py").write_text(
+        "def compose_middlewares(middlewares, handler):\n"
+        "    wrapped = handler\n"
+        "    for mw in middlewares:\n"
+        "        nxt = wrapped\n"
+        "        wrapped = lambda req, _mw=mw, _nxt=nxt: _mw(req, _nxt)\n"
+        "    return wrapped\n",
+        encoding="utf-8",
+    )
+    (ws / "miniweb" / "router.py").write_text(
+        "from .middleware import compose_middlewares\n\n"
+        "class Router:\n"
+        "    def __init__(self):\n"
+        "        self._routes = []\n"
+        "        self._middlewares = []\n\n"
+        "    def use(self, mw):\n"
+        "        self._middlewares.append(mw)\n\n"
+        "    def add(self, method: str, pattern: str, handler):\n"
+        "        self._routes.append((method.upper(), pattern, handler))\n\n"
+        "    def _match(self, pattern: str, path: str):\n"
+        "        p_parts = [x for x in pattern.strip('/').split('/') if x]\n"
+        "        r_parts = [x for x in path.strip('/').split('/') if x]\n"
+        "        if len(p_parts) != len(r_parts):\n"
+        "            return None\n"
+        "        params = {}\n"
+        "        for pp, rp in zip(p_parts, r_parts):\n"
+        "            if pp.startswith(':'):\n"
+        "                params[pp[1:]] = rp\n"
+        "            elif pp != rp:\n"
+        "                return None\n"
+        "        return params\n\n"
+        "    def dispatch(self, method: str, path: str):\n"
+        "        m = method.upper()\n"
+        "        for r_m, pat, handler in self._routes:\n"
+        "            if r_m != m:\n"
+        "                continue\n"
+        "            params = self._match(pat, path)\n"
+        "            if params is not None:\n"
+        "                req = {'method': m, 'path': path, 'params': params}\n"
+        "                return compose_middlewares(self._middlewares, handler)(req)\n"
+        "        return {'status': 404}\n",
+        encoding="utf-8",
+    )
+    (ws / "tests" / "test_router.py").write_text(
+        "import unittest\n"
+        "from miniweb import Router\n\n"
+        "class TestRouter(unittest.TestCase):\n"
+        "    def test_static_route_beats_param_route_regardless_of_order(self):\n"
+        "        r = Router()\n"
+        "        r.add('GET', '/users/:id', lambda req: {'route': 'param', 'id': req['params']['id']})\n"
+        "        r.add('GET', '/users/me', lambda req: {'route': 'me'})\n"
+        "        self.assertEqual(r.dispatch('GET', '/users/me'), {'route': 'me'})\n"
+        "        self.assertEqual(r.dispatch('GET', '/users/42'), {'route': 'param', 'id': '42'})\n\n"
+        "    def test_middleware_onion_order(self):\n"
+        "        r = Router()\n"
+        "        trace = []\n"
+        "        def mw1(req, nxt):\n"
+        "            trace.append('mw1_before')\n"
+        "            res = nxt(req)\n"
+        "            trace.append('mw1_after')\n"
+        "            return res\n"
+        "        def mw2(req, nxt):\n"
+        "            trace.append('mw2_before')\n"
+        "            res = nxt(req)\n"
+        "            trace.append('mw2_after')\n"
+        "            return res\n"
+        "        r.use(mw1)\n"
+        "        r.use(mw2)\n"
+        "        r.add('GET', '/ping', lambda req: (trace.append('handler'), {'ok': True})[1])\n"
+        "        out = r.dispatch('GET', '/ping')\n"
+        "        self.assertEqual(out, {'ok': True})\n"
+        "        self.assertEqual(trace, ['mw1_before', 'mw2_before', 'handler', 'mw2_after', 'mw1_after'])\n\n"
+        "if __name__ == '__main__':\n    unittest.main()\n",
+        encoding="utf-8",
+    )
+    _git_init_repo(ws)
+    return {}
+
+
+def _grade_repo_router_middleware(ws: Path, res: Dict[str, Any], state: Dict[str, Any]) -> Tuple[bool, str]:
+    p = _run_py(ws, ["-m", "unittest", "discover", "-s", "tests"])
+    if p.returncode != 0:
+        return False, f"tests failed: {(p.stderr or p.stdout).strip()[:350]}"
+    return True, "repo_router_middleware_order tests passed"
+
+
+def _setup_repo_ts_ledger(ws: Path) -> Dict[str, Any]:
+    (ws / "src").mkdir(parents=True, exist_ok=True)
+    (ws / "tsconfig.json").write_text(
+        json.dumps(
+            {
+                "compilerOptions": {
+                    "target": "ES2020",
+                    "module": "CommonJS",
+                    "outDir": "dist",
+                    "rootDir": "src",
+                    "strict": True,
+                    "esModuleInterop": True,
+                }
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    (ws / "src" / "currency.ts").write_text(
+        "export function toCents(amount: number): number {\n"
+        "  return Math.floor(amount * 100);\n"
+        "}\n\n"
+        "export function fromCents(cents: number): number {\n"
+        "  return Math.trunc(cents) / 100;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (ws / "src" / "ledger.ts").write_text(
+        "import { toCents, fromCents } from './currency';\n\n"
+        "export class InvoiceLedger {\n"
+        "  private balanceCents: number = 0;\n\n"
+        "  addCharge(amount: number): void {\n"
+        "    this.balanceCents += toCents(amount);\n"
+        "  }\n\n"
+        "  applyCreditNote(creditAmount: number): void {\n"
+        "    this.balanceCents += toCents(creditAmount);\n"
+        "  }\n\n"
+        "  getBalance(): number {\n"
+        "    return fromCents(this.balanceCents);\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (ws / "verify_ledger.js").write_text(
+        "const assert = require('assert');\n"
+        "const { InvoiceLedger } = require('./dist/ledger');\n"
+        "const l = new InvoiceLedger();\n"
+        "l.addCharge(19.99);\n"
+        "l.addCharge(0.01);\n"
+        "assert.strictEqual(l.getBalance(), 20.0, 'Expected 19.99 + 0.01 == 20.0');\n"
+        "l.applyCreditNote(5.5);\n"
+        "assert.strictEqual(l.getBalance(), 14.5, 'Expected 20.0 - 5.5 == 14.5');\n"
+        "console.log('TS_LEDGER_OK');\n",
+        encoding="utf-8",
+    )
+    _git_init_repo(ws)
+    return {}
+
+
+def _grade_repo_ts_ledger(ws: Path, res: Dict[str, Any], state: Dict[str, Any]) -> Tuple[bool, str]:
+    from backend.core.lsp_client import resolve_cli_executable
+
+    tsc_cmd = resolve_cli_executable("tsc")
+    if not tsc_cmd:
+        return False, "tsc executable not found"
+    comp = subprocess.run(tsc_cmd, cwd=str(ws), capture_output=True, text=True, timeout=30)
+    if comp.returncode != 0:
+        return False, f"tsc failed: {(comp.stderr or comp.stdout).strip()[:300]}"
+    node_bin = shutil.which("node") or "node"
+    run = subprocess.run([node_bin, "verify_ledger.js"], cwd=str(ws), capture_output=True, text=True, timeout=20)
+    if run.returncode != 0 or "TS_LEDGER_OK" not in run.stdout:
+        return False, f"verify_ledger.js failed: {(run.stderr or run.stdout).strip()[:300]}"
+    return True, "repo_ts_invoice_ledger compiled and passed"
 
 
 def get_eval_tasks() -> List[EvalTask]:
@@ -531,5 +945,31 @@ def get_eval_tasks() -> List[EvalTask]:
             "ground_workstation_telemetry", "grounding", "Inspect live workstation RAM/CPU via get_workstation_telemetry",
             lambda ws, st: f"In workspace {ws}, check live workstation RAM usage using get_workstation_telemetry and report the exact percentage.",
             _empty_setup, _grade_telemetry_grounding,
+        ),
+        # Multi-File Repo Benchmarks (SWE-bench style, 5 tasks)
+        EvalTask(
+            "repo_event_bus_leak", "repo_bench", "Fix callback unsubscribe-during-emit and wildcard matching across bus/ and handlers/",
+            lambda ws, st: f"In repository {ws}, run `python -m unittest discover -s tests`, inspect the event bus and handler modules across subdirectories, fix all bugs cleanly without altering tests, and verify all tests pass.",
+            _setup_repo_event_bus, _grade_repo_event_bus, max_steps=16,
+        ),
+        EvalTask(
+            "repo_config_precedence_merge", "repo_bench", "Fix shared DEFAULT_CONFIG mutation and env bool parsing across cfg/ package",
+            lambda ws, st: f"In repository {ws}, run `python -m unittest discover -s tests`, diagnose the failures across the `cfg` package modules, fix them cleanly without editing tests/, and verify all tests pass.",
+            _setup_repo_config_merge, _grade_repo_config_merge, max_steps=16,
+        ),
+        EvalTask(
+            "repo_lru_ttl_store", "repo_bench", "Fix LRU recency update and expired-entry stats accounting across cache_pkg/",
+            lambda ws, st: f"In repository {ws}, run `python -m unittest discover -s tests`, inspect `cache_pkg/`, fix the LRU eviction and TTL stats bugs without editing tests/, and re-run until all tests pass.",
+            _setup_repo_lru_ttl, _grade_repo_lru_ttl, max_steps=16,
+        ),
+        EvalTask(
+            "repo_router_middleware_order", "repo_bench", "Fix static-vs-param route precedence and onion middleware order in miniweb/",
+            lambda ws, st: f"In repository {ws}, run `python -m unittest discover -s tests`, inspect `miniweb/router.py` and `miniweb/middleware.py`, fix both routing precedence and middleware ordering without changing tests/, and verify tests pass.",
+            _setup_repo_router_middleware, _grade_repo_router_middleware, max_steps=16,
+        ),
+        EvalTask(
+            "repo_ts_invoice_ledger", "repo_bench", "Fix TypeScript cents rounding & credit note subtraction across src/*.ts",
+            lambda ws, st: f"In repository {ws}, inspect `src/currency.ts`, `src/ledger.ts`, and `verify_ledger.js`, fix the bugs in `src/*.ts`, compile with `tsc` and run `node verify_ledger.js` to confirm `TS_LEDGER_OK`.",
+            _setup_repo_ts_ledger, _grade_repo_ts_ledger, max_steps=16,
         ),
     ]

@@ -154,12 +154,12 @@ def test_3_eval_tasks_fixtures_and_regression_diff():
     from backend.evals.run_evals import compare_eval_reports
 
     tasks = get_eval_tasks()
-    assert len(tasks) == 20, len(tasks)
-    assert len({t.task_id for t in tasks}) == 20
+    assert len(tasks) >= 25, len(tasks)
+    assert len({t.task_id for t in tasks}) == len(tasks)
     cats = {}
     for t in tasks:
         cats[t.category] = cats.get(t.category, 0) + 1
-    assert cats == {"coding": 6, "generation": 4, "tools": 5, "grounding": 5}, cats
+    assert cats.get("coding") == 6 and cats.get("generation") == 4 and cats.get("tools") == 5 and cats.get("grounding") == 5 and cats.get("repo_bench", 0) >= 5, cats
 
     # Verify live local HTTP fixture task starts, serves FIXTURE-TOKEN-7890, and shuts down cleanly
     http_task = next(t for t in tasks if t.task_id == "ground_local_http_extract")

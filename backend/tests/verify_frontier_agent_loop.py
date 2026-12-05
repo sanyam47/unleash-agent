@@ -201,8 +201,13 @@ def test_dynamic_context_compaction():
 
 
 if __name__ == "__main__":
-    test_path_security_and_tools()
-    test_react_parser_safety()
-    test_deliberative_frontier_loop_e2e()
-    test_dynamic_context_compaction()
-    print("\n=== ALL DELIBERATIVE FRONTIER ENGINE TESTS PASSED! ===")
+    import faulthandler
+    faulthandler.dump_traceback_later(30, repeat=True)
+    try:
+        test_path_security_and_tools()
+        test_react_parser_safety()
+        test_deliberative_frontier_loop_e2e()
+        test_dynamic_context_compaction()
+        print("\n=== ALL DELIBERATIVE FRONTIER ENGINE TESTS PASSED! ===")
+    finally:
+        faulthandler.cancel_dump_traceback_later()

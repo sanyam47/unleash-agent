@@ -38,21 +38,24 @@ jobs:
 
       - name: Run Deliberative Frontier Agent test suite
         # Cross-platform: pure Python logic, no Win32 or audio dependencies
+        timeout-minutes: 2
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python backend/tests/verify_frontier_agent_loop.py
+        run: python -u backend/tests/verify_frontier_agent_loop.py
 
       - name: Run Phase 2 Closed-Loop Tool & ReAct suite
         # Cross-platform: tool manifest + ReAct parser + dispatcher (sensors have Linux fallbacks)
+        timeout-minutes: 2
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python backend/tests/verify_phase2_closed_loop.py
+        run: python -u backend/tests/verify_phase2_closed_loop.py
 
       - name: Run Phase 5 Ambient Watchdog suite
         # Cross-platform: salutation, polite phrasing, alert debounce (watchdog tick uses psutil fallback on Linux)
+        timeout-minutes: 2
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python backend/tests/verify_phase5_ambient_watchdog.py
+        run: python -u backend/tests/verify_phase5_ambient_watchdog.py
 
       # --- Windows-only suites (skipped on Linux CI; run locally) ---
       # verify_workstation_sensors.py  → Win32 kernel32 / user32 APIs

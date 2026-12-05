@@ -112,6 +112,7 @@ class ChatRequest(BaseModel):
     skip_agentic_prompt: bool = Field(default=False, description="Skip agentic confirmation proposal and continue in pure text")
     speak_reply: bool = Field(default=False, description="Whether to speak text chat responses aloud")
     is_voice: bool = Field(default=False, description="Flag indicating if the prompt was transcribed from hands-free voice or wake-word")
+    use_vector_kv: bool = Field(default=False, description="Route prompt through the on-demand Zero-Prefill Vector-KV engine")
 
 
 class ExecutiveRequest(BaseModel):
@@ -568,6 +569,83 @@ def send_chat_message(req: ChatRequest):
     except Exception as e:
         print(f"[Send Fast-Path Notice]: {e}")
 
+    # Zero-Prefill Vector-KV Unified Routing:
+    # - Path A (Direct K,V Injection): when user selects a PyTorch/Vector-KV model (e.g. 'vector-kv:direct' or 'hf:...'),
+    #   or when Ollama is offline while Vector-KV Pill is ON.
+    # - Path B (Universal Model Bridge): for ANY local Ollama/GGUF/persona/Cloud model (e.g. dolphin3:latest, jarvis-qlora),
+    #   retrieves Vector-KV slots in ~40ms and feeds them to the user's selected model while preserving Agentic tools.
+    vkv_bridge_res: Optional[Dict[str, Any]] = None
+    _vkv_requested = bool(getattr(req, "use_vector_kv", False))
+    try:
+        from backend.core.latent_kv_pilot import is_direct_kv_model, query_vector_kv, retrieve_vector_kv_slots
+        from backend.core.cloud_llm_client import is_cloud_model as _is_cloud_vkv
+        _is_direct_vkv = is_direct_kv_model(req.model)
+    except Exception:
+        _is_direct_vkv = False
+
+    if (_vkv_requested or _is_direct_vkv) and latest_prompt_quick:
+        _ollama_up = True if _is_direct_vkv or _is_cloud_vkv(req.model) else check_ollama_alive()
+        if _is_direct_vkv or (not _is_cloud_vkv(req.model) and not _ollama_up):
+            try:
+                vres = query_vector_kv(
+                    latest_prompt_quick,
+                    top_k=2,
+                    max_new_tokens=220,
+                    model_name=req.model if _is_direct_vkv else "",
+                )
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=f"Vector-KV engine error: {exc}")
+
+            ans_text = vres.get("answer") or ""
+            lat_sec = max(0.001, float(vres.get("latency_ms", 1.0)) / 1000.0)
+            est_toks = max(1, len(ans_text.split()))
+            rag_sources = [
+                {
+                    "id": f"vkv_{m['slot_id']}",
+                    "title": f"Vector-KV Slot #{m['slot_id']} — {m['fact'][:48]}",
+                    "category": "VECTOR-KV",
+                    "score": m["sim"],
+                    "source": f"Vector-KV Slot #{m['slot_id']} (sim={m['sim']:.3f})",
+                    "content": m["fact"],
+                }
+                for m in (vres.get("matched_facts") or [])
+            ]
+            if allow_speech and ans_text:
+                try:
+                    import threading
+                    from backend.core.voice_pilot import load_voice_config, speak_aloud
+                    v_cfg = load_voice_config()
+                    if v_cfg.get("auto_speak_replies", True):
+                        threading.Thread(target=speak_aloud, args=(ans_text,), kwargs={"model": req.model}, daemon=True).start()
+                except Exception:
+                    pass
+            return {
+                "status": "success",
+                "model": f"Vector-KV ({vres.get('source', 'zero_prefill_kv')})",
+                "reply": ans_text,
+                "role": "assistant",
+                "spoken": allow_speech,
+                "rag_sources": rag_sources,
+                "vector_kv": vres,
+                "telemetry": {
+                    "eval_tokens": est_toks,
+                    "eval_duration_sec": round(lat_sec, 4),
+                    "tokens_per_second": round(est_toks / lat_sec, 1),
+                    "fusion_ms": vres.get("fusion_ms", 0.0),
+                    "slot_count": vres.get("slot_count", 0),
+                    "vram_mb": vres.get("vram_mb", 0.0),
+                    "hit": bool(vres.get("hit")),
+                    "max_sim": vres.get("max_sim", 0.0),
+                    "mode": "direct_kv",
+                },
+            }
+        else:
+            # Universal Any-Model Bridge: retrieve matching Vector-KV slots (~40ms) for the selected Ollama/GGUF/Cloud model
+            try:
+                vkv_bridge_res = retrieve_vector_kv_slots(latest_prompt_quick, top_k=3)
+            except Exception as v_err:
+                print(f"[Vector-KV Bridge Notice]: {v_err}")
+
     # High-Speed Jarvis OS & Host Hardware Diagnostics (<50ms Direct Execution)
     history_dicts = [{"role": m.role, "content": m.content} for m in req.messages[:-1]]
 
@@ -790,6 +868,31 @@ def send_chat_message(req: ChatRequest):
                 base_sys = f"{base_sys}\n\n{daemon_block}"
         except Exception as e:
             print(f"[Task Daemon] Chat injection notice: {e}")
+
+    # Inject Vector-KV Retrieval Bridge facts for ANY selected Ollama / GGUF / Persona / Cloud model
+    if vkv_bridge_res:
+        if vkv_bridge_res.get("hit") and vkv_bridge_res.get("context_block"):
+            vkv_sources = [
+                {
+                    "id": f"vkv_{m['slot_id']}",
+                    "title": f"Vector-KV Slot #{m['slot_id']} — {m['fact'][:48]}",
+                    "category": "VECTOR-KV",
+                    "score": m["sim"],
+                    "source": f"Vector-KV Slot #{m['slot_id']} (sim={m['sim']:.3f})",
+                    "content": m["fact"],
+                }
+                for m in (vkv_bridge_res.get("matched_facts") or [])
+            ]
+            rag_sources = vkv_sources + (rag_sources or [])
+            v_ctx = vkv_bridge_res["context_block"]
+            base_sys = f"{base_sys}\n\n{v_ctx}" if base_sys else v_ctx
+        elif vkv_bridge_res.get("unknown_named"):
+            miss_note = (
+                "### VECTOR-KV LOOKUP STATUS:\n"
+                "No record matched the named entity in the Vector-KV Bank. "
+                "Do NOT invent or guess private ports, budgets, or credentials if you do not know them."
+            )
+            base_sys = f"{base_sys}\n\n{miss_note}" if base_sys else miss_note
 
     # Lazy Associative Memory Injection (skip conversational memory fluff during pure coding/build tasks)
     _is_pure_build_turn = (intent_type == "build_task") and not re.search(r"\b(remember|recall|memory|earlier|previously|saved|note)\b", latest_prompt or "", re.IGNORECASE)
@@ -1370,6 +1473,26 @@ def get_available_models():
                 "modified_at": m.get("modified_at", "")[:10],
                 "is_cloud": False
             })
+
+        # Expose Direct PyTorch Zero-Prefill Vector-KV engines alongside Ollama & Cloud models
+        formatted.append({
+            "name": "vector-kv:direct",
+            "size_gb": 0.96,
+            "parameter_size": "0.5B K,V",
+            "quantization": "Zero-Prefill",
+            "family": "vector-kv",
+            "modified_at": "local",
+            "is_cloud": False,
+        })
+        formatted.append({
+            "name": "vector-kv:1.5b",
+            "size_gb": 3.1,
+            "parameter_size": "1.5B K,V",
+            "quantization": "Zero-Prefill",
+            "family": "vector-kv",
+            "modified_at": "local",
+            "is_cloud": False,
+        })
 
         # Add configured cloud models
         all_models = cloud_models + formatted

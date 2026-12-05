@@ -22,11 +22,13 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 _CACHE_PATH = Path(BASE_DIR if "BASE_DIR" in globals() else Path(__file__).resolve().parent.parent.parent) / "backend" / "data" / "tool_embeddings_cache.json"
 _INTENT_CACHE_PATH = Path(__file__).resolve().parent.parent / "data" / "intent_embeddings_cache.json"
+_PROMPT_CACHE_PATH = Path(__file__).resolve().parent.parent / "data" / "prompt_embeddings_cache.json"
 _LOCK = threading.Lock()
 _TIER1_BUNDLE_CACHE: "OrderedDict[Tuple[Any, ...], List[str]]" = OrderedDict()
 _PROMPT_VEC_CACHE: "OrderedDict[str, List[float]]" = OrderedDict()
+_PROMPT_CACHE_LOADED = False
 _MAX_TIER1_ENTRIES = 64
-_MAX_PROMPT_VEC_ENTRIES = 128
+_MAX_PROMPT_VEC_ENTRIES = 512
 _EMBED_INDEX_MEM: Dict[str, Any] = {"schema_hash": None, "vectors": {}}
 _INTENT_INDEX_MEM: Dict[str, Dict[str, List[float]]] = {}
 
@@ -131,9 +133,46 @@ def _ollama_embed(text: str, timeout: float = 2.0) -> Optional[List[float]]:
     return res[0] if res else None
 
 
+def _local_worker_embed_batch(texts: Sequence[str]) -> Optional[List[List[float]]]:
+    """Offline fallback embedding via isolated SentenceTransformer worker (all-MiniLM-L6-v2)."""
+    if not texts or os.environ.get("UNLEASH_TOOL_RAG_EMBED", "1").strip().lower() in ("0", "false", "no"):
+        return None
+    try:
+        from backend.core.embedding_worker import get_embedding_worker
+        vecs = get_embedding_worker().encode([t[:600] for t in texts], model="all-MiniLM-L6-v2", normalize=True)
+        if isinstance(vecs, list) and len(vecs) == len(texts):
+            return [[float(v) for v in row] for row in vecs]
+    except Exception:
+        pass
+    return None
+
+
+def _embed_batch_resilient(texts: Sequence[str], timeout: float = 4.0) -> Tuple[Optional[List[List[float]]], str]:
+    """Embeds via Ollama first, falling back seamlessly to local SentenceTransformer worker when offline."""
+    vecs = _ollama_embed_batch(texts, timeout=timeout)
+    if vecs:
+        return vecs, "ollama"
+    local_vecs = _local_worker_embed_batch(texts)
+    if local_vecs:
+        return local_vecs, "minilm"
+    return None, ""
+
+
+try:
+    import numpy as _np
+except Exception:
+    _np = None
+
+
 def _cosine_sim(a: Sequence[float], b: Sequence[float]) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
+    if _np is not None:
+        va = _np.asarray(a, dtype=_np.float32)
+        vb = _np.asarray(b, dtype=_np.float32)
+        na = float(_np.linalg.norm(va))
+        nb = float(_np.linalg.norm(vb))
+        return float(_np.dot(va, vb) / (na * nb)) if (na > 0.0 and nb > 0.0) else 0.0
     dot = sum(x * y for x, y in zip(a, b))
     na = math.sqrt(sum(x * x for x in a))
     nb = math.sqrt(sum(y * y for y in b))
@@ -279,30 +318,77 @@ def retrieve_tools_two_tier(
     }
 
 
-def embed_prompt_cached(prompt: str, timeout: float = 6.0) -> Optional[List[float]]:
-    """Returns cached neural embedding for a prompt via Ollama /api/embed (~0ms on repeat)."""
+def _load_prompt_cache_locked() -> None:
+    global _PROMPT_CACHE_LOADED
+    if _PROMPT_CACHE_LOADED:
+        return
+    _PROMPT_CACHE_LOADED = True
+    if not _PROMPT_CACHE_PATH.exists():
+        return
+    try:
+        disk = json.loads(_PROMPT_CACHE_PATH.read_text(encoding="utf-8"))
+        entries = disk.get("entries") if isinstance(disk, dict) else None
+        if isinstance(entries, list):
+            for item in entries[-_MAX_PROMPT_VEC_ENTRIES:]:
+                if isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], list):
+                    _PROMPT_VEC_CACHE[item[0]] = item[1]
+    except Exception:
+        pass
+
+
+def _save_prompt_cache_locked() -> None:
+    try:
+        _PROMPT_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = _PROMPT_CACHE_PATH.with_suffix(".tmp")
+        tmp_path.write_text(
+            json.dumps({"entries": list(_PROMPT_VEC_CACHE.items())}),
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, _PROMPT_CACHE_PATH)
+    except Exception:
+        pass
+
+
+def embed_prompt_with_engine(prompt: str, timeout: float = 6.0) -> Tuple[Optional[List[float]], str]:
+    """Returns (vector, engine_tag) from disk/RAM LRU cache (<0.2ms on repeat) or Ollama/MiniLM fallback."""
     key = re.sub(r"\s+", " ", (prompt or "").strip().lower())
     if not key:
-        return None
+        return None, ""
     with _LOCK:
-        cached = _PROMPT_VEC_CACHE.get(key)
-        if cached is not None:
-            _PROMPT_VEC_CACHE.move_to_end(key)
-            return cached
-    vec = _ollama_embed(prompt, timeout=timeout)
-    if vec:
+        _load_prompt_cache_locked()
+        for eng in ("ollama", "minilm"):
+            ckey = f"{eng}:{key}"
+            cached = _PROMPT_VEC_CACHE.get(ckey)
+            if cached is not None:
+                _PROMPT_VEC_CACHE.move_to_end(ckey)
+                return cached, eng
+
+    vecs, eng = _embed_batch_resilient([prompt], timeout=timeout)
+    vec = vecs[0] if vecs else None
+    if vec and eng:
+        ckey = f"{eng}:{key}"
         with _LOCK:
-            _PROMPT_VEC_CACHE[key] = vec
+            _load_prompt_cache_locked()
+            _PROMPT_VEC_CACHE[ckey] = vec
             if len(_PROMPT_VEC_CACHE) > _MAX_PROMPT_VEC_ENTRIES:
                 _PROMPT_VEC_CACHE.popitem(last=False)
+            _save_prompt_cache_locked()
+        return vec, eng
+    return None, ""
+
+
+def embed_prompt_cached(prompt: str, timeout: float = 6.0) -> Optional[List[float]]:
+    """Returns cached neural embedding for a prompt via Ollama / MiniLM (~0.2ms on repeat)."""
+    vec, _ = embed_prompt_with_engine(prompt, timeout=timeout)
     return vec
 
 
-def _ensure_intent_vectors(intent_descriptions: Dict[str, Any]) -> Dict[str, Any]:
-    """Builds or loads multi-bundle persisted prototype embeddings (supports 1 string or a list of prototypes per intent)."""
-    proto_hash = hashlib.sha256(
+def _ensure_intent_vectors(intent_descriptions: Dict[str, Any], engine: str = "ollama") -> Dict[str, Any]:
+    """Builds or loads multi-bundle persisted prototype embeddings keyed by (engine, proto_hash)."""
+    raw_hash = hashlib.sha256(
         json.dumps(intent_descriptions, sort_keys=True).encode("utf-8")
     ).hexdigest()
+    proto_hash = f"{engine}:{raw_hash}"
     with _LOCK:
         if proto_hash in _INTENT_INDEX_MEM and _INTENT_INDEX_MEM[proto_hash]:
             return _INTENT_INDEX_MEM[proto_hash]
@@ -333,7 +419,12 @@ def _ensure_intent_vectors(intent_descriptions: Dict[str, Any]) -> Dict[str, Any
                 flat_keys.append(k)
                 flat_texts.append(s)
 
-    batch_vecs = _ollama_embed_batch(flat_texts, timeout=12.0) if flat_texts else []
+    if not flat_texts:
+        return {}
+    if engine == "minilm":
+        batch_vecs = _local_worker_embed_batch(flat_texts) or []
+    else:
+        batch_vecs = _ollama_embed_batch(flat_texts, timeout=12.0) or []
     vectors: Dict[str, Any] = {}
     if batch_vecs and len(batch_vecs) == len(flat_keys):
         grouped: Dict[str, List[List[float]]] = {}
@@ -373,12 +464,34 @@ def score_semantic_intents(prompt: str, intent_descriptions: Dict[str, Any]) -> 
     clean = (prompt or "").strip()
     if not clean or not intent_descriptions:
         return []
-    q_vec = embed_prompt_cached(clean)
-    if not q_vec:
+    q_vec, eng = embed_prompt_with_engine(clean)
+    if not q_vec or not eng:
         return []
-    proto_vecs = _ensure_intent_vectors(intent_descriptions)
+    proto_vecs = _ensure_intent_vectors(intent_descriptions, engine=eng)
     if not proto_vecs:
         return []
+    if _np is not None:
+        qa = _np.asarray(q_vec, dtype=_np.float32)
+        qn = float(_np.linalg.norm(qa))
+        if qn <= 0.0:
+            return [(name, 0.0) for name in proto_vecs]
+        qa = qa / qn
+        scored: List[Tuple[str, float]] = []
+        for name, entry in proto_vecs.items():
+            if not entry:
+                scored.append((name, 0.0))
+            elif isinstance(entry[0], (int, float)):
+                pb = _np.asarray(entry, dtype=_np.float32)
+                pn = float(_np.linalg.norm(pb))
+                scored.append((name, float(_np.dot(qa, pb) / pn) if pn > 0.0 else 0.0))
+            else:
+                mat = _np.asarray(entry, dtype=_np.float32)
+                norms = _np.linalg.norm(mat, axis=1)
+                dots = mat @ qa
+                best = max((float(d / n) for d, n in zip(dots, norms) if n > 0.0), default=0.0)
+                scored.append((name, best))
+        scored.sort(key=lambda item: item[1], reverse=True)
+        return scored
     scored = [(name, _max_intent_sim(q_vec, entry)) for name, entry in proto_vecs.items()]
     scored.sort(key=lambda item: item[1], reverse=True)
     return scored

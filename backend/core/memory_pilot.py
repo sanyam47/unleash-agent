@@ -896,6 +896,12 @@ def remember_fact(content: str, category: str = "fact", importance: int = 5,
             _index_fts(conn, clean_content, category, entity_names, raw_id)
         conn.commit()
 
+    try:
+        from backend.core.latent_kv_pilot import schedule_async_sync_if_enabled
+        schedule_async_sync_if_enabled()
+    except Exception:
+        pass
+
     return {
         "status": "success",
         "memory_id": raw_id,
@@ -1894,6 +1900,12 @@ def delete_memory(item_type: str, item_id: int) -> Dict[str, Any]:
     with get_db_connection() as conn:
         conn.execute(f"DELETE FROM {tbl} WHERE {id_col} = ?", (item_id,))
         conn.commit()
+
+    try:
+        from backend.core.latent_kv_pilot import schedule_async_sync_if_enabled
+        schedule_async_sync_if_enabled()
+    except Exception:
+        pass
 
     return {"status": "success", "deleted_type": item_type, "id": item_id}
 

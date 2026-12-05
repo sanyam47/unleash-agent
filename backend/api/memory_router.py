@@ -4,7 +4,7 @@ Provides endpoints for memory inspection, manual curation, graph querying,
 multi-hop traversal, sleep-cycle consolidation, and wiping.
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from typing import Dict, Any, List, Optional
 
@@ -179,3 +179,86 @@ def reset_memory() -> Dict[str, Any]:
     """Clears all cognitive memories and resets to baseline defaults."""
     res = clear_all_memories()
     return res
+
+
+class VectorKvToggleRequest(BaseModel):
+    enabled: bool = Field(..., description="Enable or disable the on-demand Vector-KV neural engine")
+
+
+class VectorKvIngestRequest(BaseModel):
+    title: str = Field(default="Custom Note", description="Document or note title")
+    text: str = Field(..., description="Document text or factual notes to store as Latent KV vectors")
+    doc_id: Optional[str] = Field(default=None, description="Optional logical document ID for updates")
+
+
+@router.get("/vector-kv/status")
+def vector_kv_status_endpoint() -> Dict[str, Any]:
+    """Returns Vector-KV engine status without loading the model when OFF."""
+    from backend.core.latent_kv_pilot import get_vector_kv_status
+    return get_vector_kv_status()
+
+
+@router.post("/vector-kv/toggle")
+def vector_kv_toggle_endpoint(req: VectorKvToggleRequest) -> Dict[str, Any]:
+    """Turns Vector-KV engine ON (lazy-loads + auto-syncs pending facts) or OFF (frees 100% VRAM)."""
+    from backend.core.latent_kv_pilot import set_vector_kv_enabled
+    try:
+        return set_vector_kv_enabled(req.enabled)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/vector-kv/sync")
+def vector_kv_sync_endpoint(force: bool = False) -> Dict[str, Any]:
+    """Syncs SQLite cognitive memories into the Latent KV Vector Bank."""
+    from backend.core.latent_kv_pilot import sync_memory_to_vector_kv
+    try:
+        return sync_memory_to_vector_kv(force=force)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/vector-kv/ingest")
+def vector_kv_ingest_endpoint(req: VectorKvIngestRequest) -> Dict[str, Any]:
+    """Chunks and stores a custom document or fact note directly as Latent KV vectors."""
+    from backend.core.latent_kv_pilot import ingest_document_to_vector_kv
+    try:
+        return ingest_document_to_vector_kv(title=req.title, text=req.text, doc_id=req.doc_id)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/vector-kv/ingest_file")
+async def vector_kv_ingest_file_endpoint(
+    file: UploadFile = File(...),
+    title: Optional[str] = Form(None),
+) -> Dict[str, Any]:
+    """Parses an uploaded PDF/DOCX/PPTX/TXT or scans a Photo/Screenshot via OCR and vectorizes it into Latent KV."""
+    import re
+    import time
+    from pathlib import Path
+    from backend.core.latent_kv_pilot import ingest_file_to_vector_kv
+    from backend.core.paths import BASE_DIR
+
+    allowed_exts = {".pdf", ".docx", ".pptx", ".txt", ".md", ".csv", ".json", ".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+    orig_name = Path(file.filename or "document.txt").name
+    ext = Path(orig_name).suffix.lower()
+    if ext not in allowed_exts:
+        raise HTTPException(status_code=400, detail=f"Unsupported file type '{ext}'.")
+
+    content = await file.read()
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File exceeds 25 MB limit.")
+
+    safe_stem = re.sub(r"[^a-zA-Z0-9._-]", "_", Path(orig_name).stem)[:64] or "doc"
+    upload_dir = Path(BASE_DIR) / "backend" / "data" / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    dest = upload_dir / f"{int(time.time())}_vkv_{safe_stem}{ext}"
+    dest.write_bytes(content)
+
+    try:
+        return ingest_file_to_vector_kv(dest, title=title)
+    except ValueError as v_err:
+        raise HTTPException(status_code=400, detail=str(v_err))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))

@@ -43,7 +43,11 @@ _FAST_OS_INTENT_PROTOS: Dict[str, str] = {
     "ram_telemetry": "Check RAM memory usage, utilization percentage, and top memory processes",
     "hardware_telemetry": "Check CPU load, system hardware thermals, GPU temperature, and diagnostics",
     "launch_app": "Open, start, or launch a desktop application program",
-    "general_other": "Send an email or message someone, tell someone I am running late, schedule or mute a reminder, web search, memory recall, brainstorm, or coding request",
+    "general_other": [
+        "Send an email or message someone, tell someone I am running late, schedule or mute a reminder",
+        "Web search, memory recall, brainstorm, or write and debug a Python or C++ coding script",
+        "Explain or troubleshoot why a PC or laptop is heating up, lagging, crashing, or running slow",
+    ],
 }
 
 
@@ -71,11 +75,13 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
         }
 
-    # Dynamic OS App Launch check (short direct phrases resolving against discovered apps on disk/registry)
+    # Semantic Vector Prototype Classification (~0.5ms disk-cached, ~15-65ms warm, returns None if unavailable)
     words = [w for w in re.findall(r"[a-zA-Z0-9_\.-]+", clean)]
-    if 1 <= len(words) <= 4:
-        # Probe dynamic app registry without hardcoded trigger words; require tight match
-        candidate_query = " ".join(words[1:]) if len(words) >= 2 else words[0]
+    sem = match_semantic_intent(clean, _FAST_OS_INTENT_PROTOS, min_score=0.56, min_margin=0.07)
+
+    # Dynamic OS App Launch check (runs when semantic router detects launch_app or is ambiguous on 2-4 word phrases)
+    if (sem is None or sem[0] == "launch_app") and 2 <= len(words) <= 4:
+        candidate_query = " ".join(words[1:])
         if find_best_app_match(candidate_query, APPLICATION_PROTOCOL_MAP):
             launch_res = launch_app(candidate_query)
             if launch_res.get("status") == "success":
@@ -89,8 +95,6 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
                     "data": launch_res,
                 }
 
-    # Semantic Vector Prototype Classification (~65-80ms warm, ~0ms cached; returns None if offline/ambiguous)
-    sem = match_semantic_intent(clean, _FAST_OS_INTENT_PROTOS, min_score=0.56, min_margin=0.08)
     if not sem:
         return None
 

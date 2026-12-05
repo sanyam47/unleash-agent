@@ -1669,6 +1669,45 @@ _COMPACT_SEMANTIC_BACKUP_PROTOS: Dict[str, Any] = {
 }
 
 
+def _log_compact_routing_margin(
+    prompt: str,
+    decision: Optional[str],
+    scored: List[Any],
+    recall_vec_score: float,
+    kg_hits: List[Dict[str, Any]],
+) -> None:
+    """Logs both sides of routing margin (vector winner vs runner-up + KG entity score) for threshold tuning."""
+    try:
+        import json
+        from datetime import datetime, timezone
+        from backend.core.paths import BASE_DIR
+        log_path = os.path.join(BASE_DIR, "backend", "data", "routing_margin_traces.jsonl")
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        top1_intent, top1_score = (scored[0][0], round(float(scored[0][1]), 4)) if len(scored) >= 1 else (None, 0.0)
+        top2_intent, top2_score = (scored[1][0], round(float(scored[1][1]), 4)) if len(scored) >= 2 else (None, 0.0)
+        kg_top = round(float(kg_hits[0].get("score", 0.0)), 4) if len(kg_hits) >= 1 else 0.0
+        kg_second = round(float(kg_hits[1].get("score", 0.0)), 4) if len(kg_hits) >= 2 else 0.0
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "prompt_preview": (prompt or "")[:120],
+            "decision": decision,
+            "vector_top1": top1_intent,
+            "vector_top1_score": top1_score,
+            "vector_top2": top2_intent,
+            "vector_top2_score": top2_score,
+            "vector_margin": round(top1_score - top2_score, 4),
+            "recall_vec_score": round(float(recall_vec_score), 4),
+            "kg_top_score": kg_top,
+            "kg_runner_up_score": kg_second,
+            "kg_source": str(kg_hits[0].get("source", "")) if kg_hits else "",
+            "anchor_candidate": bool(decision == "recall_memory" and kg_top >= 0.80),
+        }
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 def _resolve_compact_backup_intent(prompt: str) -> Optional[str]:
     """
     Zero-hardcoding backup router for compact (<5B) models:
@@ -1677,37 +1716,43 @@ def _resolve_compact_backup_intent(prompt: str) -> Optional[str]:
     3. Otherwise probes memory_pilot for high-confidence personal graph/episode hits (>= 0.80), skipping generic seeded defaults.
     """
     recall_vec_score = 0.0
+    scored: List[Any] = []
+    kg_hits: List[Dict[str, Any]] = []
+    decision: Optional[str] = None
     try:
         from backend.core.tool_rag import match_semantic_intent, score_semantic_intents
+        scored = score_semantic_intents(prompt, _COMPACT_SEMANTIC_BACKUP_PROTOS) or []
+        if scored:
+            recall_vec_score = dict(scored).get("recall_memory", 0.0)
         res = match_semantic_intent(prompt, _COMPACT_SEMANTIC_BACKUP_PROTOS, min_score=0.56, min_margin=0.07)
         if res:
             if res[0] in ("web_lookup", "open_url", "auxiliary_task", "manage_reminder", "recall_memory", "inspect_screen", "brainstorm_start", "brainstorm_end"):
-                return res[0]
-        else:
+                decision = res[0]
+        elif scored:
             # Even at tight margins, block DB entity hijack if web_lookup/open_url/auxiliary_task/manage_reminder leads.
-            scored = score_semantic_intents(prompt, _COMPACT_SEMANTIC_BACKUP_PROTOS)
-            if scored:
-                recall_vec_score = dict(scored).get("recall_memory", 0.0)
-                if len(scored) >= 2 and scored[0][1] >= 0.50 and (
-                    (scored[0][0] in ("web_lookup", "open_url", "auxiliary_task", "manage_reminder") and (scored[0][1] - scored[1][1]) >= 0.01)
-                    or (scored[0][0] == "recall_memory" and (scored[0][1] - scored[1][1]) >= 0.07)
-                ):
-                    return scored[0][0]
+            if len(scored) >= 2 and scored[0][1] >= 0.50 and (
+                (scored[0][0] in ("web_lookup", "open_url", "auxiliary_task", "manage_reminder") and (scored[0][1] - scored[1][1]) >= 0.01)
+                or (scored[0][0] == "recall_memory" and (scored[0][1] - scored[1][1]) >= 0.07)
+            ):
+                decision = scored[0][0]
     except Exception:
         pass
 
     # Secondary gated memory-box confidence probe (skip generic seeded defaults and low-recall-vector fragments)
-    try:
-        from backend.core.memory_pilot import recall_memory
-        hits = recall_memory(prompt, top_k=2, allow_cold_import=False)
-        if hits and float(hits[0].get("score", 0.0)) >= 0.80:
-            top_cnt = str(hits[0].get("content") or "")
-            generic_defaults = ("Brave (", "VS Code (", "RTX 3050 (", "Windows 11 (", "User (person)")
-            if not top_cnt.startswith(generic_defaults) and recall_vec_score >= 0.45:
-                return "recall_memory"
-    except Exception:
-        pass
-    return None
+    if decision is None:
+        try:
+            from backend.core.memory_pilot import recall_memory
+            kg_hits = recall_memory(prompt, top_k=2, allow_cold_import=False) or []
+            if kg_hits and float(kg_hits[0].get("score", 0.0)) >= 0.80:
+                top_cnt = str(kg_hits[0].get("content") or "")
+                generic_defaults = ("Brave (", "VS Code (", "RTX 3050 (", "Windows 11 (", "User (person)")
+                if not top_cnt.startswith(generic_defaults) and recall_vec_score >= 0.45:
+                    decision = "recall_memory"
+        except Exception:
+            pass
+
+    _log_compact_routing_margin(prompt, decision, scored, recall_vec_score, kg_hits)
+    return decision
 
 
 def _call_executive_chat_text(

@@ -786,12 +786,20 @@ def get_duplex_listener_status() -> Dict[str, Any]:
     thread_alive = bool(_LISTENER_THREAD and _LISTENER_THREAD.is_alive())
     listening_now = bool(_IS_LISTENING and thread_alive)
     current_state = "SPEAKING" if duplex_audio["is_speaking"] else _DUPLEX_STATE
+    actively_capturing = bool(
+        listening_now
+        and (
+            current_state == "LISTENING"
+            or _BRAINSTORM_ACTIVE
+            or time.monotonic() < _FOLLOWUP_LISTEN_UNTIL
+        )
+    )
     return {
         "status": "success",
         "is_listening": listening_now,
         "is_speaking": duplex_audio["is_speaking"],
         "speech_energy": duplex_audio.get("speech_energy", 0.0),
-        "mic_energy": round(float(_MIC_ENERGY), 4) if listening_now else 0.0,
+        "mic_energy": round(float(_MIC_ENERGY), 4) if actively_capturing else 0.0,
         "duplex_state": current_state,
         "active_playback_alias": duplex_audio.get("active_alias"),
         "barge_in_count": _BARGE_IN_COUNT,
@@ -971,7 +979,7 @@ def listen_for_wake_words(
                 pass
             t_whisper.join(timeout=45.0)
             t_vad.join(timeout=15.0)
-            _DUPLEX_STATE = "LISTENING"
+            _DUPLEX_STATE = "IDLE"
 
             while stop_event is None or not stop_event.is_set():
                 # Check brainstorm idle timeout BEFORE blocking on listen() so quiet rooms trigger exit
@@ -1071,7 +1079,7 @@ def listen_for_wake_words(
                 # ================================================================
                 # Prevent dynamic drift from calibrating threshold above normal speaking volume
                 recognizer.energy_threshold = min(360.0, max(165.0, float(recognizer.energy_threshold)))
-                _DUPLEX_STATE = "LISTENING"
+                _DUPLEX_STATE = "LISTENING" if (_BRAINSTORM_ACTIVE or time.monotonic() < _FOLLOWUP_LISTEN_UNTIL) else "IDLE"
                 try:
                     audio = recognizer.listen(source, timeout=2.5, phrase_time_limit=20.0)
                 except sr.WaitTimeoutError:

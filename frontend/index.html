@@ -119,10 +119,7 @@
         <!-- Model Forge Sub-Navigation (shown only when Model Forge workspace is active) -->
         <div id="modelForgeSubNav" style="display: none; align-items: center; gap: 6px; padding: 10px 24px 0; border-bottom: 1px solid var(--border-subtle); background: var(--bg-surface);">
             <button id="btn-train" type="button" class="tab-btn active" onclick="switchAppTab('train-section')" style="padding: 6px 14px; font-size: 0.8rem; border-radius: 6px 6px 0 0;">
-                Train AI
-            </button>
-            <button id="id-lab-btn" type="button" class="tab-btn" onclick="switchAppTab('lab-section')" style="padding: 6px 14px; font-size: 0.8rem; border-radius: 6px 6px 0 0;">
-                Model Lab
+                Persona Forge
             </button>
             <button id="btn-llm" type="button" class="tab-btn" onclick="switchAppTab('llm-section')" style="padding: 6px 14px; font-size: 0.8rem; border-radius: 6px 6px 0 0;">
                 LLM Studio
@@ -136,162 +133,8 @@
         <!-- TAB 1: TRAIN AI (CLASSICAL MODELS & PERSONA FORGE) -->
         <!-- ============================================== -->
         <section id="train-section" style="display: none;">
-            <div style="margin-bottom: 20px;">
-                <h1 style="font-size: 1.4rem; font-weight: 600; letter-spacing: -0.02em; color: var(--text-primary); margin: 0;">Train & Align AI</h1>
-            </div>
-
-            <!-- Sub-Navigation for Train AI: Classical Pipelines vs Persona Forge -->
-            <div style="display: flex; gap: 8px; margin-bottom: 24px; background: rgba(255,255,255,0.03); padding: 4px; border-radius: 8px; border: 1px solid var(--border-subtle); width: fit-content;">
-                <button id="btn-sub-classic-train" class="tab-btn active" onclick="switchTrainSubTab('classic')" style="padding: 6px 16px; font-size: 0.8rem; border-radius: 6px;">
-                    Classical Model Training
-                </button>
-                <button id="btn-sub-persona-forge" class="tab-btn" onclick="switchTrainSubTab('persona')" style="padding: 6px 16px; font-size: 0.8rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 6px;">
-                    Persona Forge
-                </button>
-            </div>
-
-            <!-- CLASSICAL TRAINING CONTAINER -->
-            <div id="classic-train-container">
-            <!-- Primary Objective Card -->
-            <div class="card" style="padding: 24px; border-radius: var(--radius-lg); margin-bottom: 20px;">
-                <label style="font-size: 0.82rem; font-weight: 500; color: var(--text-primary); margin-bottom: 8px;">What should the model predict?</label>
-                <textarea id="inputText" rows="3" placeholder="e.g. Predict whether a bank customer will churn based on transaction frequency, balance, and account age..." style="font-size: 0.92rem; line-height: 1.5; margin-bottom: 8px; resize: vertical;"></textarea>
-
-                <!-- Prompt Suggestion Chips (One-click fill) -->
-                <div class="prompt-chips-row">
-                    <span class="prompt-chips-label">Suggestions:</span>
-                    <span class="prompt-chip" onclick="fillObjectivePrompt('Predict customer churn based on transaction frequency, support tickets, and monthly subscription tier')">Customer Churn</span>
-                    <span class="prompt-chip" onclick="fillObjectivePrompt('Classify incoming support emails into billing, technical, account recovery, and feature requests')">Support Ticket Routing</span>
-                    <span class="prompt-chip" onclick="fillObjectivePrompt('Detect fraudulent financial transactions based on transfer amount, location delta, and device signature')">Fraud Detection</span>
-                    <span class="prompt-chip" onclick="fillObjectivePrompt('Predict house sale prices from square footage, bedroom count, neighborhood rating, and build year')">House Price Regressor</span>
-                    <span class="prompt-chip" onclick="fillObjectivePrompt('Classify employee sentiment from weekly feedback surveys as positive, neutral, or negative')">Sentiment Analysis</span>
-                </div>
-
-                <div style="display: flex; justify-content: space-between; align-items: center; padding-top: 14px; border-top: 1px solid var(--border-subtle); flex-wrap: wrap; gap: 12px;">
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <span style="font-size: 0.78rem; color: var(--text-muted);">Author:</span>
-                        <input type="text" id="usernameInput" placeholder="Anonymous" style="height: 34px; width: 140px; font-size: 0.8rem; padding: 4px 10px;">
-                    </div>
-                    <button class="btn-primary-quiet" onclick="interpret()" style="padding: 8px 22px; font-size: 0.84rem; font-weight: 500;">
-                        Analyze Objective →
-                    </button>
-                </div>
-
-                <div id="result" style="font-size: 0.84rem; color: var(--text-primary); font-family: var(--font-mono); margin-top: 14px;"></div>
-            </div>
-
-            <!-- Dynamic Architecture Spec Card (Appears on Analysis) -->
-            <div id="trainArchSpecContainer" class="card" style="display: none; padding: 22px 24px; margin-bottom: 20px;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
-                    <div style="font-size: 0.96rem; font-weight: 600; color: var(--text-primary);">Synthesized Model Architecture</div>
-                    <span class="status-pill" style="font-size: 0.72rem;"><span class="status-dot"></span> Ready to build</span>
-                </div>
-
-                <div class="spec-card-grid" style="margin-bottom: 18px;">
-                    <div class="spec-card">
-                        <div class="spec-card-label">Task Type</div>
-                        <div id="trainArchTaskType" class="spec-card-value">Classification / Auto</div>
-                    </div>
-                    <div class="spec-card">
-                        <div class="spec-card-label">Recommended Model</div>
-                        <div id="trainArchModel" class="spec-card-value">GradientBoosting / RF</div>
-                    </div>
-                    <div class="spec-card">
-                        <div class="spec-card-label">Features</div>
-                        <div id="trainArchFeatures" class="spec-card-value">Lexical TF-IDF & Numeric</div>
-                    </div>
-                    <div class="spec-card">
-                        <div class="spec-card-label">Target Variable</div>
-                        <div id="trainArchTarget" class="spec-card-value">Dynamic Label Extractor</div>
-                    </div>
-                    <div class="spec-card">
-                        <div class="spec-card-label">Validation Strategy</div>
-                        <div id="trainArchValidation" class="spec-card-value">Stratified 5-Fold CV</div>
-                    </div>
-                    <div class="spec-card">
-                        <div class="spec-card-label">Evaluation Metrics</div>
-                        <div id="trainArchMetrics" class="spec-card-value">Macro F1, ROC-AUC, Accuracy</div>
-                    </div>
-                    <div class="spec-card">
-                        <div class="spec-card-label" style="display: flex; align-items: center; justify-content: space-between;">
-                            <span>Data Preprocessing</span>
-                            <span class="info-hint" title="Auto-imputes missing values (median/mode), clips extreme outliers, and scales numeric distributions before model training.">?</span>
-                        </div>
-                        <div id="trainArchPreprocessing" class="spec-card-value">Auto Impute &amp; Robust Scale</div>
-                    </div>
-                    <div class="spec-card">
-                        <div class="spec-card-label" style="display: flex; align-items: center; justify-content: space-between;">
-                            <span>Execution Isolation</span>
-                            <span class="info-hint" title="Worker executes in an isolated environment with AST syntax firewall, memory ceiling, and zero external socket access.">?</span>
-                        </div>
-                        <div id="trainArchSandbox" class="spec-card-value">AST-Secured Worker</div>
-                    </div>
-                </div>
-
-                <!-- Confirmation Box -->
-                <div id="confirmBox" style="display:none; padding: 14px 16px; background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); margin-bottom: 12px;">
-                    <div style="font-weight: 500; font-size: 0.84rem; margin-bottom: 10px; color: var(--text-primary);">Proceed with this model architecture?</div>
-                    <div style="display: flex; gap: 8px;">
-                        <button class="btn-primary-quiet" onclick="confirmTrain()">Confirm and build</button>
-                        <button class="btn-quiet" onclick="editInput()">Modify goal</button>
-                    </div>
-                </div>
-
-                <!-- Mode Selection -->
-                <div id="modeSelection" style="display:none; padding: 14px 16px; background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); margin-bottom: 12px;">
-                    <div style="font-size: 0.84rem; font-weight: 500; margin-bottom: 10px; color: var(--text-primary);">Choose training pipeline:</div>
-                    <div style="display: flex; gap: 10px;">
-                        <button class="btn-quiet" onclick="selectManual()" style="flex: 1; padding: 10px;">Upload Custom CSV</button>
-                        <button class="btn-quiet" onclick="selectAuto()" style="flex: 1; padding: 10px;">Autonomous Synthesis</button>
-                    </div>
-                </div>
-
-                <!-- Warning Box -->
-                <div id="warningBox" style="display:none; padding: 12px 14px; background: var(--warning-bg); border: 1px solid var(--warning-border); border-radius: var(--radius-sm); color: var(--warning); font-size: 0.8rem; margin-bottom: 12px;">
-                    <div>Autonomous mode synthesizes realistic synthetic rows automatically. Best for prototypes.</div>
-                    <button class="btn-quiet" onclick="confirmAuto()" style="margin-top: 8px; border-color: var(--warning-border); color: var(--text-primary);">Proceed with synthesis</button>
-                </div>
-
-                <!-- Upload Section -->
-                <div id="uploadSection" style="display:none; padding: 14px 16px; background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm);">
-                    <div style="font-size: 0.84rem; font-weight: 500; margin-bottom: 8px; color: var(--text-primary);">Dataset CSV</div>
-                    <input type="file" id="fileInput" multiple style="margin-bottom: 12px; font-size: 0.8rem;">
-                    <button type="button" id="trainBtn" class="btn-primary-quiet">Train Model</button>
-                </div>
-            </div>
-
-            <!-- Testing Playground -->
-            <div id="trainTestingSection" class="card" style="display: none; padding: 22px 24px;">
-                <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px;">
-                    <div>
-                        <div style="font-size: 0.95rem; font-weight: 600; color: var(--text-primary);">Model Evaluation & Live Inference</div>
-                        <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 2px;">Test newly trained model with sample inputs.</div>
-                    </div>
-                    <span class="status-pill" style="font-size: 0.72rem;"><span class="status-dot"></span> Model Ready</span>
-                </div>
-
-                <div id="trainDynamicInputContainer" style="display: flex; gap: 10px; margin-bottom: 12px;">
-                    <input type="text" id="trainTestTextInput" placeholder="Enter text to predict..." style="flex: 1; height: 38px;">
-                    <input type="file" id="trainTestFileInput" style="display: none; flex: 1;">
-                    <button class="btn-quiet" onclick="testTrainModel()" style="height: 38px; padding: 0 20px;">Predict</button>
-                </div>
-
-                <div id="trainTestResult" style="display: none; padding: 14px 16px; background: var(--bg-input); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); font-size: 0.82rem;">
-                    <div style="font-family: var(--font-mono); color: var(--text-primary); margin-bottom: 4px;">
-                        Prediction: <span id="trainTestPredictionText" style="color: var(--success); font-weight: 600;"></span>
-                    </div>
-                    <div style="font-size: 0.76rem; color: var(--text-secondary);">
-                        Confidence: <span id="trainTestConfidenceText"></span>%
-                    </div>
-                    <div id="trainTestProbabilities" style="margin-top: 6px; font-size: 0.74rem; font-family: var(--font-mono); color: var(--text-muted);"></div>
-                </div>
-            </div>
-            </div> <!-- end classic-train-container -->
-
-            <!-- ============================================== -->
-            <!-- SUB-TAB: PERSONA & CONSCIOUSNESS FORGE (STARK MATRIX) -->
-            <!-- ============================================== -->
-            <div id="persona-forge-container" style="display: none;">
+            <!-- PERSONA & CONSCIOUSNESS FORGE (STARK MATRIX) -->
+            <div id="persona-forge-container" style="display: block;">
                 <div style="margin-bottom: 20px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
                         <div>
@@ -500,95 +343,6 @@
         <!-- ============================================== -->
         <!-- TAB 2: MODEL LAB (SURGERY & MANIPULATION) -->
         <!-- ============================================== -->
-        <section id="lab-section" style="display: none;">
-            <div style="margin-bottom: 24px;">
-                <h1 style="font-size: 1.4rem; font-weight: 600; letter-spacing: -0.02em; color: var(--text-primary); margin: 0;">Model Inspection & Surgery</h1>
-            </div>
-
-            <!-- 2-Column Clean Workspace -->
-            <div class="workstation-grid-50-50">
-                <!-- Left Column: Model Selection & Artifact Details -->
-                <div class="card" style="padding: 22px 24px;">
-                    <div style="font-size: 0.95rem; font-weight: 600; color: var(--text-primary); margin-bottom: 16px;">Model Selection & Details</div>
-
-                    <div style="margin-bottom: 14px;">
-                        <label style="font-size: 0.78rem; font-weight: 500; color: var(--text-primary); margin-bottom: 6px; display: block;">Select Model</label>
-                        <div style="display: flex; gap: 8px; align-items: center;">
-                            <select id="labModelSelect" style="flex: 1; height: 38px;">
-                                <option value="">-- Load a .pkl model --</option>
-                            </select>
-                            <label class="btn-quiet" style="cursor: pointer; margin: 0; height: 38px; display: inline-flex; align-items: center; white-space: nowrap;">
-                                Upload .pkl
-                                <input type="file" id="labModelUpload" accept=".pkl" style="display:none;" onchange="uploadLabModel()">
-                            </label>
-                            <button class="btn-quiet" onclick="viewLineage()" style="height: 38px; white-space: nowrap;">Lineage</button>
-                        </div>
-                    </div>
-
-                    <div id="labUploadStatus" style="display:none; margin-bottom: 14px; padding: 8px 12px; background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); color: var(--accent-text); font-size: 0.8rem; font-family: var(--font-mono);"></div>
-
-                    <!-- Clean Artifact Status -->
-                    <div style="background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 14px; font-size: 0.78rem;">
-                        <div style="font-weight: 600; color: var(--text-primary); margin-bottom: 8px;">Model Runtime Profile</div>
-                        <div style="display: flex; justify-content: space-between; margin-bottom: 6px; color: var(--text-secondary);">
-                            <span>Format:</span>
-                            <span style="font-family: var(--font-mono); color: var(--text-primary);">Pickle / Scikit-Learn</span>
-                        </div>
-                        <div style="display: flex; justify-content: space-between; margin-bottom: 6px; color: var(--text-secondary);">
-                            <span>Runtime:</span>
-                            <span style="font-family: var(--font-mono); color: var(--text-primary);">Python 3.12 Local</span>
-                        </div>
-                        <div style="display: flex; justify-content: space-between; color: var(--text-secondary);">
-                            <span>Status:</span>
-                            <span style="color: var(--success); font-weight: 500;">Ready for Inference & Operations</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Right Column: Model Surgery & Operations -->
-                <div class="card" style="padding: 22px 24px;">
-                    <div style="font-size: 0.95rem; font-weight: 600; color: var(--text-primary); margin-bottom: 16px;">Model Surgery & Operations</div>
-
-                    <div style="margin-bottom: 14px;">
-                        <label style="font-size: 0.78rem; font-weight: 500; color: var(--text-primary); margin-bottom: 6px; display: block;">Modification Instruction</label>
-                        <textarea id="labInstruction" placeholder="Describe modification (e.g. 'Add a cryptocurrency class and refine fraud thresholds')..." rows="3"></textarea>
-                    </div>
-
-                    <div style="display: flex; justify-content: flex-end; margin-bottom: 14px;">
-                        <button id="analyzeLabBtn" class="btn-primary-quiet" style="padding: 8px 20px; width: 100%;">
-                            <span>Analyze Surgery Plan →</span>
-                        </button>
-                    </div>
-
-                    <!-- Proposal Plan -->
-                    <div id="labProposal" style="display: none; margin-top: 14px; padding: 14px; background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm);">
-                        <div style="font-size: 0.86rem; font-weight: 600; color: var(--text-primary); margin-bottom: 8px;">Execution Plan</div>
-                        <div id="labActionText" style="line-height: 1.5; margin-bottom: 12px; padding: 10px; background: var(--bg-input); border-radius: var(--radius-sm); font-size: 0.78rem; font-family: var(--font-mono); color: var(--text-secondary);"></div>
-
-                        <div style="margin-bottom: 12px; padding: 10px; background: var(--bg-input); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);">
-                            <label style="font-size: 0.76rem; text-transform: none; margin-bottom: 6px; display: block;">Knowledge Injection CSV (optional)</label>
-                            <input type="file" id="labDataInjection" accept=".csv" style="margin-bottom: 8px; font-size: 0.78rem;">
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <input type="checkbox" id="labAutoFillGaps" checked style="width: 14px; height: 14px;">
-                                <label for="labAutoFillGaps" style="font-size: 0.76rem; margin: 0; cursor: pointer; color: var(--text-secondary); text-transform: none;">Auto-fill distribution gaps with synthesis if needed</label>
-                            </div>
-                        </div>
-
-                        <!-- Alert container for intelligence audit -->
-                        <div id="labIntelligenceAlert" style="display: none; margin-bottom: 12px; padding: 10px; border-radius: var(--radius-sm); font-size: 0.78rem;">
-                            <div id="labAlertMessage"></div>
-                        </div>
-
-                        <button id="executeLabBtn" class="btn-primary-quiet" style="width: 100%;">Execute Surgery</button>
-                    </div>
-
-                    <div id="labResult" style="margin-top: 14px; color: var(--text-muted); font-size: 0.8rem; font-family: var(--font-mono);">
-                        Waiting for operation execution...
-                    </div>
-                </div>
-            </div>
-        </section>
-
         <!-- ============================================== -->
         <!-- TAB 3: LLM STUDIO (RESEARCH TERMINAL WORKFLOW) -->
         <!-- ============================================== -->
@@ -1393,6 +1147,10 @@
 
                     <!-- Action Buttons -->
                     <div style="display: flex; align-items: center; gap: 10px;">
+                        <button type="button" onclick="openAddMCPModal()" class="btn-quiet" style="font-size: 0.8rem; padding: 7px 14px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(16, 185, 129, 0.35); color: #34d399;">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+                            <span>Add MCP Server</span>
+                        </button>
                         <button type="button" onclick="openImportSkillModal()" class="btn-quiet" style="font-size: 0.8rem; padding: 7px 14px; display: inline-flex; align-items: center; gap: 6px;">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
                             <span>Import from GitHub / Custom</span>
@@ -1463,6 +1221,32 @@
                     </div>
                 </div>
 
+            </div>
+
+            <!-- MCP SERVERS PANEL (Dynamic Model Context Protocol Host) -->
+            <div id="mcpServersPanel" style="margin-top: 24px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 18px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid var(--border-subtle); padding-bottom: 12px; margin-bottom: 14px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span class="status-dot" style="background: #10b981;"></span>
+                        <h2 style="font-size: 0.95rem; font-weight: 600; margin: 0; color: var(--text-primary);">
+                            MCP Servers (Model Context Protocol)
+                        </h2>
+                        <span id="mcpServersCountBadge" style="font-size: 0.68rem; font-family: var(--font-mono); padding: 1px 8px; border-radius: 10px; background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); color: var(--text-secondary);">
+                            0 servers · 0 tools
+                        </span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <button type="button" onclick="restartAllMCPServers()" class="btn-quiet" style="font-size: 0.74rem; padding: 4px 10px;">
+                            Restart All
+                        </button>
+                        <button type="button" onclick="openAddMCPModal()" class="btn-primary-quiet" style="font-size: 0.74rem; padding: 4px 12px;">
+                            + Add MCP Server
+                        </button>
+                    </div>
+                </div>
+                <div id="mcpServersList" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 12px;">
+                    <div style="font-size: 0.8rem; color: var(--text-muted);">Loading configured MCP servers...</div>
+                </div>
             </div>
         </section>
 
@@ -1704,6 +1488,29 @@
                                     <button type="button" id="btnTokenSaverToggle" onclick="toggleTokenSaverMode()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; color: var(--text-secondary); border-color: var(--border-subtle); background: var(--bg-surface-elevated);" title="OFF (Deep Harness): parallel reads, progress-aware step extension &amp; post-edit verification gate. ON (Token Saver): lean single-step loop to minimize Cloud tokens.">
                                         <span>Token Saver: <strong id="tokenSaverStatusLabel" style="color: #10b981;">OFF</strong></span>
                                     </button>
+
+                                    <!-- Vector-KV Neural Memory Pill + Quick Doc Popover -->
+                                    <div style="position: relative; display: inline-flex; align-items: center;">
+                                        <button type="button" id="btnVectorKvToggle" onclick="toggleVectorKvMode()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px 0 0 6px; color: var(--text-secondary); border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated);" title="Zero-Prefill Vector-KV Memory: stores facts/docs directly as neural K,V vectors (0 MB VRAM when OFF)">
+                                            <span>Vector-KV: <strong id="vectorKvStatusLabel" style="color: var(--text-muted);">OFF</strong></span>
+                                        </button>
+                                        <button type="button" id="btnVectorKvMenu" onclick="toggleVectorKvPopover()" class="btn-quiet" style="padding: 3px 6px; font-size: 0.73rem; display: inline-flex; align-items: center; border-radius: 0 6px 6px 0; border: 1px solid var(--border-subtle); border-left: none; color: var(--text-muted); background: var(--bg-surface-elevated);" title="Add doc/fact to Vector-KV or Sync Unleash Memory">+</button>
+                                        <div id="vectorKvPopover" style="display: none; position: absolute; bottom: calc(100% + 8px); left: 0; width: 300px; background: #121316; border: 1px solid var(--border-medium); border-radius: 8px; box-shadow: 0 16px 40px rgba(0,0,0,0.85); z-index: 1062; padding: 10px; font-size: 0.76rem;">
+                                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                                                <span style="font-weight: 600; color: var(--text-primary); text-transform: uppercase; letter-spacing: 0.04em; font-size: 0.7rem;">Vector-KV Bank</span>
+                                                <span id="vectorKvMetaBadge" style="font-size: 0.68rem; color: var(--text-muted);">0 slots</span>
+                                            </div>
+                                            <input type="text" id="inputVectorKvTitle" placeholder="Doc / Topic title (e.g. Server Ports)" style="width: 100%; margin-bottom: 6px; padding: 5px 8px; font-size: 0.75rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 5px; color: var(--text-primary);">
+                                            <textarea id="inputVectorKvText" rows="3" placeholder="Paste facts or doc notes to vectorize directly as K,V tensors..." style="width: 100%; margin-bottom: 7px; padding: 5px 8px; font-size: 0.75rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 5px; color: var(--text-primary); resize: vertical;"></textarea>
+                                            <div style="display: flex; gap: 6px; align-items: center;">
+                                                <button type="button" id="btnIngestVectorKv" onclick="ingestVectorKvDoc()" class="btn-primary-quiet" style="flex: 1; padding: 5px 8px; font-size: 0.72rem; border-radius: 5px; background: #ffffff; color: #000000; font-weight: 600; border: none; cursor: pointer;">+ Vectorize Text</button>
+                                                <button type="button" id="btnScanFileVectorKv" onclick="triggerVectorKvFilePicker()" class="btn-quiet" style="padding: 5px 8px; font-size: 0.72rem; border-radius: 5px;" title="Upload PDF, DOCX, PPTX, TXT or scan Photo/Screenshot via OCR">Scan Doc/Photo</button>
+                                                <button type="button" id="btnSyncVectorKv" onclick="syncVectorKvMemory()" class="btn-quiet" style="padding: 5px 8px; font-size: 0.72rem; border-radius: 5px;" title="Sync SQLite Cognitive Memory">Sync</button>
+                                            </div>
+                                            <input type="file" id="vectorKvFilePicker" accept=".pdf,.docx,.pptx,.txt,.md,.csv,.json,.png,.jpg,.jpeg,.webp,.bmp" style="display: none;" onclick="this.value=null;" onchange="onVectorKvFilePicked(event)">
+                                            <div id="vectorKvPopoverStatus" style="margin-top: 6px; font-size: 0.7rem; color: var(--text-muted); min-height: 14px;"></div>
+                                        </div>
+                                    </div>
 
                                     <!-- Mount Host Repository Pill -->
                                     <button type="button" id="btnMountWorkspacePill" onclick="promptMountWorkspace()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; color: var(--text-secondary); border-color: var(--border-subtle); background: var(--bg-surface-elevated);" title="Mount local repository">
@@ -2115,7 +1922,7 @@
                                     if (document.hidden || overlay.style.display === 'none') return;
                                     fetch('/api/daemon/hud/state').then(function(r) { return r.ok ? r.json() : null; }).then(function(d) {
                                         if (!d) return;
-                                        state.micActive = !!(d.mic_active || window.isWakeWordListening);
+                                        state.micActive = !!d.mic_active;
                                         state.speechEnergy = Number(d.speech_energy || 0);
                                         state.activeTasksCount = Number(d.active_tasks_count || 0);
                                         state.taskProgress = Number(d.top_task_progress || 0);
@@ -3502,6 +3309,48 @@
             <button type="button" onclick="executeImportSkill()" class="btn-primary-quiet" style="font-size: 0.78rem; padding: 7px 16px;">
                 Install Skill
             </button>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL: ADD MCP SERVER -->
+<div id="addMCPModal" class="modal-overlay" style="display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.7); backdrop-filter: blur(8px); z-index: 9999; justify-content: center; align-items: center; padding: 20px;">
+    <div class="modal-card" style="background: var(--bg-surface); border: 1px solid var(--border-medium); border-radius: 14px; max-width: 560px; width: 100%; box-shadow: var(--shadow-xl); padding: 22px; display: flex; flex-direction: column; gap: 14px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-subtle); padding-bottom: 10px;">
+            <h3 style="margin: 0; font-size: 1.05rem; font-weight: 600;">Add MCP Server (stdio)</h3>
+            <button type="button" onclick="closeAddMCPModal()" style="background: transparent; border: none; font-size: 1.2rem; cursor: pointer; color: var(--text-muted);">&times;</button>
+        </div>
+        <div>
+            <div style="font-size: 0.72rem; color: var(--text-muted); margin-bottom: 6px; text-transform: uppercase;">Quick Presets</div>
+            <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                <button type="button" class="btn-quiet" onclick="applyMCPPreset('github')" style="font-size: 0.72rem; padding: 4px 10px;">GitHub</button>
+                <button type="button" class="btn-quiet" onclick="applyMCPPreset('filesystem')" style="font-size: 0.72rem; padding: 4px 10px;">Filesystem</button>
+                <button type="button" class="btn-quiet" onclick="applyMCPPreset('postgres')" style="font-size: 0.72rem; padding: 4px 10px;">Postgres</button>
+                <button type="button" class="btn-quiet" onclick="applyMCPPreset('fetch')" style="font-size: 0.72rem; padding: 4px 10px;">Web Fetch</button>
+            </div>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+            <div>
+                <label style="display: block; font-size: 0.74rem; color: var(--text-muted); margin-bottom: 4px; text-transform: uppercase;">Server Name</label>
+                <input type="text" id="mcpServerName" placeholder="e.g. github" style="width: 100%; padding: 8px 10px; font-size: 0.82rem; background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-primary);">
+            </div>
+            <div>
+                <label style="display: block; font-size: 0.74rem; color: var(--text-muted); margin-bottom: 4px; text-transform: uppercase;">Command</label>
+                <input type="text" id="mcpServerCommand" placeholder="npx / uvx / python" style="width: 100%; padding: 8px 10px; font-size: 0.82rem; background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-primary);">
+            </div>
+        </div>
+        <div>
+            <label style="display: block; font-size: 0.74rem; color: var(--text-muted); margin-bottom: 4px; text-transform: uppercase;">Arguments (space-separated or JSON array)</label>
+            <input type="text" id="mcpServerArgs" placeholder="-y @modelcontextprotocol/server-github" style="width: 100%; padding: 8px 10px; font-size: 0.8rem; font-family: var(--font-mono); background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-primary);">
+        </div>
+        <div>
+            <label style="display: block; font-size: 0.74rem; color: var(--text-muted); margin-bottom: 4px; text-transform: uppercase;">Environment Variables JSON (Optional, supports vault:key)</label>
+            <textarea id="mcpServerEnv" rows="3" placeholder='{"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_..."}' style="width: 100%; padding: 8px 10px; font-size: 0.78rem; font-family: var(--font-mono); background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-primary); resize: vertical;"></textarea>
+        </div>
+        <div id="mcpModalStatus" style="display: none; font-size: 0.76rem; padding: 6px 10px; border-radius: 6px; background: var(--bg-surface-elevated);"></div>
+        <div style="display: flex; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--border-subtle); padding-top: 12px;">
+            <button type="button" onclick="closeAddMCPModal()" class="btn-quiet" style="font-size: 0.78rem;">Cancel</button>
+            <button type="button" id="btnSubmitAddMCP" onclick="submitAddMCPServer()" class="btn-primary-quiet" style="font-size: 0.78rem; padding: 7px 16px;">Save &amp; Connect</button>
         </div>
     </div>
 </div>
@@ -5546,23 +5395,9 @@ async function submitQuickFact() {
 }
 
 function switchTrainSubTab(subTab) {
-    const classic = document.getElementById('classic-train-container');
     const forge = document.getElementById('persona-forge-container');
-    const btnClassic = document.getElementById('btn-sub-classic-train');
-    const btnForge = document.getElementById('btn-sub-persona-forge');
-
-    if (subTab === 'persona') {
-        if (classic) classic.style.display = 'none';
-        if (forge) forge.style.display = 'block';
-        if (btnClassic) btnClassic.classList.remove('active');
-        if (btnForge) btnForge.classList.add('active');
-        initPersonaForge();
-    } else {
-        if (classic) classic.style.display = 'block';
-        if (forge) forge.style.display = 'none';
-        if (btnClassic) btnClassic.classList.add('active');
-        if (btnForge) btnForge.classList.remove('active');
-    }
+    if (forge) forge.style.display = 'block';
+    initPersonaForge();
 }
 
 function updatePersonaDialLabels() {
@@ -6104,6 +5939,7 @@ document.addEventListener('DOMContentLoaded', () => {
     refreshMemoriesUI();
     refreshDaemonTasksUI();
     initPersonaForge();
+    window.initPersonaForge = initPersonaForge;
     setInterval(() => {
         if (!document.hidden) {
             refreshDaemonTasksUI();

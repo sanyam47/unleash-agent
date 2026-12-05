@@ -1,21 +1,10 @@
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from typing import List
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy.orm import Session
-from backend.core.schemas import TrainingRequest, JobResponse, JobStatusResponse
-from backend.core.router import interpret_intent
-from backend.db.database import engine, Base, get_db
-from backend.db.models import Job
-from backend.api import lab_router, llm_studio_router, chat_router, skills_router, voice_router, memory_router, daemon_router, traces_router
+from backend.api import llm_studio_router, chat_router, skills_router, voice_router, memory_router, daemon_router, traces_router
 from backend.core.paths import FRONTEND_DIR
 import os
-import shutil
-from uuid import uuid4
-
-# Create DB tables
-Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="Unleash-Agent API")
 
@@ -46,7 +35,6 @@ async def optional_api_token_auth(request: Request, call_next):
             return JSONResponse(status_code=401, content={"detail": "Unauthorized: invalid or missing API token."})
     return await call_next(request)
 
-app.include_router(lab_router.router)
 app.include_router(llm_studio_router.router, prefix="/api")
 app.include_router(chat_router.router, prefix="/api/chat")
 app.include_router(skills_router.router)
@@ -79,6 +67,15 @@ def startup_event():
 
     from backend.core.task_daemon import start_proactive_watchdog_loop
     start_proactive_watchdog_loop(interval_sec=120)
+
+    def _warmup_semantic_router():
+        try:
+            from backend.core.fast_path_router import try_fast_path_os_dispatch
+            try_fast_path_os_dispatch("what time is it")
+        except Exception:
+            pass
+
+    threading.Thread(target=_warmup_semantic_router, daemon=True, name="SemanticRouterWarmup").start()
 
     try:
         from backend.core.voice_pilot import load_voice_config
@@ -115,126 +112,6 @@ def debug_gemini():
         import traceback
         return {"status": "error", "message": str(e), "traceback": traceback.format_exc()}
 
-
-def _use_local_background_fallback() -> bool:
-    # Always use FastAPI background tasks locally so that --reload picks up code changes
-    # without needing to restart the Celery worker.
-    return True
-
-@app.post("/interpret")
-def interpret(req: TrainingRequest):
-    intent = interpret_intent(req.task)
-    return intent
-
-@app.post("/auto-train", response_model=JobResponse)
-def auto_train(req: TrainingRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    intent = interpret_intent(req.task)
-    intent_payload = intent.model_dump()
-    intent_payload["user_prompt"] = req.task
-    job = Job(intent=intent_payload, username=req.username)
-    db.add(job)
-    db.commit()
-    db.refresh(job)
-    if _use_local_background_fallback():
-        from backend.workers.tasks import run_auto_train_pipeline
-        background_tasks.add_task(run_auto_train_pipeline.run, job.id)
-    else:
-        from backend.workers.tasks import run_auto_train_pipeline
-        run_auto_train_pipeline.delay(job.id)
-    return JobResponse(job_id=job.id, status=job.status, message="Job queued successfully")
-
-@app.post("/train/manual", response_model=JobResponse)
-async def train_manual(
-    background_tasks: BackgroundTasks,
-    task: str = Form(...),
-    username: str = Form("Anonymous"),
-    files: List[UploadFile] = File(...),
-    db: Session = Depends(get_db)
-):
-    intent = interpret_intent(task)
-    intent_payload = intent.model_dump()
-    intent_payload["user_prompt"] = task
-    os.makedirs("uploads", exist_ok=True)
-    dfs = []
-    import pandas as pd
-    for file in files:
-        temp_path = os.path.join("uploads", f"part_{uuid4().hex}_{file.filename}")
-        with open(temp_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-        try:
-            dfs.append(pd.read_csv(temp_path))
-        except: continue
-            
-    if not dfs: raise HTTPException(status_code=400, detail="No valid CSV files uploaded")
-    merged_df = pd.concat(dfs, ignore_index=True)
-    final_path = os.path.join("uploads", f"manual_merged_{uuid4().hex}.csv")
-    merged_df.to_csv(final_path, index=False)
-    job = Job(intent=intent_payload, username=username)
-    db.add(job)
-    db.commit()
-    db.refresh(job)
-    if _use_local_background_fallback():
-        from backend.workers.tasks import run_manual_train_pipeline
-        background_tasks.add_task(run_manual_train_pipeline.run, job.id, final_path)
-    else:
-        from backend.workers.tasks import run_manual_train_pipeline
-        run_manual_train_pipeline.delay(job.id, final_path)
-    return JobResponse(job_id=job.id, status=job.status, message="Manual training queued")
-
-@app.get("/jobs/{job_id}", response_model=JobStatusResponse)
-def get_job_status(job_id: str, db: Session = Depends(get_db)):
-    job = db.query(Job).filter(Job.id == job_id).first()
-    if not job: raise HTTPException(status_code=404, detail="Job not found")
-    return JobStatusResponse(job_id=job.id, status=job.status, intent=job.intent, model_path=job.model_path, message=job.message)
-
-@app.get("/community-models")
-def get_community_models(db: Session = Depends(get_db)):
-    # Fetch latest 10 completed jobs
-    jobs = db.query(Job).filter(Job.status == "completed").order_by(Job.id.desc()).limit(10).all()
-    
-    result = []
-    for j in jobs:
-        task_type = j.intent.get("task", "Unknown Task") if j.intent else "Unknown Task"
-        modality = j.intent.get("modality", "text") if j.intent else "text"
-        acc = j.accuracy.get("accuracy", 0.0) if j.accuracy and isinstance(j.accuracy, dict) else 0.0
-        
-        rating = None
-        if j.feedback and isinstance(j.feedback, dict):
-            rating = j.feedback.get("rating")
-            
-        result.append({
-            "job_id": j.id,
-            "username": j.username or "Anonymous",
-            "task_type": task_type,
-            "modality": modality,
-            "accuracy": acc,
-            "rating": rating
-        })
-    return result
-
-from backend.core.schemas import FeedbackRequest
-
-@app.post("/jobs/{job_id}/feedback")
-def submit_feedback(job_id: str, req: FeedbackRequest, db: Session = Depends(get_db)):
-    job = db.query(Job).filter(Job.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    
-    job.feedback = {"rating": req.rating, "comment": req.comment}
-    db.commit()
-    return {"status": "success", "message": "Feedback saved"}
-
-@app.get("/download_model")
-def download_model(job_id: str = None, db: Session = Depends(get_db)):
-    from fastapi.responses import FileResponse
-    if job_id:
-        job = db.query(Job).filter(Job.id == job_id).first()
-        if job and job.model_path and os.path.exists(job.model_path):
-            return FileResponse(job.model_path, filename=os.path.basename(job.model_path))
-    model_path = os.path.join("models", "model.pkl")
-    if os.path.exists(model_path):
-        return FileResponse(model_path, filename="model.pkl")
-    raise HTTPException(status_code=404, detail="No trained models found")
 
 # Serve frontend assets from project-relative path (works locally and on cloud hosts)
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")

@@ -69,13 +69,6 @@ def _hud_ipc_send(cmd: str) -> Optional[Dict[str, Any]]:
 @router.get("/hud/state")
 def get_hud_state_endpoint() -> Dict[str, Any]:
     """Single lightweight (<1ms) state snapshot for the Floating Gyroscopic Sphere HUD."""
-    mic_active = False
-    try:
-        from backend.core.voice_pilot import load_voice_config
-        mic_active = bool(load_voice_config().get("wake_word_enabled", False))
-    except Exception:
-        pass
-
     duplex: Dict[str, Any] = {
         "is_listening": False,
         "is_speaking": False,
@@ -91,6 +84,11 @@ def get_hud_state_endpoint() -> Dict[str, Any]:
             duplex = get_duplex_state()
         except Exception:
             pass
+
+    mic_active = bool(
+        str(duplex.get("duplex_state", "IDLE")).upper() == "LISTENING"
+        or duplex.get("brainstorm_active", False)
+    )
 
     active_tasks = list_active_tasks()
     top_task = active_tasks[0] if active_tasks else None

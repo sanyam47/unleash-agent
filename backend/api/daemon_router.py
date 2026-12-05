@@ -86,7 +86,8 @@ def get_hud_state_endpoint() -> Dict[str, Any]:
             pass
 
     mic_active = bool(
-        str(duplex.get("duplex_state", "IDLE")).upper() == "LISTENING"
+        duplex.get("is_listening", False)
+        or str(duplex.get("duplex_state", "IDLE")).upper() == "LISTENING"
         or duplex.get("brainstorm_active", False)
     )
 

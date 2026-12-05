@@ -5,14 +5,18 @@ title Unleash-Agent Windows Shortcut ^& Context Menu Installer
 set "REPO_DIR=%~dp0"
 if "%REPO_DIR:~-1%"=="\" set "REPO_DIR=%REPO_DIR:~0,-1%"
 
-set "PYW_BIN=pythonw.exe"
-if exist "%REPO_DIR%\venv\Scripts\pythonw.exe" (
-    set "PYW_BIN=%REPO_DIR%\venv\Scripts\pythonw.exe"
-) else (
-    for /f "delims=" %%P in ('where pythonw.exe 2^>nul') do (
+set "PYW_BIN="
+for /f "delims=" %%P in ('where pythonw.exe 2^>nul') do (
+    echo %%P | findstr /I "WindowsApps" >nul
+    if errorlevel 1 (
         set "PYW_BIN=%%P"
         goto :found_pyw
     )
+)
+if exist "%REPO_DIR%\venv\Scripts\pythonw.exe" (
+    set "PYW_BIN=%REPO_DIR%\venv\Scripts\pythonw.exe"
+) else (
+    set "PYW_BIN=pythonw.exe"
 )
 :found_pyw
 

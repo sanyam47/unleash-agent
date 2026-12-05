@@ -61,12 +61,19 @@ def _bank_dir_for_model(model_id: str) -> Path:
 
 def _resolve_vector_repo() -> Tuple[Path, Path]:
     env_repo = os.getenv("VECTOR_KV_REPO_DIR", "").strip()
-    repo_dir = Path(env_repo) if env_repo else (Path(BASE_DIR).parent / "vector-param-llm")
-    venv_py = repo_dir / ".venv" / "Scripts" / "python.exe"
-    if not venv_py.exists():
-        venv_py = repo_dir / ".venv" / "bin" / "python"
-    py_bin = venv_py if venv_py.exists() else Path(sys.executable)
-    return repo_dir, py_bin
+    bundled_dir = Path(BASE_DIR) / "backend" / "vector_kv_engine"
+    ext_repo = Path(BASE_DIR).parent / "vector-param-llm"
+    repo_dir = Path(env_repo) if env_repo else (bundled_dir if (bundled_dir / "src" / "worker_daemon.py").exists() else ext_repo)
+
+    for cand in (
+        repo_dir / ".venv" / "Scripts" / "python.exe",
+        repo_dir / ".venv" / "bin" / "python",
+        ext_repo / ".venv" / "Scripts" / "python.exe",
+        ext_repo / ".venv" / "bin" / "python",
+    ):
+        if cand.exists():
+            return repo_dir, cand
+    return repo_dir, Path(sys.executable)
 
 
 def _read_json(path: Path, default: Any) -> Any:

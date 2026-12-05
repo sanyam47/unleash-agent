@@ -12,6 +12,7 @@ import json
 import shutil
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -138,11 +139,12 @@ def test_unified_model_aware_vector_kv() -> None:
             print("[3b] Path B (jarvis-qlora:latest persona + Vector-KV Bridge) PASS:", r_persona.json()["reply"])
 
             # 3d) Verify unknown entity miss injects miss guardrail (stops guessing)
+            trap_name = f"NeverStoredService{uuid.uuid4().hex[:8]}"
             r_miss = client.post(
                 "/api/chat/send",
                 json={
                     "model": "dolphin3:latest",
-                    "messages": [{"role": "user", "content": "What port does UnstoredQuantumOrb7712 use?"}],
+                    "messages": [{"role": "user", "content": f"What port does {trap_name} use?"}],
                     "use_vector_kv": True,
                 },
             )

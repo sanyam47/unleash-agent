@@ -24,11 +24,34 @@
 
 ---
 
-## 🖥️ Studio Preview
+## 🧭 How It Works — Daily App Flow
+
+### Step 1: Launch Silently from Your Desktop (No Terminal Clutter)
+Double-click the **`Unleash Agent`** shortcut on your Windows Desktop (installed once via `install_windows_shortcut.bat`), or right-click anywhere on your Desktop/Folder and select **Open Unleash**.
+* Boots the local FastAPI engine cleanly in the background on `127.0.0.1:8001` (`launch_app_silent.py`).
+* Summons the always-on-top **Floating 3D Gyro Sphere HUD** on your screen.
+
+### Step 2: Control Voice & Open Studio from the Floating Sphere
+<p align="center">
+  <img src="docs/screenshots/sphere_menu.png" alt="Floating 3D Gyro Sphere Right-Click Menu" width="360" />
+</p>
+
+* **Left-Click Sphere:** Toggle hands-free wake-word & voice microphone **ON / OFF** (glows emerald with a live voice-reactive pulse while listening).
+* **Drag Anywhere:** Reposition the Sphere anywhere on screen (position persists across restarts).
+* **Right-Click Sphere Menu:**
+  * **Turn Mic ON / OFF:** Start or pause local Silero VAD + `faster-whisper` listening.
+  * **Open Unleash Studio:** Auto-ensures the backend is running and opens the full web Studio (`http://127.0.0.1:8001`) in your browser.
+  * **Hide Sphere (`Ctrl+Shift+Space`):** Dock/hide the HUD cleanly without stopping background agents or voice; press `Ctrl+Shift+Space` anytime to bring it back.
+  * **Quit Sphere Only / Quit Unleash App:** Close only the HUD widget, or shut down both the HUD and backend cleanly.
+
+### Step 3: Build, Ask, & Fine-Tune Inside Unleash Studio
 
 | Agent Studio & Vector-KV Memory | Model Forge (LLM Studio & Fine-Tuning) |
 | :---: | :---: |
 | ![Unleash Agent Studio Chat Arena](docs/screenshots/chat_arena.png) | ![Unleash Model Forge LLM Studio](docs/screenshots/llm_studio.png) |
+
+* **Agent Studio:** Run local Ollama models (`1.5B`–`14B+`) or cloud bridges with **Vector-KV: ON/OFF** neural document & WinOCR photo memory, **Agentic: ON** tool/code execution, **Mount Repo** indexing, and live token/latency telemetry.
+* **Model Forge (LLM Studio):** Harvest datasets from Hugging Face, Kaggle, or synthetic generation, run Cloud Dual-T4 QLoRA/DoRA fine-tunes, and bake GGUF personas directly into local Ollama.
 
 ---
 
@@ -149,7 +172,7 @@ Want the exact 1-click desktop experience (silent background launch, no terminal
   chmod +x start_studio.sh
   ./start_studio.sh
   ```
-*Automatically audits Ollama status, frees stale port `8001`, sets `PYTHONPATH`, arms the Floating Gyro Sphere HUD (`Ctrl+Shift+Space`), and opens `http://localhost:8001` in your browser.*
+*Automatically audits Ollama status, frees stale port `8001`, sets `PYTHONPATH`, and opens `http://localhost:8001` in your browser (`start_studio.bat` also arms the Windows Gyro Sphere HUD).*
 
 #### Manual Launch (Terminal)
 ```bash

@@ -28,23 +28,28 @@ def print_step(num: int, title: str):
 
 def test_dynamic_salutation_and_polite_phrasing():
     print_step(1, "Testing Dynamic Salutation Resolution & Polite Phrasing")
+    from unittest.mock import patch
     from backend.core.task_daemon import get_operator_salutation, format_polite_alert
 
     salutation = get_operator_salutation()
     print(f"Resolved operator salutation: '{salutation}'")
-    assert salutation is not None and len(salutation) > 0, "Salutation must be dynamically resolved"
+    assert isinstance(salutation, str), "Salutation must be a string (empty or configured)"
 
-    # Test normal urgency phrasing
     normal_alert = format_polite_alert("RAM utilization has spiked to 92%.", urgency="normal")
-    print(f"Normal alert phrasing: '{normal_alert}'")
-    assert f"Pardon the interruption, {salutation}." in normal_alert
-    assert "RAM utilization has spiked to 92%." in normal_alert
-
-    # Test critical urgency phrasing
     crit_alert = format_polite_alert("GPU thermals have reached 85°C.", urgency="critical")
+    print(f"Normal alert phrasing: '{normal_alert}'")
     print(f"Critical alert phrasing: '{crit_alert}'")
-    assert f"Excuse me, {salutation}, sorry to interrupt —" in crit_alert
-    assert "GPU thermals have reached 85°C." in crit_alert
+    if salutation:
+        assert f"Pardon the interruption, {salutation}." in normal_alert
+        assert f"Excuse me, {salutation}, sorry to interrupt —" in crit_alert
+    else:
+        assert normal_alert.startswith("Update: ")
+        assert crit_alert.startswith("Attention: ")
+
+    # Explicitly verify personalized phrasing when a salutation is configured
+    with patch("backend.core.task_daemon.get_operator_salutation", return_value="Commander"):
+        assert "Pardon the interruption, Commander." in format_polite_alert("RAM high.", urgency="normal")
+        assert "Excuse me, Commander, sorry to interrupt —" in format_polite_alert("GPU hot.", urgency="critical")
 
     print("PASS: Dynamic salutation and polite phrasing validated.")
 
@@ -134,7 +139,7 @@ def test_proactive_alert_emission_and_cooldown():
     latest = alerts[0]
     print(f"Emitted alert record: {json.dumps(latest, indent=2)}")
 
-    assert "sorry to interrupt" in latest["message"] or "Pardon the interruption" in latest["message"]
+    assert any(p in latest["message"] for p in ("sorry to interrupt", "Pardon the interruption", "Attention:", "Update:"))
     assert "battery" in latest["message"].lower()
 
     # Verify Cooldown: emitting same key immediately should be suppressed

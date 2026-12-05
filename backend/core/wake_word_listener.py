@@ -377,8 +377,8 @@ def _update_mic_energy_from_pcm(pcm_bytes: bytes) -> float:
             return _MIC_ENERGY
         arr = arr - float(np.mean(arr))
         rms = float(np.sqrt(np.mean(arr * arr))) / 32768.0
-        # Map conversational laptop mic RMS (~0.005..0.043) onto crisp [0.0..1.0] so Listening pops clearly
-        instant = max(0.0, min(1.0, (rms - 0.005) / 0.038))
+        # Map conversational laptop mic RMS (~0.003..0.035) onto crisp [0.0..1.0] so Listening pops clearly
+        instant = max(0.0, min(1.0, (rms - 0.003) / 0.032))
         if instant >= _MIC_ENERGY:
             _MIC_ENERGY = 0.65 * instant + 0.35 * _MIC_ENERGY
         else:

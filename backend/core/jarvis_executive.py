@@ -464,6 +464,90 @@ def get_system_telemetry() -> Dict[str, Any]:
     return telemetry
 
 
+def close_app(app_name: str) -> Dict[str, Any]:
+    """
+    Dynamically finds and closes a running desktop application by matching its
+    live OS process name or window title (zero hardcoded app lists).
+    """
+    raw = str(app_name or "").strip().strip("\"'")
+    if not raw:
+        return {"status": "error", "error": "No application name specified."}
+
+    clean_q = re.sub(r"^(?:the|my|app|application|program|window)\s+", "", raw, flags=re.IGNORECASE).strip()
+    clean_q = re.sub(r"\.exe$", "", clean_q, flags=re.IGNORECASE).strip().lower()
+    if not clean_q:
+        return {"status": "error", "error": f"Invalid application name '{raw}'."}
+
+    _PROTECTED_STEMS = {"csrss", "lsass", "wininit", "services", "smss", "system", "dwm", "winlogon"}
+    if clean_q in _PROTECTED_STEMS:
+        return {"status": "error", "error": f"Refusing to terminate protected OS process '{clean_q}'."}
+
+    q_compact = re.sub(r"[^a-z0-9]", "", clean_q)
+    closed_pids: List[int] = []
+    matched_names: List[str] = []
+
+    try:
+        import psutil
+        targets = []
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                pname = str(proc.info.get("name") or "")
+                pstem = re.sub(r"\.exe$", "", pname, flags=re.IGNORECASE).lower()
+                pcompact = re.sub(r"[^a-z0-9]", "", pstem)
+                if not pstem or pstem in _PROTECTED_STEMS:
+                    continue
+                if clean_q == pstem or (len(q_compact) >= 3 and (q_compact in pcompact or clean_q in pstem)):
+                    targets.append((proc, pname))
+            except Exception:
+                continue
+
+        for proc, pname in targets:
+            try:
+                proc.terminate()
+                closed_pids.append(proc.pid)
+                if pname not in matched_names:
+                    matched_names.append(pname)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    if not closed_pids and os.name == "nt":
+        try:
+            safe_q = clean_q.replace("'", "''")
+            ps_cmd = (
+                f"$procs = Get-Process | Where-Object {{ $_.ProcessName -like '*{safe_q}*' -or $_.MainWindowTitle -like '*{safe_q}*' }}; "
+                "$names = @($procs | Select-Object -ExpandProperty ProcessName -Unique); "
+                "if ($procs) { $procs | Stop-Process -Force -ErrorAction SilentlyContinue; $names -join ',' }"
+            )
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                capture_output=True, text=True, timeout=4.0,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            out = (res.stdout or "").strip()
+            if out:
+                matched_names = [n.strip() for n in out.split(",") if n.strip()]
+                closed_pids = [-1]
+        except Exception:
+            pass
+
+    if closed_pids:
+        disp = matched_names[0].removesuffix(".exe").removesuffix(".Root") if matched_names else raw.title()
+        return {
+            "status": "success",
+            "app": disp,
+            "matched_processes": matched_names,
+            "closed_count": len(closed_pids),
+        }
+
+    return {
+        "status": "not_found",
+        "app": raw,
+        "error": f"I couldn't find '{raw}' running right now.",
+    }
+
+
 def system_control(action: str, value: Optional[str] = None) -> Dict[str, Any]:
     """
     Executes native Windows control actions:
@@ -2154,6 +2238,24 @@ def _execute_parsed_executive_action(
                 "reply": reply or f"Opening {disp} now.",
                 "result": res,
             }
+
+    if action == "close_app" and parsed.get("app"):
+        app_target = parsed.get("app").strip()
+        res = close_app(app_target)
+        if res.get("status") == "success":
+            disp = res.get("app") or app_target.title()
+            return {
+                "status": "success",
+                "action": "close_app",
+                "reply": reply or f"Closed {disp}.",
+                "result": res,
+            }
+        return {
+            "status": "not_found",
+            "action": "close_app",
+            "reply": res.get("error") or f"I couldn't find {app_target} running right now.",
+            "result": res,
+        }
         # If user asked for a browser/website or model already supplied a URL, fall back to open_url
         fb_url = (parsed.get("url") or "").strip()
         if fb_url.startswith(("http://", "https://")) or ("browser" in clean.lower() and (fb_url or parsed.get("query"))):
@@ -2427,6 +2529,7 @@ def dispatch_semantic_executive_action(
         few_shot_block = (
             "\nExamples:\n"
             '- "open whatsapp" -> {"action":"launch_app","app":"WhatsApp","url":null,"query":null,"command":null,"metric":null,"reply":"Opening WhatsApp now."}\n'
+            '- "close whatsapp" -> {"action":"close_app","app":"WhatsApp","url":null,"query":null,"command":null,"metric":null,"reply":"Closing WhatsApp now."}\n'
             '- "search quantum physics on google" -> {"action":"open_url","app":null,"url":"https://www.google.com/search?q=quantum+physics","query":"quantum physics","command":null,"metric":null,"reply":"Searching Google for quantum physics."}\n'
             '- "search internet for current bitcoin price" -> {"action":"web_lookup","app":null,"url":null,"query":"current bitcoin price","command":null,"metric":null,"reply":"Checking live results now."}\n'
         )
@@ -2441,8 +2544,8 @@ def dispatch_semantic_executive_action(
         "Analyze the user's intent from their natural language. You have executive control over desktop apps, browser URLs, live web lookup, system controls, and diagnostics.\n"
         "Output ONLY a valid JSON object matching this exact schema:\n"
         "{\n"
-        '  "action": "launch_app" | "open_url" | "web_lookup" | "recall_memory" | "brainstorm_start" | "brainstorm_end" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "capture_photo" | "manage_reminder" | "auxiliary_task" | "conversational",\n'
-        '  "app": string or null (application or process to launch),\n'
+        '  "action": "launch_app" | "close_app" | "open_url" | "web_lookup" | "recall_memory" | "brainstorm_start" | "brainstorm_end" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "capture_photo" | "manage_reminder" | "auxiliary_task" | "conversational",\n'
+        '  "app": string or null (application or process to launch or close),\n'
         '  "url": string or null (full web URL to open visibly in browser),\n'
         '  "query": string or null (search terms for open_url search, web_lookup, or recall_memory),\n'
         '  "command": string or null (e.g. "volume_up", "volume_down", "volume_mute", "media_play_pause", "media_next", "lock_workstation"),\n'

@@ -119,9 +119,9 @@ class GyroSphereRenderer:
             self._last_peak *= 0.85
             target_pop = 0.08 if state.hovered else 0.0
             if state.mic_active or state.mode == "LISTENING":
-                # Pop noticeably as live mic picks up user's voice + gentle standby pulse
+                # Pop noticeably as live mic picks up user's voice + visible standby breathing pulse
                 mic_e = self._mic_smooth
-                target_pop += (mic_e ** 0.68) * 0.78 + 0.06 * (0.5 + 0.5 * math.sin(self._phase * 2.1))
+                target_pop += (mic_e ** 0.65) * 0.85 + 0.14 * (0.5 + 0.5 * math.sin(self._phase * 2.4))
                 if mic_e - self._last_mic_peak > 0.18 and mic_e > 0.28:
                     self._ripple = 0.0
                     self._ripple_alpha = min(0.85, 0.35 + mic_e * 0.5)

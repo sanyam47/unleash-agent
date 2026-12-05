@@ -1741,6 +1741,7 @@ _COMPACT_SEMANTIC_BACKUP_PROTOS: Dict[str, Any] = {
         "Inspect backend server crash logs, read code files, edit and patch code, or fix failing unit tests",
         "Click a UI button, type text into an app search bar or input box, or control a desktop window",
         "Open a website and perform an action inside it, like open leetcode and run the first problem, or fill a web form",
+        "Play a video, song, or media item inside a website, or select and interact with a specific search result or UI control on a web page",
     ],
     "manage_reminder": [
         "Schedule a new reminder or alarm at a specific time or date, or check upcoming reminders",
@@ -2568,7 +2569,7 @@ def dispatch_semantic_executive_action(
         "- If user asks what is on their screen, to look at the screen, or inspect what is displayed, set action='inspect_screen'.\n"
         "- If user asks to take a photo, snap a picture, or capture a webcam photo, set action='capture_photo'.\n"
         "- If user asks to schedule a reminder, check upcoming reminders, or says 'don't remind me again about ...', set action='manage_reminder'.\n"
-        "- If user asks to find/read/edit local files or PDFs, read/send an email, inspect error logs and fix code/tests, OR chain multiple actions ('open X and click Y', 'find X and email it'), ALWAYS set action='auxiliary_task' (never open_url or recall_memory).\n"
+        "- If user asks to find/read/edit local files or PDFs, read/send an email, inspect error logs and fix code/tests, OR interact inside a website (play a specific video/song, click a result, fill/submit a form, chain actions like 'open X and click Y'), ALWAYS set action='auxiliary_task' (never open_url or recall_memory). Use open_url ONLY for opening a homepage or search page.\n"
         "- NEVER output markdown or text outside the JSON object."
         f"{few_shot_block}"
     )

@@ -80,7 +80,8 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
     sem = match_semantic_intent(clean, _FAST_OS_INTENT_PROTOS, min_score=0.56, min_margin=0.07)
 
     # Dynamic OS App Launch check (runs when semantic router detects launch_app or is ambiguous on 2-4 word phrases)
-    if (sem is None or sem[0] == "launch_app") and 2 <= len(words) <= 4:
+    _CLOSE_VERBS = {"close", "quit", "exit", "kill", "stop", "terminate", "end", "shut"}
+    if (sem is None or sem[0] == "launch_app") and 2 <= len(words) <= 4 and not any(w.lower() in _CLOSE_VERBS for w in words):
         candidate_query = " ".join(words[1:])
         if find_best_app_match(candidate_query, APPLICATION_PROTOCOL_MAP):
             launch_res = launch_app(candidate_query)

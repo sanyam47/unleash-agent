@@ -43,6 +43,7 @@ _FAST_OS_INTENT_PROTOS: Dict[str, str] = {
     "ram_telemetry": "Check RAM memory usage, utilization percentage, and top memory processes",
     "hardware_telemetry": "Check CPU load, system hardware thermals, GPU temperature, and diagnostics",
     "launch_app": "Open, start, or launch a desktop application program",
+    "close_app": "Close, quit, exit, shut down, or terminate a running desktop application or window",
     "general_other": [
         "Send an email or message someone, tell someone I am running late, schedule or mute a reminder",
         "Web search, memory recall, brainstorm, or write and debug a Python or C++ coding script",
@@ -79,9 +80,8 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
     words = [w for w in re.findall(r"[a-zA-Z0-9_\.-]+", clean)]
     sem = match_semantic_intent(clean, _FAST_OS_INTENT_PROTOS, min_score=0.56, min_margin=0.07)
 
-    # Dynamic OS App Launch check (runs when semantic router detects launch_app or is ambiguous on 2-4 word phrases)
-    _CLOSE_VERBS = {"close", "quit", "exit", "kill", "stop", "terminate", "end", "shut"}
-    if (sem is None or sem[0] == "launch_app") and 2 <= len(words) <= 4 and not any(w.lower() in _CLOSE_VERBS for w in words):
+    # Dynamic OS App Launch check (only when semantic router classifies intent as launch_app)
+    if sem is not None and sem[0] == "launch_app" and 2 <= len(words) <= 4:
         candidate_query = " ".join(words[1:])
         if find_best_app_match(candidate_query, APPLICATION_PROTOCOL_MAP):
             launch_res = launch_app(candidate_query)

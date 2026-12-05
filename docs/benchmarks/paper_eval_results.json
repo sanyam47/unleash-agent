@@ -1,0 +1,59 @@
+{
+  "corpus_docs": 5,
+  "total_queries": 60,
+  "vector_kv": {
+    "ingest_ms": 73958.9,
+    "recall_at_1_pct": 71.11,
+    "recall_at_3_pct": 71.11,
+    "abstention_pct": 93.33,
+    "overall_accuracy_pct": 76.67,
+    "latency_mean_ms": 47.97,
+    "latency_p50_ms": 45.83,
+    "latency_p95_ms": 87.13,
+    "avg_context_chars": 184.6
+  },
+  "tfidf_rag_baseline": {
+    "ingest_ms": 5372.17,
+    "recall_at_1_pct": 80.0,
+    "recall_at_3_pct": 84.44,
+    "abstention_pct": 20.0,
+    "overall_accuracy_pct": 68.33,
+    "latency_mean_ms": 2.51,
+    "latency_p50_ms": 1.2,
+    "latency_p95_ms": 2.19,
+    "avg_context_chars": 248.1
+  },
+  "per_category": {
+    "factual": {
+      "total": 15,
+      "vkv_pass": 8,
+      "rag_pass": 15
+    },
+    "table": {
+      "total": 15,
+      "vkv_pass": 12,
+      "rag_pass": 9
+    },
+    "entity": {
+      "total": 15,
+      "vkv_pass": 12,
+      "rag_pass": 14
+    },
+    "negative": {
+      "total": 15,
+      "vkv_pass": 14,
+      "rag_pass": 3
+    }
+  },
+  "adaptive_compaction": {
+    "raw_chars": 29492,
+    "context_32k_chars": 29492,
+    "context_4k_chars": 12383,
+    "compression_reduction_pct": 58.01
+  },
+  "semantic_router": {
+    "cases_passed": 4,
+    "cases_total": 5,
+    "mean_latency_ms": 67.21
+  }
+}

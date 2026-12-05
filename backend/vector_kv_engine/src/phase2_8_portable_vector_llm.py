@@ -178,11 +178,13 @@ class PortableVectorLLM(ProductionLatentKVSystem):
             if anchors_to_check:
                 matched = [t for t in anchors_to_check if t in slot_toks]
                 if not matched:
+                    matched = [w for w, wt in idf_weights.items() if wt >= 1.5 and w in slot_toks]
+                if not matched:
                     sims[idx] -= 0.65
                 else:
                     sal_cov = sum(w for t, w in q_sal.items() if t in slot_toks) / total_sal_w
                     idf_cov = sum(wt for w, wt in idf_weights.items() if w in slot_toks) / total_idf_w
-                    sims[idx] = sims[idx] + 0.18 * sal_cov + 0.24 * idf_cov
+                    sims[idx] = sims[idx] + 0.18 * sal_cov + 0.30 * idf_cov
 
         ranked = torch.argsort(sims, descending=True).tolist()
         picked: List[Tuple[int, float]] = []

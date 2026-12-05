@@ -2,36 +2,36 @@
   "corpus_docs": 5,
   "total_queries": 60,
   "vector_kv": {
-    "ingest_ms": 73958.9,
-    "recall_at_1_pct": 71.11,
-    "recall_at_3_pct": 71.11,
-    "abstention_pct": 93.33,
-    "overall_accuracy_pct": 76.67,
-    "latency_mean_ms": 47.97,
-    "latency_p50_ms": 45.83,
-    "latency_p95_ms": 87.13,
-    "avg_context_chars": 184.6
+    "ingest_ms": 45611.84,
+    "recall_at_1_pct": 75.56,
+    "recall_at_3_pct": 77.78,
+    "abstention_pct": 100.0,
+    "overall_accuracy_pct": 83.33,
+    "latency_mean_ms": 90.39,
+    "latency_p50_ms": 86.73,
+    "latency_p95_ms": 113.58,
+    "avg_context_chars": 194.1
   },
   "tfidf_rag_baseline": {
-    "ingest_ms": 5372.17,
+    "ingest_ms": 26895.36,
     "recall_at_1_pct": 80.0,
     "recall_at_3_pct": 84.44,
     "abstention_pct": 20.0,
     "overall_accuracy_pct": 68.33,
-    "latency_mean_ms": 2.51,
-    "latency_p50_ms": 1.2,
-    "latency_p95_ms": 2.19,
+    "latency_mean_ms": 28.63,
+    "latency_p50_ms": 2.32,
+    "latency_p95_ms": 3.08,
     "avg_context_chars": 248.1
   },
   "per_category": {
     "factual": {
       "total": 15,
-      "vkv_pass": 8,
+      "vkv_pass": 10,
       "rag_pass": 15
     },
     "table": {
       "total": 15,
-      "vkv_pass": 12,
+      "vkv_pass": 13,
       "rag_pass": 9
     },
     "entity": {
@@ -41,7 +41,7 @@
     },
     "negative": {
       "total": 15,
-      "vkv_pass": 14,
+      "vkv_pass": 15,
       "rag_pass": 3
     }
   },
@@ -54,6 +54,6 @@
   "semantic_router": {
     "cases_passed": 4,
     "cases_total": 5,
-    "mean_latency_ms": 67.21
+    "mean_latency_ms": 89.72
   }
 }

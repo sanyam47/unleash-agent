@@ -4,10 +4,11 @@
 
 # ⚡ Unleash-Agent Studio
 
-### The Offline-First Voice OS Pilot, Floating 3D HUD & Parameter-Adaptive AI Studio
+### Offline-First Voice OS Pilot, Vector-KV Neural Memory, Floating 3D HUD & Parameter-Adaptive AI Studio
 
-**Empower compact `1.5B`, `8B`, and `14B` local models — or scale seamlessly to frontier models — with real-time executive OS control, offline Silero VAD + Whisper voice, a floating 3D Gyro Sphere HUD, cloud QLoRA fine-tuning, and zero-crash sequential swarms on consumer GPUs.**
+**Empower compact `1.5B`, `8B`, and `14B` local models — or scale seamlessly to frontier models — with Vector-KV neural document/photo memory, real-time executive OS control, offline Silero VAD + Whisper voice, a floating 3D Gyro Sphere HUD, cloud QLoRA fine-tuning, and zero-crash sequential swarms on consumer GPUs.**
 
+[![CI](https://github.com/sanyam47/unleash-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/sanyam47/unleash-agent/actions/workflows/ci.yml)
 [![GitHub stars](https://img.shields.io/badge/GitHub-Stars%20Welcome-yellow?style=flat-square&logo=github)](https://github.com/sanyam47/unleash-agent)
 [![Hardware](https://img.shields.io/badge/Hardware-Any%20GPU%20%7C%20RTX%203050%20(6GB)%20Safe-green?style=flat-square)](#)
 [![Ollama Engine](https://img.shields.io/badge/Ollama-100%25%20Offline-black?style=flat-square&logo=ollama)](#)
@@ -17,9 +18,17 @@
 
 <br/>
 
-*Zero Cloud LLM Dependency • Parameter-Adaptive Harness (`1.5B`–Frontier) • Floating 3D Gyro Sphere HUD • Silero VAD + Whisper • Cloud QLoRA Bridge*
+*Zero Cloud LLM Dependency • Vector-KV Neural Memory + WinOCR • Parameter-Adaptive Harness (`1.5B`–Frontier) • Floating 3D Gyro Sphere HUD • Silero VAD + Whisper • Cloud QLoRA Bridge*
 
 </div>
+
+---
+
+## 🖥️ Studio Preview
+
+| Agent Studio & Vector-KV Memory | Model Forge (LLM Studio & Fine-Tuning) |
+| :---: | :---: |
+| ![Unleash Agent Studio Chat Arena](docs/screenshots/chat_arena.png) | ![Unleash Model Forge LLM Studio](docs/screenshots/llm_studio.png) |
 
 ---
 
@@ -27,58 +36,58 @@
 
 Most AI tools on the market are superficial prompt wrappers around cloud APIs. If internet drops, they die; if tokens run out, they halt; and they have zero real access to your PC hardware or operating system.
 
-**Unleash-Agent Studio** is a **local-first Autonomous AI Operating System and Training Platform**. It gives lightweight consumer hardware (like a 6GB RTX 3050 laptop) the capabilities of a high-end agentic cluster through intelligent orchestration, weight-level persona baking, and deterministic OS hooks.
+**Unleash-Agent Studio** is a **local-first Autonomous AI Operating System and Training Platform**. It gives lightweight consumer hardware (like a 6GB RTX 3050 laptop) the capabilities of a high-end agentic cluster through intelligent orchestration, Vector-KV neural memory, weight-level persona baking, and deterministic OS hooks.
 
 ---
 
-## 🏛️ The 6 Core Frontier Pillars
+## 🏛️ Core Architecture & Frontier Pillars
 
 ```
                                ┌────────────────────────────────────────────────────────┐
                                │                 UNLEASH-AGENT STUDIO                   │
                                └──────────────────────────┬─────────────────────────────┘
                                                           │
-          ┌───────────────────────┬───────────────────────┼───────────────────────┬───────────────────────┐
-          ▼                       ▼                       ▼                       ▼                       ▼
-┌──────────────────┐    ┌──────────────────┐    ┌──────────────────┐    ┌──────────────────┐    ┌──────────────────┐
-│   1. CHAT ARENA  │    │  2. LLM STUDIO   │    │ 3. DYNAMIC SWARM │    │ 4. DUPLEX VOICE  │    │  5. 6-LAYER DOD  │
-│ Unleash Executive│    │ Cloud QLoRA / T4 │    │ Sequential Relay │    │ Wake Word / Piper│    │ Docker / AST     │
-│  Win32 Telemetry │    │ Ollama GGUF Bake │    │ Zero-Crash 6GB   │    │ Sub-15ms Barge-in│    │ Acceptance Gates │
-└──────────────────┘    └──────────────────┘    └──────────────────┘    └──────────────────┘    └──────────────────┘
+   ┌──────────────────┬──────────────────┬────────────────┼──────────────────┬──────────────────┐
+   ▼                  ▼                  ▼                ▼                  ▼                  ▼
+┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────────────┐
+│1. VECTOR-KV  │ │2. CHAT ARENA │ │3. LLM STUDIO │ │4. DYNAMIC    │ │5. DUPLEX     │ │6. 6-LAYER    │
+│Neural Memory │ │Frontier ReAct│ │Cloud QLoRA/T4│ │SWARM RELAY   │ │VOICE & HUD   │ │DOD & SANDBOX │
+│WinOCR & KG   │ │Win32 & LSP   │ │Ollama GGUF   │ │Zero-Crash 6GB│ │Silero+Piper  │ │Docker / AST  │
+└──────────────┘ └──────────────┘ └──────────────┘ └──────────────┘ └──────────────┘ └──────────────┘
 ```
 
-### 1️⃣ Parameter-Adaptive Executive OS Pilot & Dynamic Discovery
-* **Parameter-Adaptive Architecture (`adaptive_tier.py`):** Automatically detects the active model size (`COMPACT ≤4B`, `BALANCED 5B–15B`, `FRONTIER ≥16B / Cloud`) and dynamically toggles compact context budgets, few-shot hints, Dynamic App/Search Grounding, and JSON auto-repair — extracting peak accuracy even from a **`1.5B` (`986 MB`)** model (`jarvis-qlora`) while dropping crutches on larger models.
-* **Sub-20ms Telemetry & Lazy Docker:** Direct Win32 C-types hooks (`kernel32.GlobalMemoryStatusEx`, `nvidia-smi`) monitor RAM, VRAM, and thermals in `<20ms`, while Docker isolation starts lazily on demand for high-risk executions.
-* **Dynamic Application Discovery (`app_discovery.py`):** Auto-indexes installed **Microsoft Store / UWP apps (`Get-StartApps`)**, **Start Menu `.lnk` shortcuts**, **Windows Registry (`App Paths`)**, and system `PATH` with fuzzy matching — zero static app lists.
-* **Fast Live `web_lookup` & Browser Routing:** Opens Google/YouTube in your visible browser (`open_url`) when requested, or runs a 1-step `web_lookup` summary aloud for real-time internet facts while keeping reasoning local.
+### 1️⃣ Vector-KV Neural Memory & Offline WinOCR Scanner (`vector_kv_engine`)
+* **Any Local Model + Any File:** Toggle the **Vector-KV** pill in Chat Arena, pick any downloaded Ollama or HuggingFace model, and drop PDFs, docs, notes, or photos—no external vector DB or cloud embedding API required.
+* **Offline WinOCR Photo/Doc Scanner:** Extracts text from screenshots, scanned PDFs, and photos locally via Windows OCR (`win_ocr.ps1`), with table-aware chunking, lazy paging, and batched ingest.
+* **Knowledge Graph + Recall Vector Routing:** Combines entity matching and recall vectors (`0.80` margin gate) with tight-margin telemetry logging so personal/project entities resolve locally without unnecessary web hits.
 
-### 2️⃣ Full-Duplex Offline Voice & Floating 3D Gyro Sphere HUD
-* **Offline Silero VAD + `faster-whisper` (`base`, INT8 CPU):** Rejects room noise before STT runs, with `hotwords` decoding, PCM gain/padding conditioning, and start-anchored wake-word matching (`"Hey Jarvis"`, or custom phrases in `voice_config.json`).
+### 2️⃣ Deliberative Frontier Agent & Parameter-Adaptive OS Pilot
+* **Parameter-Adaptive Architecture (`adaptive_tier.py`):** Automatically detects the active model size (`COMPACT ≤4B`, `BALANCED 5B–15B`, `FRONTIER ≥16B / Cloud`) and dynamically scales context compaction (`4K` vs `32K`), few-shot hints, Dynamic App/Search Grounding, and JSON auto-repair.
+* **Sub-20ms Telemetry & Ambient Watchdog:** Direct Win32 C-types hooks (`kernel32.GlobalMemoryStatusEx`, `nvidia-smi`) monitor RAM, VRAM, battery, and thermals in `<20ms`, with proactive cooldown-debounced advisories.
+* **Dynamic Application Discovery (`app_discovery.py`):** Auto-indexes installed **Microsoft Store / UWP apps (`Get-StartApps`)**, **Start Menu `.lnk` shortcuts**, **Windows Registry (`App Paths`)**, and system `PATH` with fuzzy matching—zero static app lists.
+* **LSP Diagnostics & Persistent PTY:** Integrates live language-server diagnostics (`lsp_client.py`) and sandboxed persistent shells (`pty_manager.py` with Docker air-gap / Windows AppContainer isolation).
+
+### 3️⃣ Full-Duplex Offline Voice & Floating 3D Gyro Sphere HUD
+* **Offline Silero VAD + `faster-whisper` (`base`, INT8 CPU):** Pairs quick ambient noise calibration (`adjust_for_ambient_noise`) and clamped energy bounds (`165–360`) with Silero VAD (`threshold=0.45`) and `no_speech_prob < 0.65` gating before STT runs, plus start-anchored wake-word matching (`"Hey Jarvis"`).
 * **Sub-15ms Duplex Barge-In & Anti-Self-Echo Guard:** Hardware-level audio interrupt via Windows `winmm.dll` halts host speaker playback in `<15ms` on explicit stop/wake commands while ignoring speaker self-echo.
-* **Floating 3D Gyro Sphere HUD (`jarvis_desktop_hud.py`):** Per-pixel alpha Win32 desktop widget (`0` GDI leaks) with steady idle light, voice-reactive **Listening pop** driven by live `mic_energy`, sapphire thinking sweep, and **Jarvis speech pop** — backed by offline **Piper ONNX TTS** (`jarvis-medium.onnx`).
+* **Floating 3D Gyro Sphere HUD (`jarvis_desktop_hud.py`):** Per-pixel alpha Win32 desktop widget (`0` GDI leaks) toggled anytime with **`Ctrl+Shift+Space`**, featuring voice-reactive **Listening pop**, sapphire thinking sweep, and offline **Piper ONNX TTS** (`jarvis-medium.onnx`).
 
-### 3️⃣ LLM Studio & Cloud QLoRA Bridge
+### 4️⃣ LLM Studio & Cloud QLoRA Bridge
 * **Zero-Overheating Dual-Tier Architecture:** Heavy fine-tuning runs on free cloud GPUs (Kaggle Dual T4), protecting local laptop GPUs from thermal stress.
-* **Weight-Level Persona Grounding:** Compiles fine-tuned LoRA adapters into quantized GGUFs (`Q4_K_M`) and bakes Modelfiles directly into local Ollama—creating true synaptic identity rather than fragile system prompt wrappers.
+* **Weight-Level Persona Grounding:** Compiles fine-tuned LoRA adapters into quantized GGUFs (`Q4_K_M`) and bakes Modelfiles directly into local Ollama—creating true synaptic identity rather than fragile prompt wrappers.
 
-### 4️⃣ Dynamic Hardware-Aware Swarm (Builder ➔ Verifier ➔ Auditor)
-* **Sequential GPU Relay Mode:** On modest GPUs (≤16GB VRAM / RTX 3050 6GB), workers run in a synchronized relay, reusing in-memory resident weights with **zero display driver crashes and zero out-of-memory (OOM) errors**.
+### 5️⃣ Dynamic Hardware-Aware Swarm (Builder ➔ Verifier ➔ Auditor)
+* **Sequential GPU Relay Mode:** On modest GPUs (`≤16GB` VRAM / RTX 3050 6GB), workers run in a synchronized relay, reusing resident weights with **zero display driver crashes and zero OOM errors**.
 * **Parallel Cloud Mode:** Scales automatically to concurrent worker swarms when high-VRAM or cloud inference (Groq, OpenRouter) is active.
 
-### 5️⃣ The 6-Layer Definition of Done (DoD) Gate
+### 6️⃣ The 6-Layer Definition of Done (DoD) Gate & 3-Pass Surgical Diff
 No code is marked "complete" without passing deterministic automated verification:
-1. **Layer 1: AST Syntax Gate:** Validates AST tree integrity (`node -c`, Python `ast.parse`).
-2. **Layer 2: Semantic Layout Parity:** Intercepts hollow, empty mockups.
-3. **Layer 3: DOM Event Contract:** Validates that buttons and inputs are bound to working JS listeners.
-4. **Layer 4: Anti-Placeholder Shield:** Catches lazy comment stubs like `// TODO: Implement` and auto-triggers self-repairs.
-5. **Layer 5A & 5B: Isolated Docker & Browser Gates:** Headless Chromium DOM testing and air-gapped Docker test suites (`--network none`).
-6. **Layer 6: AppSec & Secret Leakage Gate:** Scans for hardcoded credentials, API keys, and unsafe OS calls.
-
-### 6️⃣ Mount Existing Repository & 3-Pass Surgical Diff
-* **Instant Indexing:** Intelligently prunes `node_modules`, `venv`, and `.git`, indexing 20,000+ file projects in sub-second time.
-* **Git Shadow Checkpoints:** Takes automated pre-execution snapshots with instant 1-click rollback.
-* **3-Pass Surgical Diff:** Exact byte matching, line-ending normalization, and whitespace-trimmed block anchoring to modify files without token-burning full rewrites.
+1. **Layer 1: AST Syntax Gate** (`node -c`, Python `ast.parse`)
+2. **Layer 2: Semantic Layout Parity** (intercepts hollow mockups)
+3. **Layer 3: DOM Event Contract** (verifies bound interactive listeners)
+4. **Layer 4: Anti-Placeholder Shield** (catches `// TODO` stubs and auto-repairs)
+5. **Layer 5A & 5B: Isolated Docker (`--network none`) & Browser Gates**
+6. **Layer 6: AppSec & Secret Leakage Gate**
 
 ---
 
@@ -88,15 +97,15 @@ No code is marked "complete" without passing deterministic automated verificatio
 | :--- | :---: | :---: | :---: |
 | **Cost** | Free | \$20 – \$200+ / mo | **100% Free & Self-Hosted** |
 | **Privacy & Air-Gap** | ✅ Local | ❌ Cloud telemetry / logging | **✅ 100% Offline Capable** |
+| **Zero-RAG Document/Photo Memory** | ❌ None | ⚠️ Cloud index / RAG only | **✅ Bundled Vector-KV + WinOCR** |
 | **OS & Hardware Telemetry** | ❌ None | ❌ None | **✅ Sub-20ms Win32 C-Types** |
 | **Hands-Free Duplex Voice** | ❌ None | ❌ Basic Web Speech | **✅ Sub-15ms Barge-in + Piper ONNX** |
 | **Weight-Level Fine-Tuning** | ❌ None | ❌ Closed proprietary models | **✅ 1-Click Kaggle Dual T4 Bridge** |
 | **6GB Laptop GPU Stability** | ⚠️ OOM crashes | N/A (Cloud hosted) | **✅ 0-Crash VRAM Relay Guard** |
-| **Task Execution** | ❌ Single turn text | ⚠️ Code diffs only | **✅ Dynamic App Discovery & Vision** |
 
 ---
 
-## 🚀 Quickstart
+## 🚀 Quickstart & Starting Unleash-Agent
 
 ### Prerequisites
 * Windows 10/11, Linux, or macOS
@@ -122,16 +131,25 @@ pip install -r requirements.txt
 playwright install chromium
 ```
 
-### 2. Launch Local Engine & Studio
+### 2. Install Desktop Shortcut & Right-Click **"Open Unleash"** (Windows)
+Want the exact 1-click desktop experience (silent background launch, no terminal clutter, `Ctrl+Shift+Space` Gyro Sphere HUD, plus right-click **"Open Unleash"** on your Desktop & folders)?
 
-#### ⚡ 1-Click Launch (Windows, macOS & Linux)
+1. Double-click **`install_windows_shortcut.bat`** in the repo root (no admin rights required).
+2. You now have two instant ways to start Unleash-Agent anytime:
+   * **Right-click anywhere** on your Windows Desktop or inside any folder ➔ click **Open Unleash**
+   * **Double-click** the **Unleash Agent** icon created on your Desktop
+3. *(Optional)* Run **`uninstall_windows_shortcut.bat`** anytime to cleanly remove both.
+
+### 3. Alternative Launchers (Terminal / macOS / Linux)
+
+#### ⚡ 1-Click Script Launch
 * **Windows:** Double-click `start_studio.bat` (or run `start_studio.bat` in cmd).
 * **macOS / Linux:**
-```bash
-chmod +x start_studio.sh
-./start_studio.sh
-```
-*Automatically audits Ollama status, frees stale port 8001, sets PYTHONPATH, and opens `http://localhost:8001` in your browser.*
+  ```bash
+  chmod +x start_studio.sh
+  ./start_studio.sh
+  ```
+*Automatically audits Ollama status, frees stale port `8001`, sets `PYTHONPATH`, arms the Floating Gyro Sphere HUD (`Ctrl+Shift+Space`), and opens `http://localhost:8001` in your browser.*
 
 #### Manual Launch (Terminal)
 ```bash
@@ -141,7 +159,6 @@ ollama serve
 # Terminal 2: Start Unleash-Agent Studio
 python -m uvicorn backend.api.main:app --host 127.0.0.1 --port 8001
 ```
-
 Open your browser at **`http://127.0.0.1:8001`**.
 
 ---

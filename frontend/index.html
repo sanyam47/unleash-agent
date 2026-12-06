@@ -1489,17 +1489,44 @@
                                         <span>Token Saver: <strong id="tokenSaverStatusLabel" style="color: #10b981;">OFF</strong></span>
                                     </button>
 
-                                    <!-- Vector-KV Neural Memory Pill + Quick Doc Popover -->
+                                    <!-- Expandable Memory Pill (RAG / Hybrid + Quick Doc/Photo Bank) -->
                                     <div style="position: relative; display: inline-flex; align-items: center;">
-                                        <button type="button" id="btnVectorKvToggle" onclick="toggleVectorKvMode()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px 0 0 6px; color: var(--text-secondary); border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated);" title="Zero-Prefill Vector-KV Memory: stores facts/docs directly as neural K,V vectors (0 MB VRAM when OFF)">
-                                            <span>Vector-KV: <strong id="vectorKvStatusLabel" style="color: var(--text-muted);">OFF</strong></span>
+                                        <button type="button" id="btnVectorKvToggle" onclick="toggleVectorKvMode()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px 0 0 6px; color: var(--text-secondary); border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated);" title="Memory Engine: click to toggle ON/OFF, or click ▾ to choose RAG vs Hybrid">
+                                            <span>Memory: <strong id="vectorKvStatusLabel" style="color: var(--text-muted);">OFF</strong></span>
                                         </button>
-                                        <button type="button" id="btnVectorKvMenu" onclick="toggleVectorKvPopover()" class="btn-quiet" style="padding: 3px 6px; font-size: 0.73rem; display: inline-flex; align-items: center; border-radius: 0 6px 6px 0; border: 1px solid var(--border-subtle); border-left: none; color: var(--text-muted); background: var(--bg-surface-elevated);" title="Add doc/fact to Vector-KV or Sync Unleash Memory">+</button>
-                                        <div id="vectorKvPopover" style="display: none; position: absolute; bottom: calc(100% + 8px); left: 0; width: 300px; background: #121316; border: 1px solid var(--border-medium); border-radius: 8px; box-shadow: 0 16px 40px rgba(0,0,0,0.85); z-index: 1062; padding: 10px; font-size: 0.76rem;">
+                                        <button type="button" id="btnVectorKvMenu" onclick="toggleVectorKvPopover()" class="btn-quiet" style="padding: 3px 7px; font-size: 0.73rem; display: inline-flex; align-items: center; border-radius: 0 6px 6px 0; border: 1px solid var(--border-subtle); border-left: none; color: var(--text-muted); background: var(--bg-surface-elevated);" title="Choose Memory mode (RAG / Hybrid) or add docs & photos">▾</button>
+                                        <div id="vectorKvPopover" style="display: none; position: absolute; bottom: calc(100% + 8px); left: 0; width: 320px; background: #121316; border: 1px solid var(--border-medium); border-radius: 8px; box-shadow: 0 16px 40px rgba(0,0,0,0.85); z-index: 1062; padding: 10px; font-size: 0.76rem;">
                                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                                                <span style="font-weight: 600; color: var(--text-primary); text-transform: uppercase; letter-spacing: 0.04em; font-size: 0.7rem;">Vector-KV Bank</span>
+                                                <span style="font-weight: 600; color: var(--text-primary); text-transform: uppercase; letter-spacing: 0.04em; font-size: 0.7rem;">Memory Mode</span>
                                                 <span id="vectorKvMetaBadge" style="font-size: 0.68rem; color: var(--text-muted);">0 slots</span>
                                             </div>
+
+                                            <!-- 2-Way Mode Selector: RAG vs Hybrid (+ ? hover tooltip) -->
+                                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 9px; padding-bottom: 9px; border-bottom: 1px solid var(--border-subtle);">
+                                                <button type="button" id="btnMemModeRag" onclick="selectMemoryMode('rag')" style="padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-secondary); cursor: pointer; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left;">
+                                                    <span style="font-weight: 600; font-size: 0.74rem; color: var(--text-primary);">RAG</span>
+                                                    <span style="font-size: 0.65rem; color: var(--text-muted);">KG + chunk recall</span>
+                                                </button>
+                                                <div style="position: relative; display: flex;">
+                                                    <button type="button" id="btnMemModeHybrid" onclick="selectMemoryMode('hybrid')" style="flex: 1; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.10); color: var(--text-primary); cursor: pointer; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left;">
+                                                        <span style="display: inline-flex; align-items: center; gap: 5px; width: 100%; justify-content: space-between;">
+                                                            <span style="font-weight: 600; font-size: 0.74rem;">Hybrid</span>
+                                                            <span id="hybridHelpTrigger"
+                                                                  onmouseenter="document.getElementById('hybridHelpTooltip').style.display='block'"
+                                                                  onmouseleave="document.getElementById('hybridHelpTooltip').style.display='none'"
+                                                                  onclick="event.stopPropagation(); var t=document.getElementById('hybridHelpTooltip'); t.style.display=(t.style.display==='block'?'none':'block');"
+                                                                  style="display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--border-medium); font-size: 0.63rem; font-weight: 700; color: var(--text-secondary); background: rgba(255,255,255,0.06); cursor: help;"
+                                                                  aria-label="What is Hybrid Memory?">?</span>
+                                                        </span>
+                                                        <span style="font-size: 0.65rem; color: #10b981;">Vector-KV + Embeddings</span>
+                                                    </button>
+                                                    <div id="hybridHelpTooltip" style="display: none; position: absolute; bottom: calc(100% + 8px); right: 0; width: 250px; padding: 8px 10px; border-radius: 7px; background: #181a1f; border: 1px solid var(--border-medium); box-shadow: 0 12px 28px rgba(0,0,0,0.9); color: var(--text-secondary); font-size: 0.7rem; line-height: 1.45; z-index: 1070; pointer-events: none;">
+                                                        <strong style="color: var(--text-primary); display: block; margin-bottom: 3px;">What is Hybrid Memory?</strong>
+                                                        Combines <strong>Vector-KV</strong> (paged Layer-12 KV slots, Markdown tables &amp; exact IDs in ~29 ms) with a <strong>Contrastive Meaning-Key</strong> fallback (matches deep synonyms like &ldquo;processor&rdquo; &harr; &ldquo;CPU&rdquo;) while blocking out-of-scope traps.
+                                                    </div>
+                                                </div>
+                                            </div>
+
                                             <input type="text" id="inputVectorKvTitle" placeholder="Doc / Topic title (e.g. Server Ports)" style="width: 100%; margin-bottom: 6px; padding: 5px 8px; font-size: 0.75rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 5px; color: var(--text-primary);">
                                             <textarea id="inputVectorKvText" rows="3" placeholder="Paste facts or doc notes to vectorize directly as K,V tensors..." style="width: 100%; margin-bottom: 7px; padding: 5px 8px; font-size: 0.75rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 5px; color: var(--text-primary); resize: vertical;"></textarea>
                                             <div style="display: flex; gap: 6px; align-items: center;">

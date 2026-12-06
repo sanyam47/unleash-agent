@@ -27,6 +27,10 @@ function toggleTokenSaverMode() {
 }
 
 window.vectorKvEnabled = false;
+window.memoryMode = (function() {
+    try { return localStorage.getItem('unleash_memory_mode') || 'hybrid'; } catch (e) { return 'hybrid'; }
+})();
+window.memoryEnabled = false;
 window.vectorKvBusy = false;
 window.vectorKvMeta = { slot_count: 0, vram_mb: 0, pending_sync: 0 };
 
@@ -34,7 +38,10 @@ function syncVectorKvPillUI() {
     const btn = document.getElementById('btnVectorKvToggle');
     const lbl = document.getElementById('vectorKvStatusLabel');
     const metaBadge = document.getElementById('vectorKvMetaBadge');
-    const on = Boolean(window.vectorKvEnabled);
+    const btnRag = document.getElementById('btnMemModeRag');
+    const btnHybrid = document.getElementById('btnMemModeHybrid');
+    const mode = window.memoryMode === 'rag' ? 'rag' : 'hybrid';
+    const on = mode === 'hybrid' ? Boolean(window.vectorKvEnabled) : Boolean(window.memoryEnabled);
     const busy = Boolean(window.vectorKvBusy);
     const slots = Number((window.vectorKvMeta && window.vectorKvMeta.slot_count) || 0);
     const pending = Number((window.vectorKvMeta && window.vectorKvMeta.pending_sync) || 0);
@@ -43,19 +50,47 @@ function syncVectorKvPillUI() {
         if (busy) {
             lbl.textContent = on ? 'LOADING...' : 'STOPPING...';
             lbl.style.color = '#f59e0b';
+        } else if (!on) {
+            lbl.textContent = slots > 0 ? `OFF (${slots})` : 'OFF';
+            lbl.style.color = 'var(--text-muted)';
+        } else if (mode === 'rag') {
+            lbl.textContent = 'RAG';
+            lbl.style.color = '#60a5fa';
         } else {
-            lbl.textContent = on ? `ON (${slots})` : (slots > 0 ? `OFF (${slots})` : 'OFF');
-            lbl.style.color = on ? '#10b981' : 'var(--text-muted)';
+            lbl.textContent = `Hybrid (${slots})`;
+            lbl.style.color = '#10b981';
         }
     }
     if (btn) {
         btn.disabled = busy;
-        btn.style.borderColor = on ? 'rgba(16, 185, 129, 0.5)' : 'var(--border-subtle)';
-        btn.style.background = on ? 'rgba(16, 185, 129, 0.12)' : 'var(--bg-surface-elevated)';
+        if (!on) {
+            btn.style.borderColor = 'var(--border-subtle)';
+            btn.style.background = 'var(--bg-surface-elevated)';
+        } else if (mode === 'rag') {
+            btn.style.borderColor = 'rgba(96, 165, 250, 0.5)';
+            btn.style.background = 'rgba(96, 165, 250, 0.12)';
+        } else {
+            btn.style.borderColor = 'rgba(16, 185, 129, 0.5)';
+            btn.style.background = 'rgba(16, 185, 129, 0.12)';
+        }
+    }
+    if (btnRag) {
+        const activeRag = on && mode === 'rag';
+        btnRag.style.borderColor = activeRag ? 'rgba(96, 165, 250, 0.55)' : 'var(--border-subtle)';
+        btnRag.style.background = activeRag ? 'rgba(96, 165, 250, 0.14)' : 'var(--bg-surface)';
+    }
+    if (btnHybrid) {
+        const activeHyb = (!on && mode === 'hybrid') || (on && mode === 'hybrid');
+        btnHybrid.style.borderColor = (on && mode === 'hybrid')
+            ? 'rgba(16, 185, 129, 0.65)'
+            : (activeHyb ? 'rgba(16, 185, 129, 0.35)' : 'var(--border-subtle)');
+        btnHybrid.style.background = (on && mode === 'hybrid')
+            ? 'rgba(16, 185, 129, 0.16)'
+            : (activeHyb ? 'rgba(16, 185, 129, 0.06)' : 'var(--bg-surface)');
     }
     if (metaBadge) {
         const vram = Number((window.vectorKvMeta && window.vectorKvMeta.vram_mb) || 0);
-        metaBadge.textContent = on
+        metaBadge.textContent = (on && mode === 'hybrid')
             ? `${slots} slots · ${vram.toFixed(0)} MB VRAM`
             : `${slots} saved${pending > 0 ? ` · ${pending} pending` : ''}`;
     }
@@ -67,16 +102,84 @@ async function refreshVectorKvStatus() {
         if (!res.ok) return;
         const data = await res.json();
         window.vectorKvEnabled = Boolean(data.enabled);
+        if (window.vectorKvEnabled) {
+            window.memoryMode = 'hybrid';
+            window.memoryEnabled = true;
+        } else if (window.memoryMode !== 'rag') {
+            window.memoryEnabled = false;
+        }
         window.vectorKvMeta = data;
         syncVectorKvPillUI();
     } catch (e) {}
 }
 
+window.selectMemoryMode = async function(mode) {
+    if (window.vectorKvBusy) return;
+    const nextMode = mode === 'rag' ? 'rag' : 'hybrid';
+    window.memoryMode = nextMode;
+    window.memoryEnabled = true;
+    try { localStorage.setItem('unleash_memory_mode', nextMode); } catch (e) {}
+
+    if (nextMode === 'rag') {
+        if (window.vectorKvEnabled) {
+            window.vectorKvBusy = true;
+            syncVectorKvPillUI();
+            try {
+                const res = await fetch('/api/memory/vector-kv/toggle', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ enabled: false })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    window.vectorKvEnabled = Boolean(data.enabled);
+                    window.vectorKvMeta = data;
+                }
+            } catch (e) {} finally {
+                window.vectorKvBusy = false;
+            }
+        }
+        syncVectorKvPillUI();
+        return;
+    }
+
+    if (!window.vectorKvEnabled) {
+        window.vectorKvBusy = true;
+        window.vectorKvEnabled = true;
+        syncVectorKvPillUI();
+        try {
+            const res = await fetch('/api/memory/vector-kv/toggle', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: true })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Hybrid Memory toggle failed');
+            window.vectorKvEnabled = Boolean(data.enabled);
+            window.vectorKvMeta = data;
+        } catch (err) {
+            window.vectorKvEnabled = false;
+            window.memoryEnabled = false;
+            const st = document.getElementById('vectorKvPopoverStatus');
+            if (st) st.textContent = `Error: ${err.message}`;
+        } finally {
+            window.vectorKvBusy = false;
+        }
+    }
+    syncVectorKvPillUI();
+};
+
 window.toggleVectorKvMode = async function() {
     if (window.vectorKvBusy) return;
+    if (window.memoryMode === 'rag') {
+        window.memoryEnabled = !Boolean(window.memoryEnabled);
+        syncVectorKvPillUI();
+        return;
+    }
     const nextState = !Boolean(window.vectorKvEnabled);
     window.vectorKvBusy = true;
     window.vectorKvEnabled = nextState;
+    window.memoryEnabled = nextState;
     syncVectorKvPillUI();
     try {
         const res = await fetch('/api/memory/vector-kv/toggle', {
@@ -87,9 +190,11 @@ window.toggleVectorKvMode = async function() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Vector-KV toggle failed');
         window.vectorKvEnabled = Boolean(data.enabled);
+        window.memoryEnabled = window.vectorKvEnabled;
         window.vectorKvMeta = data;
     } catch (err) {
         window.vectorKvEnabled = !nextState;
+        window.memoryEnabled = !nextState;
         const st = document.getElementById('vectorKvPopoverStatus');
         if (st) st.textContent = `Error: ${err.message}`;
     } finally {
@@ -3884,7 +3989,8 @@ window.sendChatArenaMessage = async function() {
                     use_swarm: window.swarmModeEnabled === true,
                     use_research: window.researchModeEnabled === true,
                     token_saver: window.tokenSaverEnabled === true,
-                    use_vector_kv: window.vectorKvEnabled === true,
+                    use_vector_kv: window.memoryEnabled === true && window.memoryMode !== 'rag',
+                    memory_mode: window.memoryEnabled ? (window.memoryMode || 'hybrid') : 'off',
                     workspace_path: window.activeMountedWorkspacePath || undefined,
                     project_name: window.activeMountedProjectName || projectName,
                     speak_reply: isChatSpeech,
@@ -7727,7 +7833,8 @@ window.confirmEnableAgenticAndRetry = async function(btn) {
                 skill_ids: activeSkillIds,
                 agentic: true,
                 token_saver: window.tokenSaverEnabled === true,
-                use_vector_kv: window.vectorKvEnabled === true,
+                use_vector_kv: window.memoryEnabled === true && window.memoryMode !== 'rag',
+                memory_mode: window.memoryEnabled ? (window.memoryMode || 'hybrid') : 'off',
                 project_name: projectName,
                 speak_reply: isChatSpeech,
                 is_voice: wasVoicePrompt

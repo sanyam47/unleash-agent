@@ -113,6 +113,7 @@ class ChatRequest(BaseModel):
     speak_reply: bool = Field(default=False, description="Whether to speak text chat responses aloud")
     is_voice: bool = Field(default=False, description="Flag indicating if the prompt was transcribed from hands-free voice or wake-word")
     use_vector_kv: bool = Field(default=False, description="Route prompt through the on-demand Zero-Prefill Vector-KV engine")
+    memory_mode: Optional[str] = Field(default=None, description="Selected UI memory mode: 'hybrid', 'rag', or 'off'")
 
 
 class ExecutiveRequest(BaseModel):
@@ -894,8 +895,9 @@ def send_chat_message(req: ChatRequest):
             )
             base_sys = f"{base_sys}\n\n{miss_note}" if base_sys else miss_note
 
-    # Lazy Associative Memory Injection (skip conversational memory fluff during pure coding/build tasks)
-    _is_pure_build_turn = (intent_type == "build_task") and not re.search(r"\b(remember|recall|memory|earlier|previously|saved|note)\b", latest_prompt or "", re.IGNORECASE)
+    # Lazy Associative Memory Injection (skip conversational memory fluff during pure coding/build tasks unless RAG explicitly selected)
+    _req_mem_mode = str(getattr(req, "memory_mode", "") or "").strip().lower()
+    _is_pure_build_turn = (_req_mem_mode != "rag") and (intent_type == "build_task") and not re.search(r"\b(remember|recall|memory|earlier|previously|saved|note)\b", latest_prompt or "", re.IGNORECASE)
     if not _is_pure_build_turn:
         try:
             from backend.core.memory_pilot import get_injected_context

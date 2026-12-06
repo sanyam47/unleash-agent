@@ -396,7 +396,12 @@ class BackendBridge:
                     raw_mic_on = bool(data.get("mic_active", False))
                     # Only display active green Mic once listener is actually ready (not while WARMING_UP)
                     self._visual_state.mic_active = bool(raw_mic_on and (bool(data.get("is_listening")) or mode != "WARMING_UP"))
-                self._visual_state.mode = mode
+                    self._visual_state.mode = mode
+                elif self._visual_state.mic_active and mode == "IDLE":
+                    # Preserve brief LISTENING peek (2.2s) right after turning Mic ON
+                    self._visual_state.mode = "LISTENING"
+                else:
+                    self._visual_state.mode = mode
                 self._visual_state.speech_energy = float(data.get("speech_energy", 0.0) or 0.0)
                 self._visual_state.mic_energy = float(data.get("mic_energy", 0.0) or 0.0)
                 self._visual_state.active_tasks_count = int(data.get("active_tasks_count", 0) or 0)
@@ -481,7 +486,7 @@ class BackendBridge:
                 self._visual_state.mode = "LISTENING"
             elif not new_state and self._visual_state.mode == "LISTENING":
                 self._visual_state.mode = "IDLE"
-            self._optimistic_mic_until = time.monotonic() + 1.5
+            self._optimistic_mic_until = time.monotonic() + (2.4 if new_state else 1.5)
 
         def _worker():
             try:

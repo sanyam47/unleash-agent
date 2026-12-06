@@ -345,7 +345,7 @@ class IslandChatDrawer:
         root.update_idletasks()
         self._install_win32_drop_hook(root)
 
-        pill_w = 372
+        pill_w = 388
         pill_r = 26
         has_preview = False
         has_chat_rows = False
@@ -491,20 +491,8 @@ class IslandChatDrawer:
             send_txt = "·" if self._busy else "↑"
             cv.create_text(scx, scy - 1, text=send_txt, fill="#090a0d", font=("Segoe UI", 11, "bold"), tags=("chrome_lbl",))
 
-            # Subtle brand + live state subtitle
-            sub_map = {
-                "WARMING_UP": ("Warming up...", "#38bdf8"),
-                "SPEAKING": ("Speaking", "#6ef7c6"),
-                "THINKING": ("Thinking", "#60a5fa"),
-            }
-            if self._thinking:
-                sub_t, sub_c = "Thinking...", "#60a5fa"
-            elif self._mic_active and self._mode not in sub_map:
-                sub_t, sub_c = "Listening", "#34d399"
-            else:
-                sub_t, sub_c = sub_map.get(self._mode, ("Silent Chat", "#6b7280"))
-            cv.create_text(74, 25, anchor="w", text="Unleash", fill="#f3f4f6", font=("Segoe UI", 9, "bold"), tags=("chrome_lbl",))
-            cv.create_text(124, 25, anchor="w", text=f"•  {sub_t}", fill=sub_c, font=("Segoe UI", 8), tags=("chrome_lbl",))
+            # Clean header brand title without overlapping the right-side pill chips
+            cv.create_text(72, 25, anchor="w", text="Unleash", fill="#f3f4f6", font=("Segoe UI", 9, "bold"), tags=("chrome_lbl",))
 
         def _layout_inner_widgets(w: int, h: int) -> None:
             # Position dropped preview strip cleanly inside rounded card (`y=52..92`)
@@ -727,32 +715,27 @@ class IslandChatDrawer:
                 cv.create_line(30, 25, 40, 25, fill="#e2f2ff", width=2.4, capstyle="round", tags=("mini_eyes",))
                 cv.create_line(47, 25, 57, 25, fill="#e2f2ff", width=2.4, capstyle="round", tags=("mini_eyes",))
             elif self._thinking or m == "THINKING":
-                lx = 2.6 * math.sin(t_p * 2.6)
+                lx = 2.4 * math.sin(t_p * 2.6)
                 cv.create_oval(16, 22, 22, 28, fill="#60a5fa", outline="", tags=("mini_eyes",))
-                cv.create_oval(30 + lx, 20, 39 + lx, 30, fill="#fcfdff", outline="", tags=("mini_eyes",))
-                cv.create_oval(47 + lx, 20, 56 + lx, 30, fill="#fcfdff", outline="", tags=("mini_eyes",))
-            elif m == "SPEAKING":
-                bh = 1.6 * abs(math.sin(t_p * 2.5))
-                cv.create_oval(16, 22, 22, 28, fill="#6ef7c6", outline="", tags=("mini_eyes",))
-                cv.create_oval(30, 18 - bh, 39, 31 + bh, fill="#fcfdff", outline="", tags=("mini_eyes",))
-                cv.create_oval(47, 18 - bh, 56, 31 + bh, fill="#fcfdff", outline="", tags=("mini_eyes",))
+                cv.create_oval(30 + lx, 20, 38 + lx, 30, fill="#fcfdff", outline="", tags=("mini_eyes",))
+                cv.create_oval(46 + lx, 20, 54 + lx, 30, fill="#fcfdff", outline="", tags=("mini_eyes",))
             elif m == "IDLE":
                 if self._mic_active:
                     cv.create_oval(16, 22, 21, 27, fill="#10b981", outline="", tags=("mini_eyes",))
                 cv.create_arc(28, 18, 40, 29, start=188, extent=164, style="arc", outline="#e5e7eb", width=2.3, tags=("mini_eyes",))
-                cv.create_arc(46, 18, 58, 29, start=188, extent=164, style="arc", outline="#e5e7eb", width=2.3, tags=("mini_eyes",))
+                cv.create_arc(45, 18, 57, 29, start=188, extent=164, style="arc", outline="#e5e7eb", width=2.3, tags=("mini_eyes",))
             elif m == "LISTENING":
                 # Eyes lean right + tiny right ear & cupped hand
-                cv.create_oval(14, 22, 20, 28, fill="#10b981", outline="", tags=("mini_eyes",))
-                cv.create_oval(32, 18, 40, 29, fill="#fcfdff", outline="", tags=("mini_eyes",))
-                cv.create_oval(47, 20, 55, 31, fill="#fcfdff", outline="", tags=("mini_eyes",))
-                cv.create_arc(56, 18, 65, 29, start=-72, extent=144, style="arc", outline="#f3f4f6", width=2.0, tags=("mini_eyes",))
-                cv.create_oval(62, 26, 67, 31, fill="#f3f4f6", outline="", tags=("mini_eyes",))
+                cv.create_oval(15, 22, 21, 28, fill="#10b981", outline="", tags=("mini_eyes",))
+                cv.create_oval(32, 18, 39, 29, fill="#fcfdff", outline="", tags=("mini_eyes",))
+                cv.create_oval(45, 20, 52, 31, fill="#fcfdff", outline="", tags=("mini_eyes",))
+                cv.create_arc(52, 18, 61, 29, start=-72, extent=144, style="arc", outline="#f3f4f6", width=2.0, tags=("mini_eyes",))
+                cv.create_oval(58, 26, 63, 31, fill="#f3f4f6", outline="", tags=("mini_eyes",))
             else:
-                dot_c = "#10b981" if self._mic_active else "#60a5fa"
+                dot_c = "#6ef7c6" if m == "SPEAKING" else ("#10b981" if self._mic_active else "#60a5fa")
                 cv.create_oval(16, 22, 22, 28, fill=dot_c, outline="", tags=("mini_eyes",))
                 cv.create_oval(30, 19, 39, 31, fill="#fcfdff", outline="", tags=("mini_eyes",))
-                cv.create_oval(47, 19, 56, 31, fill="#fcfdff", outline="", tags=("mini_eyes",))
+                cv.create_oval(46, 19, 55, 31, fill="#fcfdff", outline="", tags=("mini_eyes",))
 
         def _make_photo_thumb(path_str: str):
             try:

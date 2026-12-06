@@ -712,7 +712,9 @@ class IslandChatDrawer:
                 cv.create_oval(16, 22, 22, 28, fill="#6ef7c6", outline="", tags=("mini_eyes",))
                 cv.create_oval(30, 18 - bh, 39, 31 + bh, fill="#fcfdff", outline="", tags=("mini_eyes",))
                 cv.create_oval(47, 18 - bh, 56, 31 + bh, fill="#fcfdff", outline="", tags=("mini_eyes",))
-            elif m == "IDLE" and not self._mic_active:
+            elif m == "IDLE":
+                if self._mic_active:
+                    cv.create_oval(16, 22, 21, 27, fill="#10b981", outline="", tags=("mini_eyes",))
                 cv.create_arc(28, 18, 40, 29, start=188, extent=164, style="arc", outline="#e5e7eb", width=2.3, tags=("mini_eyes",))
                 cv.create_arc(46, 18, 58, 29, start=188, extent=164, style="arc", outline="#e5e7eb", width=2.3, tags=("mini_eyes",))
             else:

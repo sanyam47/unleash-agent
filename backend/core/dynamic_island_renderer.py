@@ -46,8 +46,7 @@ class DynamicIslandRenderer:
         """Returns 1x `(left, top, right, bottom)` pill bounds for hit testing."""
         expanded = (
             state.hovered
-            or state.mic_active
-            or state.mode in ("LISTENING", "THINKING", "SPEAKING")
+            or state.mode in ("LISTENING", "THINKING", "SPEAKING", "WARMING_UP")
             or state.active_tasks_count > 0
             or self._drop_flash > 0.05
         )
@@ -71,7 +70,6 @@ class DynamicIslandRenderer:
 
         is_awake = (
             state.hovered
-            or state.mic_active
             or state.mode in ("LISTENING", "THINKING", "SPEAKING", "WARMING_UP")
             or state.active_tasks_count > 0
             or self._drop_flash > 0.05
@@ -141,10 +139,12 @@ class DynamicIslandRenderer:
         elif state.mode == "WARMING_UP":
             pulse = int(110 + 95 * (0.5 + 0.5 * math.sin(self._phase * 2.8)))
             rim_col = (56, 189, 248, pulse)
-        elif state.mic_active or state.mode == "LISTENING":
+        elif state.mode == "LISTENING":
             rim_col = (16, 185, 129, 155)
         elif state.mode == "THINKING":
             rim_col = (96, 165, 250, 165)
+        elif state.mic_active:
+            rim_col = (16, 185, 129, 75)
         else:
             rim_col = (255, 255, 255, 36)
         draw.rounded_rectangle(
@@ -159,7 +159,6 @@ class DynamicIslandRenderer:
         eye_sep = int(round(24 + 10 * t))
         is_sleeping = (
             state.mode == "IDLE"
-            and not state.mic_active
             and state.active_tasks_count == 0
             and self._drop_flash < 0.08
         )
@@ -214,6 +213,12 @@ class DynamicIslandRenderer:
                     (235, 240, 248, 220),
                     4,
                 )
+
+            # Subtle status dot on left side of pill when Mic armed in standby
+            if state.mic_active:
+                dot_r = 4
+                dx = left + 20
+                draw.ellipse([dx - dot_r, cy - dot_r, dx + dot_r, cy + dot_r], fill=(16, 185, 129, 145))
 
         else:
             # Awake open white eyes (LISTENING / THINKING / SPEAKING / HOVERED)

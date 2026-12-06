@@ -389,8 +389,6 @@ class BackendBridge:
                     mode = "WARMING_UP"
                 elif data.get("is_speaking"):
                     mode = "SPEAKING"
-                elif mode == "IDLE" and bool(data.get("mic_active")) and data.get("is_listening"):
-                    mode = "LISTENING"
                 elif mode == "IDLE" and int(data.get("active_tasks_count", 0)) > 0:
                     mode = "THINKING"
                 # Preserve immediate click toggle briefly so rapid poll never flickers old state back

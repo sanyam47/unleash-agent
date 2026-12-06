@@ -543,6 +543,112 @@ def is_direct_kv_model(model_name: str) -> bool:
     )
 
 
+def _cosine_sim(a: List[float], b: List[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    na = sum(x * x for x in a) ** 0.5
+    nb = sum(y * y for y in b) ** 0.5
+    return float(dot / (na * nb)) if (na > 1e-9 and nb > 1e-9) else 0.0
+
+
+def _sync_contrastive_keys(model_id: str) -> Dict[str, Any]:
+    """Syncs lightweight contrastive meaning embeddings alongside Vector-KV slots (graceful no-op if offline)."""
+    bank_dir = _bank_dir_for_model(model_id)
+    idx_path = bank_dir / "contrastive_keys.json"
+    existing = _read_json(idx_path, {"engine": "", "items": {}})
+    items: Dict[str, Dict[str, Any]] = existing.get("items") or {}
+
+    try:
+        res = _BRIDGE.call({"op": "list_facts"}, model_id=model_id)
+        facts = res.get("facts") or []
+    except Exception:
+        return existing
+
+    missing = [f for f in facts if str(f["slot_id"]) not in items or items[str(f["slot_id"])].get("fact") != f["fact"]]
+    if not missing:
+        return existing
+
+    try:
+        from backend.core.tool_rag import _embed_batch_resilient
+        vecs, eng = _embed_batch_resilient([m["fact"] for m in missing], timeout=4.0)
+        if not vecs:
+            return existing
+        if existing.get("engine") and existing.get("engine") != eng:
+            # Engine changed: re-embed all facts consistently
+            all_vecs, eng = _embed_batch_resilient([f["fact"] for f in facts], timeout=6.0)
+            if not all_vecs:
+                return existing
+            items = {
+                str(f["slot_id"]): {"slot_id": int(f["slot_id"]), "fact": f["fact"], "vec": v}
+                for f, v in zip(facts, all_vecs)
+            }
+        else:
+            for m, v in zip(missing, vecs):
+                items[str(m["slot_id"])] = {"slot_id": int(m["slot_id"]), "fact": m["fact"], "vec": v}
+        payload = {"engine": eng, "items": items}
+        _write_json(idx_path, payload)
+        return payload
+    except Exception:
+        return existing
+
+
+def _contrastive_fallback_retrieve(question: str, model_id: str, top_k: int = 3) -> Optional[Dict[str, Any]]:
+    """Semantic meaning-label fallback when 0.5B Layer-12 misses deep synonyms (with strict named-entity guard)."""
+    idx_data = _sync_contrastive_keys(model_id)
+    items = (idx_data or {}).get("items") or {}
+    if not items:
+        return None
+
+    try:
+        from backend.core.tool_rag import _embed_batch_resilient
+        q_vecs, _ = _embed_batch_resilient([question], timeout=2.5)
+        if not q_vecs:
+            return None
+        q_vec = q_vecs[0]
+    except Exception:
+        return None
+
+    scored = []
+    for rec in items.values():
+        sc = _cosine_sim(q_vec, rec["vec"])
+        scored.append((sc, int(rec["slot_id"]), str(rec["fact"])))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    if not scored or scored[0][0] < 0.56:
+        return None
+
+    # Strict named-entity guard: if query names a specific capitalized/alphanumeric entity absent from top facts, abstain
+    import re as _re
+    raw_toks = [t for t in _re.findall(r"[A-Za-z0-9_.-]+", question or "") if len(t) >= 2]
+    strict_entities = []
+    for pos_i, tok in enumerate(raw_toks):
+        has_digit = any(c.isdigit() for c in tok)
+        has_inner_up = any(c.isupper() for c in tok[1:])
+        non_init_cap = (pos_i > 0 and tok[0].isupper())
+        if has_digit or has_inner_up or non_init_cap:
+            strict_entities.append(tok.lower())
+
+    top_hits = scored[:max(1, top_k)]
+    combined_top_text = " ".join(f.lower() for _, _, f in top_hits)
+    for ent in strict_entities:
+        ent_clean = ent.strip("?.,!:")
+        if ent_clean and ent_clean not in combined_top_text:
+            return None
+
+    matched_facts = [
+        {"slot_id": sid, "sim": round(sc, 4), "fact": fact}
+        for sc, sid, fact in top_hits
+        if sc >= 0.48
+    ]
+    if not matched_facts:
+        return None
+
+    return {
+        "hit": True,
+        "max_sim": round(scored[0][0], 4),
+        "matched_facts": matched_facts,
+        "retrieval_mode": "contrastive_hybrid",
+    }
+
+
 def retrieve_vector_kv_slots(question: str, top_k: int = 3) -> Dict[str, Any]:
     """Fast (~40ms) Vector-KV slot retrieval WITHOUT running 0.5B generation — works with ANY local/Ollama/Cloud LLM."""
     cfg = _load_config()
@@ -559,6 +665,14 @@ def retrieve_vector_kv_slots(question: str, top_k: int = 3) -> Dict[str, Any]:
         },
         model_id=cfg["model_id"],
     )
+    if not res.get("hit"):
+        fb = _contrastive_fallback_retrieve(question, model_id=cfg["model_id"], top_k=int(top_k))
+        if fb and fb.get("hit"):
+            res["hit"] = True
+            res["max_sim"] = fb["max_sim"]
+            res["matched_facts"] = fb["matched_facts"]
+            res["retrieval_mode"] = fb["retrieval_mode"]
+
     matched = res.get("matched_facts") or []
     context_block = ""
     if res.get("hit") and matched:

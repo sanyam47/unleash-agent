@@ -213,6 +213,14 @@ def main() -> None:
                     "vram_mb": _vram_mb(),
                 })
 
+            elif op == "list_facts":
+                facts = [
+                    {"slot_id": int(sid), "fact": rec["fact"]}
+                    for sid, rec in engine.slot_records.items()
+                    if rec.get("fact")
+                ]
+                _emit({"ok": True, "req_id": req_id, "facts": facts, "slot_count": len(engine.slot_records)})
+
             elif op == "shutdown":
                 _emit({"ok": True, "req_id": req_id, "event": "bye"})
                 break

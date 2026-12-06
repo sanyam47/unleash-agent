@@ -327,9 +327,12 @@ class BackendBridge:
         self._visual_state = SphereVisualState(mode="WARMING_UP")
         self._server_online = False
         self._last_poll = 0.0
+        self._init_t = time.monotonic()
         self._poll_in_flight = False
         self._optimistic_mic_until = 0.0
         self._standalone_listener_active = False
+        self._standalone_booting = False
+        self._quitting = False
 
     def snapshot(self) -> SphereVisualState:
         with self._state_lock:
@@ -381,18 +384,20 @@ class BackendBridge:
 
         if isinstance(data, dict):
             with self._state_lock:
-                # Preserve immediate click toggle briefly so rapid poll never flickers old state back
-                if time.monotonic() >= self._optimistic_mic_until:
-                    self._visual_state.mic_active = bool(data.get("mic_active", False))
                 mode = str(data.get("duplex_state", "IDLE")).upper()
-                if not self._server_online and not self._standalone_listener_active and mode == "IDLE":
+                if not self._server_online and bool(data.get("mic_active")) and not bool(data.get("is_listening")) and mode == "IDLE":
                     mode = "WARMING_UP"
                 elif data.get("is_speaking"):
                     mode = "SPEAKING"
-                elif mode == "IDLE" and self._visual_state.mic_active and data.get("is_listening"):
+                elif mode == "IDLE" and bool(data.get("mic_active")) and data.get("is_listening"):
                     mode = "LISTENING"
                 elif mode == "IDLE" and int(data.get("active_tasks_count", 0)) > 0:
                     mode = "THINKING"
+                # Preserve immediate click toggle briefly so rapid poll never flickers old state back
+                if time.monotonic() >= self._optimistic_mic_until:
+                    raw_mic_on = bool(data.get("mic_active", False))
+                    # Only display active green Mic once listener is actually ready (not while WARMING_UP)
+                    self._visual_state.mic_active = bool(raw_mic_on and (bool(data.get("is_listening")) or mode != "WARMING_UP"))
                 self._visual_state.mode = mode
                 self._visual_state.speech_energy = float(data.get("speech_energy", 0.0) or 0.0)
                 self._visual_state.mic_energy = float(data.get("mic_energy", 0.0) or 0.0)
@@ -429,8 +434,27 @@ class BackendBridge:
         except Exception:
             pass
         try:
-            from backend.core.wake_word_listener import get_duplex_listener_status
+            from backend.core.wake_word_listener import get_duplex_listener_status, start_native_wake_word_daemon
             duplex = get_duplex_listener_status()
+            if (
+                mic_active
+                and not self._quitting
+                and os.getenv("UNLEASH_HUD_NO_STANDALONE_MIC") != "1"
+                and (time.monotonic() - self._init_t) > 0.6
+                and not duplex.get("is_listening")
+                and not self._standalone_booting
+            ):
+                self._standalone_booting = True
+
+                def _boot_standalone():
+                    try:
+                        if not self._quitting:
+                            start_native_wake_word_daemon(in_background=True)
+                            self._standalone_listener_active = True
+                    finally:
+                        self._standalone_booting = False
+
+                threading.Thread(target=_boot_standalone, daemon=True).start()
         except Exception:
             pass
         try:
@@ -1158,7 +1182,15 @@ class JarvisFloatingHUD:
     def quit(self):
         if not self._hwnd:
             return
+        self.bridge._quitting = True
         self._save_position_prefs()
+        try:
+            if self.bridge._standalone_listener_active or self.bridge._standalone_booting:
+                from backend.core.wake_word_listener import stop_native_wake_word_daemon
+                stop_native_wake_word_daemon()
+                self.bridge._standalone_listener_active = False
+        except Exception:
+            pass
         self.chat_drawer.hide()
         self._stop_ipc_server()
         self.user32.KillTimer(self._hwnd, TIMER_FRAME_ID)

@@ -1,15 +1,16 @@
 """
-Unified Morphing Expanded Pill for the Dynamic Island HUD.
+Unified Morphing Expanded Pill for the Dynamic Island HUD (2x-Supersampled PIL Pill UI).
 
 UX Rules:
-- Not a separate square popup below: expands the Dynamic Island pill itself in-place
-  at top-center (`356px` rounded obsidian pill with live mini white eyes in the header).
-- Bare tap expands minimally (`~106px` height) just to reveal the silent chat input bar.
-- Drag & Drop ANY file/photo directly onto EITHER the compact pill OR expanded pill:
-  * Immediately expands & renders the photo thumbnail or file chip inside the pill.
-  * Docs/Photos -> uploads to Hybrid Memory (`/api/memory/vector-kv/ingest_file`)
-  * Video/Audio -> attaches file path for deterministic `media_edit` (`trim`, `crop_vertical`, `speed`, etc.)
-- Typed prompt -> calls `/api/chat/send` with `speak_reply=False` (silent text reply in pill; safe during meetings!).
+- Single rounded obsidian Dynamic Island (`372px` wide, `radius=26`) expanding in-place at top-center.
+- Zero square Tkinter buttons/borders: outer pill rim, `Studio` / `Mic ON` chips, chat input capsule,
+  dropped photo/file card, and circular `↑` send button are all rendered smoothly with PIL + Canvas.
+- Bare tap expands minimally (`108px` tall) to reveal the sleek silent chat bar.
+- Drag & Drop ANY file/photo onto EITHER compact or expanded pill (`WM_DROPFILES` hooked on both):
+  * Renders an inline photo thumbnail or file chip inside the expanded pill.
+  * Docs/Photos -> Hybrid Memory (`/api/memory/vector-kv/ingest_file`)
+  * Video/Audio -> attaches path for deterministic `media_edit`.
+- Typed prompt -> calls `/api/chat/send` with `speak_reply=False` (silent text reply inside pill!).
 """
 
 from __future__ import annotations
@@ -22,8 +23,7 @@ from pathlib import Path
 import queue
 import sys
 import threading
-import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import urllib.request
 import uuid
 
@@ -81,6 +81,7 @@ class IslandChatDrawer:
         self._mic_active = False
         self._mode = "IDLE"
         self._thumb_photo = None
+        self._bg_photo = None
         self._wndproc_ref = None
         self._orig_wndproc = None
 
@@ -171,7 +172,7 @@ class IslandChatDrawer:
                     slots = res.get("added_chunks", 0)
                     badge = f"In Hybrid Memory (+{slots} slots)"
                     self._q.put(("drop_badge", badge))
-                    self._append_msg("assistant", f"Loaded {p.name} (+{slots} memory slots). Ask me about it silently!")
+                    self._append_msg("assistant", f"Loaded {p.name} (+{slots} memory slots). Ask silently anytime!")
                 except Exception as exc:
                     self._q.put(("drop_badge", "Drop failed"))
                     self._append_msg("system", f"Could not ingest {p.name}: {exc}")
@@ -279,7 +280,7 @@ class IslandChatDrawer:
         except Exception:
             pass
 
-    def _apply_rounded_region(self, root, w: int, h: int, radius: int = 24) -> None:
+    def _apply_rounded_region(self, root, w: int, h: int, radius: int = 26) -> None:
         if sys.platform != "win32":
             return
         try:
@@ -314,185 +315,265 @@ class IslandChatDrawer:
         root.update_idletasks()
         self._install_win32_drop_hook(root)
 
-        pill_w = 356
-        curr_h = 104
+        pill_w = 372
+        pill_r = 26
         has_preview = False
         has_chat_rows = False
         last_geom = (0, 0)
         anim_step = [0.0]
+        hover_zone = [None]
+        ui_boxes: Dict[str, Tuple[int, int, int, int]] = {}
+
+        cv = tk.Canvas(root, width=pill_w, height=108, bg="#090a0d", highlightthickness=0, bd=0)
+        cv.pack(fill="both", expand=True)
 
         def _target_height() -> int:
-            h = 104
+            h = 108
             if has_preview:
-                h += 54
+                h += 56
             if has_chat_rows:
                 rows = min(len(self._messages) + (1 if self._display_count > len(self._messages) else 0), 4)
-                h += max(56, min(112, 34 + rows * 20))
-            return min(268, h)
+                h += max(62, min(116, 36 + rows * 20))
+            return min(280, h)
 
-        def _place(w: int, h: int):
+        def _rim_color_rgb() -> Tuple[int, int, int]:
+            m = self._mode
+            if m == "WARMING_UP":
+                return (56, 189, 248)
+            if m == "SPEAKING":
+                return (110, 247, 198)
+            if self._mic_active or m == "LISTENING":
+                return (16, 185, 129)
+            if m == "THINKING":
+                return (96, 165, 250)
+            return (46, 52, 66)
+
+        def _paint_pill_chrome(w: int, h: int) -> None:
+            """Paints a 2x-supersampled obsidian pill backdrop, rounded chips, drop card, & input capsule."""
+            ss_w, ss_h = w * 2, h * 2
+            im = Image.new("RGBA", (ss_w, ss_h), (9, 10, 13, 255))
+            d = ImageDraw.Draw(im)
+
+            rim = _rim_color_rgb()
+            # Smooth anti-aliased pill border inset slightly inside CreateRoundRectRgn so corners match cleanly
+            d.rounded_rectangle(
+                [3, 3, ss_w - 4, ss_h - 4],
+                radius=(pill_r - 1) * 2,
+                fill=(9, 10, 13, 255),
+                outline=(*rim, 175),
+                width=2,
+            )
+
+            # Top-right sleek rounded pills: Close `×`, `Mic ON/OFF`, `Studio`
+            cx_close = w - 24
+            cy_hdr = 25
+            r_close = 11
+            ui_boxes["close"] = (cx_close - r_close, cy_hdr - r_close, cx_close + r_close, cy_hdr + r_close)
+            close_fill = (32, 37, 48, 255) if hover_zone[0] == "close" else (21, 25, 34, 255)
+            d.ellipse(
+                [(cx_close - r_close) * 2, (cy_hdr - r_close) * 2, (cx_close + r_close) * 2, (cy_hdr + r_close) * 2],
+                fill=close_fill,
+            )
+
+            mic_w, mic_h = 66, 22
+            mx1 = cx_close - r_close - 7
+            mx0 = mx1 - mic_w
+            my0, my1 = cy_hdr - mic_h // 2, cy_hdr + mic_h // 2
+            ui_boxes["mic"] = (mx0, my0, mx1, my1)
+            if self._mic_active:
+                m_fill = (16, 54, 42, 255) if hover_zone[0] == "mic" else (12, 42, 33, 255)
+                m_out = (16, 185, 129, 190)
+            else:
+                m_fill = (30, 35, 46, 255) if hover_zone[0] == "mic" else (21, 25, 34, 255)
+                m_out = (52, 59, 74, 150)
+            d.rounded_rectangle([mx0 * 2, my0 * 2, mx1 * 2, my1 * 2], radius=mic_h, fill=m_fill, outline=m_out, width=2)
+
+            if self.on_open_studio:
+                st_w = 56
+                sx1 = mx0 - 7
+                sx0 = sx1 - st_w
+                ui_boxes["studio"] = (sx0, my0, sx1, my1)
+                s_fill = (30, 35, 46, 255) if hover_zone[0] == "studio" else (21, 25, 34, 255)
+                d.rounded_rectangle(
+                    [sx0 * 2, my0 * 2, sx1 * 2, my1 * 2],
+                    radius=mic_h,
+                    fill=s_fill,
+                    outline=(52, 59, 74, 140),
+                    width=2,
+                )
+
+            # Optional dropped photo/file rounded card
+            if has_preview:
+                cy_card0, cy_card1 = 48, 96
+                d.rounded_rectangle(
+                    [16 * 2, cy_card0 * 2, (w - 16) * 2, cy_card1 * 2],
+                    radius=28,
+                    fill=(18, 22, 31, 255),
+                    outline=(42, 49, 64, 180),
+                    width=2,
+                )
+
+            # Bottom rounded input capsule (`y = h - 54 .. h - 12`)
+            iy0, iy1 = h - 54, h - 12
+            ix0, ix1 = 14, w - 14
+            d.rounded_rectangle(
+                [ix0 * 2, iy0 * 2, ix1 * 2, iy1 * 2],
+                radius=(iy1 - iy0),
+                fill=(19, 23, 33, 255),
+                outline=(44, 51, 66, 175),
+                width=2,
+            )
+
+            # Circular Send button (`↑`) tucked inside right side of input capsule
+            scx = ix1 - 21
+            scy = (iy0 + iy1) // 2
+            sr = 14
+            ui_boxes["send"] = (scx - sr, scy - sr, scx + sr, scy + sr)
+            if self._busy:
+                s_col = (56, 189, 248, 255)
+            elif hover_zone[0] == "send":
+                s_col = (255, 255, 255, 255)
+            else:
+                s_col = (232, 236, 244, 255)
+            d.ellipse(
+                [(scx - sr) * 2, (scy - sr) * 2, (scx + sr) * 2, (scy + sr) * 2],
+                fill=s_col,
+            )
+
+            resample = getattr(Image, "Resampling", Image).LANCZOS
+            out_rgb = im.resize((w, h), resample).convert("RGB")
+            self._bg_photo = ImageTk.PhotoImage(out_rgb)
+            cv.configure(width=w, height=h)
+            cv.delete("chrome")
+            cv.create_image(0, 0, anchor="nw", image=self._bg_photo, tags=("chrome",))
+            cv.tag_lower("chrome")
+
+            # Redraw static button labels crisp over the PIL pills
+            cv.delete("chrome_lbl")
+            cv.create_text(cx_close, cy_hdr - 1, text="×", fill="#b4bccb", font=("Segoe UI", 11, "bold"), tags=("chrome_lbl",))
+            mic_txt = "Mic ON" if self._mic_active else "Mic OFF"
+            mic_fg = "#34d399" if self._mic_active else "#9ca3af"
+            cv.create_text((mx0 + mx1) // 2, cy_hdr, text=mic_txt, fill=mic_fg, font=("Segoe UI", 8, "bold"), tags=("chrome_lbl",))
+            if self.on_open_studio and "studio" in ui_boxes:
+                sx0_u, _, sx1_u, _ = ui_boxes["studio"]
+                cv.create_text((sx0_u + sx1_u) // 2, cy_hdr, text="Studio", fill="#d1d5db", font=("Segoe UI", 8), tags=("chrome_lbl",))
+
+            send_txt = "·" if self._busy else "↑"
+            cv.create_text(scx, scy - 1, text=send_txt, fill="#090a0d", font=("Segoe UI", 11, "bold"), tags=("chrome_lbl",))
+
+            # Subtle brand + live state subtitle
+            sub_map = {
+                "WARMING_UP": ("Warming up...", "#38bdf8"),
+                "SPEAKING": ("Speaking", "#6ef7c6"),
+                "THINKING": ("Thinking", "#60a5fa"),
+            }
+            if self._mic_active and self._mode not in sub_map:
+                sub_t, sub_c = "Listening", "#34d399"
+            else:
+                sub_t, sub_c = sub_map.get(self._mode, ("Silent Chat", "#6b7280"))
+            cv.create_text(74, 25, anchor="w", text="Unleash", fill="#f3f4f6", font=("Segoe UI", 9, "bold"), tags=("chrome_lbl",))
+            cv.create_text(124, 25, anchor="w", text=f"•  {sub_t}", fill=sub_c, font=("Segoe UI", 8), tags=("chrome_lbl",))
+
+        def _layout_inner_widgets(w: int, h: int) -> None:
+            # Position dropped preview strip cleanly inside rounded card (`y=52..92`)
+            if has_preview:
+                cv.coords(drop_win, 22, 52)
+                drop_card.configure(width=w - 44, height=40)
+                cv.itemconfigure(drop_win, state="normal", width=w - 44, height=40)
+            else:
+                cv.itemconfigure(drop_win, state="hidden")
+
+            # Position transcript cleanly above input bar (`y = 104` or `50` down to `h - 60`)
+            if has_chat_rows:
+                top_log = 102 if has_preview else 48
+                log_h = max(36, (h - 60) - top_log)
+                cv.coords(log_win, 18, top_log)
+                cv.itemconfigure(log_win, state="normal", width=w - 36, height=log_h)
+            else:
+                cv.itemconfigure(log_win, state="hidden")
+
+            # Position borderless Entry inside the painted bottom input capsule
+            iy_mid = h - 33
+            cv.coords(entry_win, 28, iy_mid)
+            cv.itemconfigure(entry_win, width=max(120, w - 88))
+
+        def _place(w: int, h: int) -> None:
             nonlocal last_geom
             cx, top_y = self._anchor
             sw = root.winfo_screenwidth()
             x = max(8, min(sw - w - 8, int(cx - w // 2)))
             y = max(4, int(top_y))
             root.geometry(f"{w}x{h}+{x}+{y}")
+            _paint_pill_chrome(w, h)
+            _layout_inner_widgets(w, h)
             if (w, h) != last_geom:
                 last_geom = (w, h)
                 root.update_idletasks()
-                self._apply_rounded_region(root, w, h, radius=24)
+                self._apply_rounded_region(root, w, h, radius=pill_r)
 
-        # Hairline outer rim canvas effect via padding + obsidian card
-        shell = tk.Frame(root, bg="#090a0d", highlightbackground="#262a34", highlightthickness=1)
-        shell.pack(fill="both", expand=True)
-
-        # Top header bar inside the expanded pill (tapping empty bar or × collapses back to compact eyes!)
-        hdr = tk.Frame(shell, bg="#090a0d", height=36)
-        hdr.pack(fill="x", side="top", padx=12, pady=(7, 2))
-
-        eye_canvas = tk.Canvas(hdr, width=54, height=22, bg="#090a0d", highlightthickness=0, cursor="hand2")
-        eye_canvas.pack(side="left", padx=(2, 6))
-        eye_canvas.bind("<Button-1>", lambda _e: self.hide())
-
-        title_lbl = tk.Label(
-            hdr,
-            text="Silent Island",
-            bg="#090a0d",
-            fg="#d1d5db",
-            font=("Segoe UI", 9, "bold"),
-            cursor="hand2",
-        )
-        title_lbl.pack(side="left")
-        title_lbl.bind("<Button-1>", lambda _e: self.hide())
-        hdr.bind("<Button-1>", lambda _e: self.hide())
-
-        close_btn = tk.Button(
-            hdr,
-            text="×",
-            command=self.hide,
-            bg="#090a0d",
-            fg="#9ca3af",
-            activebackground="#171921",
-            activeforeground="#ffffff",
-            bd=0,
-            font=("Segoe UI", 11, "bold"),
-            cursor="hand2",
-            padx=4,
-        )
-        close_btn.pack(side="right", padx=(2, 0))
-
-        mic_btn = tk.Button(
-            hdr,
-            text="Mic OFF",
-            command=lambda: self.on_toggle_mic and self.on_toggle_mic(),
-            bg="#141720",
-            fg="#9ca3af",
-            activebackground="#1c202b",
-            bd=0,
-            font=("Segoe UI", 8, "bold"),
-            padx=9,
-            pady=2,
-            cursor="hand2",
-        )
-        mic_btn.pack(side="right", padx=3)
-
-        if self.on_open_studio:
-            tk.Button(
-                hdr,
-                text="Studio",
-                command=self.on_open_studio,
-                bg="#141720",
-                fg="#d1d5db",
-                activebackground="#1c202b",
-                bd=0,
-                font=("Segoe UI", 8),
-                padx=8,
-                pady=2,
-                cursor="hand2",
-            ).pack(side="right", padx=3)
-
-        # Dropped Photo / File Preview Strip (hidden until a file/photo is dropped!)
-        drop_card = tk.Frame(shell, bg="#13161f", highlightbackground="#252a36", highlightthickness=1)
-        drop_thumb_lbl = tk.Label(drop_card, bg="#13161f")
-        drop_thumb_lbl.pack(side="left", padx=(8, 6), pady=5)
-        drop_info_col = tk.Frame(drop_card, bg="#13161f")
-        drop_info_col.pack(side="left", fill="both", expand=True, pady=4)
-        drop_name_lbl = tk.Label(drop_info_col, text="", bg="#13161f", fg="#f3f4f6", font=("Segoe UI", 8, "bold"), anchor="w")
-        drop_name_lbl.pack(fill="x")
-        drop_badge_lbl = tk.Label(drop_info_col, text="", bg="#13161f", fg="#10b981", font=("Segoe UI", 8), anchor="w")
+        # Dropped Photo / File Card inner widget (transparent-feeling matching `#12161f`)
+        drop_card = tk.Frame(cv, bg="#12161f", bd=0)
+        drop_thumb_lbl = tk.Label(drop_card, bg="#12161f", bd=0)
+        drop_thumb_lbl.pack(side="left", padx=(2, 8))
+        drop_info_col = tk.Frame(drop_card, bg="#12161f", bd=0)
+        drop_info_col.pack(side="left", fill="both", expand=True)
+        drop_name_lbl = tk.Label(drop_info_col, text="", bg="#12161f", fg="#f3f4f6", font=("Segoe UI", 8, "bold"), anchor="w")
+        drop_name_lbl.pack(fill="x", pady=(3, 0))
+        drop_badge_lbl = tk.Label(drop_info_col, text="", bg="#12161f", fg="#34d399", font=("Segoe UI", 8), anchor="w")
         drop_badge_lbl.pack(fill="x")
 
         def _clear_attachment():
             nonlocal has_preview
             self._attached_file = None
             has_preview = False
-            drop_card.pack_forget()
             _refresh_size()
 
         tk.Button(
             drop_card,
             text="×",
             command=_clear_attachment,
-            bg="#13161f",
+            bg="#12161f",
             fg="#9ca3af",
+            activebackground="#12161f",
+            activeforeground="#ffffff",
             bd=0,
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", 10, "bold"),
             cursor="hand2",
-            padx=6,
+            padx=4,
         ).pack(side="right")
+        drop_win = cv.create_window(22, 52, anchor="nw", window=drop_card, state="hidden")
 
-        # Compact Silent Chat Transcript (only packed once messages arrive!)
+        # Silent chat log inner widget (matching `#090a0d`)
         log = tk.Text(
-            shell,
+            cv,
             bg="#090a0d",
             fg="#e5e7eb",
             font=("Segoe UI", 9),
             wrap="word",
             bd=0,
-            padx=14,
-            pady=4,
+            highlightthickness=0,
+            padx=4,
+            pady=2,
             state="disabled",
-            height=4,
         )
         log.tag_configure("user", foreground="#60a5fa", font=("Segoe UI", 9, "bold"))
         log.tag_configure("assistant", foreground="#f3f4f6", font=("Segoe UI", 9))
-        log.tag_configure("system", foreground="#10b981", font=("Segoe UI", 8, "italic"))
+        log.tag_configure("system", foreground="#34d399", font=("Segoe UI", 8, "italic"))
+        log_win = cv.create_window(18, 48, anchor="nw", window=log, state="hidden")
 
-        def _refresh_size():
-            nonlocal curr_h
-            th = _target_height()
-            curr_h = th
-            if self._visible:
-                _place(pill_w, th)
-
-        def _write_log(role: str, content: str):
-            nonlocal has_chat_rows
-            if not has_chat_rows:
-                has_chat_rows = True
-                log.pack(fill="both", expand=True, padx=4, pady=(0, 2), before=inp_outer)
-            log.configure(state="normal")
-            prefix = "You: " if role == "user" else ("Unleash: " if role == "assistant" else "• ")
-            tag = role if role in ("user", "assistant", "system") else "system"
-            log.insert("end", prefix + content + "\n", tag)
-            log.see("end")
-            log.configure(state="disabled")
-            _refresh_size()
-
-        # Sleek rounded-feeling bottom silent chat input bar
-        inp_outer = tk.Frame(shell, bg="#141720", height=40)
-        inp_outer.pack(fill="x", side="bottom", padx=12, pady=(4, 11))
-
+        # Borderless silent text entry centered inside painted capsule (`#131721`)
         placeholder = "Ask silently or drop a file / photo..."
         entry = tk.Entry(
-            inp_outer,
-            bg="#141720",
+            cv,
+            bg="#131721",
             fg="#6b7280",
             insertbackground="#f9fafb",
             bd=0,
+            highlightthickness=0,
             font=("Segoe UI", 9),
         )
         entry.insert(0, placeholder)
-        entry.pack(side="left", fill="both", expand=True, padx=(12, 6), pady=7)
+        entry_win = cv.create_window(28, 75, anchor="w", window=entry)
 
         def _on_focus_in(_e):
             if entry.get() == placeholder:
@@ -507,6 +588,23 @@ class IslandChatDrawer:
         entry.bind("<FocusIn>", _on_focus_in)
         entry.bind("<FocusOut>", _on_focus_out)
 
+        def _refresh_size():
+            th = _target_height()
+            if self._visible:
+                _place(pill_w, th)
+
+        def _write_log(role: str, content: str):
+            nonlocal has_chat_rows
+            if not has_chat_rows:
+                has_chat_rows = True
+            log.configure(state="normal")
+            prefix = "You: " if role == "user" else ("Unleash: " if role == "assistant" else "• ")
+            tag = role if role in ("user", "assistant", "system") else "system"
+            log.insert("end", prefix + content + "\n", tag)
+            log.see("end")
+            log.configure(state="disabled")
+            _refresh_size()
+
         def _submit(event=None):
             txt = entry.get().strip()
             if not txt or txt == placeholder or self._busy:
@@ -519,23 +617,44 @@ class IslandChatDrawer:
         entry.bind("<Return>", _submit)
         root.bind("<Escape>", lambda _e: self.hide())
 
-        send_btn = tk.Button(
-            inp_outer,
-            text="↑",
-            command=_submit,
-            bg="#f3f4f6",
-            fg="#090a0d",
-            bd=0,
-            font=("Segoe UI", 9, "bold"),
-            width=3,
-            pady=2,
-            cursor="hand2",
-        )
-        send_btn.pack(side="right", padx=6, pady=5)
+        # Canvas hit-testing for PIL-painted rounded pills & collapse header
+        def _hit_zone(x: int, y: int) -> Optional[str]:
+            for k, (x0, y0, x1, y1) in ui_boxes.items():
+                if x0 <= x <= x1 and y0 <= y <= y1:
+                    return k
+            if y <= 44:
+                return "collapse"
+            return None
+
+        def _on_canvas_motion(ev):
+            hz = _hit_zone(ev.x, ev.y)
+            cv.configure(cursor=("hand2" if hz else ""))
+            if hz in ("close", "mic", "studio", "send") or hover_zone[0] in ("close", "mic", "studio", "send"):
+                if hz != hover_zone[0]:
+                    hover_zone[0] = hz
+                    if self._visible:
+                        _paint_pill_chrome(last_geom[0] or pill_w, last_geom[1] or _target_height())
+
+        def _on_canvas_click(ev):
+            hz = _hit_zone(ev.x, ev.y)
+            if hz in ("close", "collapse"):
+                self.hide()
+            elif hz == "mic" and self.on_toggle_mic:
+                self.on_toggle_mic()
+            elif hz == "studio" and self.on_open_studio:
+                self.on_open_studio()
+            elif hz == "send":
+                _submit()
+            elif (last_geom[1] - 58) <= ev.y <= (last_geom[1] - 10):
+                entry.focus_set()
+
+        cv.bind("<Motion>", _on_canvas_motion)
+        cv.bind("<Leave>", lambda _e: _on_canvas_motion(type("E", (), {"x": -1, "y": 999})()))
+        cv.bind("<Button-1>", _on_canvas_click)
 
         def _animate_show():
             th = _target_height()
-            steps = [(236, 52), (296, min(th, 78)), (pill_w, th)]
+            steps = [(248, 56), (312, min(th, 82)), (pill_w, th)]
             root.deiconify()
             root.lift()
             for idx, (sw_i, sh_i) in enumerate(steps):
@@ -545,41 +664,36 @@ class IslandChatDrawer:
         def _draw_mini_eyes():
             anim_step[0] += 0.14
             t_p = anim_step[0]
-            eye_canvas.delete("all")
+            cv.delete("mini_eyes")
             m = self._mode
-            if m == "WARMING_UP" and not self._mic_active:
-                # `- -` dash eyes
-                eye_canvas.create_line(11, 11, 21, 11, fill="#e2f2ff", width=2.4, capstyle="round")
-                eye_canvas.create_line(31, 11, 41, 11, fill="#e2f2ff", width=2.4, capstyle="round")
-                shell.configure(highlightbackground="#38bdf8")
+            # Left eyes around x = 22..64, y = 25
+            if m == "WARMING_UP":
+                cv.create_oval(16, 22, 22, 28, fill="#38bdf8", outline="", tags=("mini_eyes",))
+                cv.create_line(30, 25, 40, 25, fill="#e2f2ff", width=2.4, capstyle="round", tags=("mini_eyes",))
+                cv.create_line(47, 25, 57, 25, fill="#e2f2ff", width=2.4, capstyle="round", tags=("mini_eyes",))
             elif m == "SPEAKING":
-                # Smooth upside-down U happy eyes (`◠  ◠`)
                 by = -1.5 * abs(math.sin(t_p * 2.2))
-                eye_canvas.create_arc(10, 6 + by, 23, 18 + by, start=10, extent=160, style="arc", outline="#fcfdff", width=2.6)
-                eye_canvas.create_arc(30, 6 + by, 43, 18 + by, start=10, extent=160, style="arc", outline="#fcfdff", width=2.6)
-                shell.configure(highlightbackground="#6ef7c6")
+                cv.create_oval(16, 22, 22, 28, fill="#6ef7c6", outline="", tags=("mini_eyes",))
+                cv.create_arc(28, 20 + by, 41, 32 + by, start=10, extent=160, style="arc", outline="#fcfdff", width=2.5, tags=("mini_eyes",))
+                cv.create_arc(46, 20 + by, 59, 32 + by, start=10, extent=160, style="arc", outline="#fcfdff", width=2.5, tags=("mini_eyes",))
             elif m == "IDLE" and not self._mic_active:
-                # Sleeping downward curves (`︶  ︶`)
-                eye_canvas.create_arc(10, 6, 23, 15, start=190, extent=160, style="arc", outline="#d1d5db", width=2.2)
-                eye_canvas.create_arc(30, 6, 43, 15, start=190, extent=160, style="arc", outline="#d1d5db", width=2.2)
-                shell.configure(highlightbackground="#262a34")
+                cv.create_arc(28, 20, 41, 29, start=190, extent=160, style="arc", outline="#d1d5db", width=2.2, tags=("mini_eyes",))
+                cv.create_arc(46, 20, 59, 29, start=190, extent=160, style="arc", outline="#d1d5db", width=2.2, tags=("mini_eyes",))
             else:
-                # Open reactive eyes + green dot
-                eye_canvas.create_oval(1, 8, 7, 14, fill=("#10b981" if self._mic_active else "#60a5fa"), outline="")
-                eye_canvas.create_oval(13, 5, 22, 17, fill="#fcfdff", outline="")
-                eye_canvas.create_oval(30, 5, 39, 17, fill="#fcfdff", outline="")
-                shell.configure(highlightbackground=("#10b981" if self._mic_active else "#60a5fa"))
+                dot_c = "#10b981" if self._mic_active else "#60a5fa"
+                cv.create_oval(16, 22, 22, 28, fill=dot_c, outline="", tags=("mini_eyes",))
+                cv.create_oval(30, 19, 39, 31, fill="#fcfdff", outline="", tags=("mini_eyes",))
+                cv.create_oval(47, 19, 56, 31, fill="#fcfdff", outline="", tags=("mini_eyes",))
 
         def _make_photo_thumb(path_str: str):
             try:
                 im = Image.open(path_str).convert("RGBA")
                 resample = getattr(Image, "Resampling", Image).LANCZOS
                 im.thumbnail((36, 36), resample)
-                # Rounded corners on thumbnail
                 w_t, h_t = im.size
                 mask = Image.new("L", (w_t, h_t), 0)
-                ImageDraw.Draw(mask).rounded_rectangle([0, 0, w_t, h_t], radius=8, fill=255)
-                out = Image.new("RGBA", (w_t, h_t), (19, 22, 31, 255))
+                ImageDraw.Draw(mask).rounded_rectangle([0, 0, w_t, h_t], radius=9, fill=255)
+                out = Image.new("RGBA", (w_t, h_t), (18, 22, 31, 255))
                 out.paste(im, (0, 0), mask)
                 self._thumb_photo = ImageTk.PhotoImage(out)
                 return self._thumb_photo
@@ -588,6 +702,7 @@ class IslandChatDrawer:
 
         def _pump():
             nonlocal has_preview
+            dirty_chrome = False
             try:
                 while True:
                     kind, val = self._q.get_nowait()
@@ -598,15 +713,10 @@ class IslandChatDrawer:
                     elif kind == "anchor":
                         if self._visible:
                             _refresh_size()
-                    elif kind == "mode":
-                        pass
+                    elif kind in ("mode", "mic"):
+                        dirty_chrome = True
                     elif kind == "msg":
                         _write_log(val[0], val[1])
-                    elif kind == "mic":
-                        mic_btn.configure(
-                            text=("Mic ON" if val else "Mic OFF"),
-                            fg=("#10b981" if val else "#9ca3af"),
-                        )
                     elif kind == "drop_preview":
                         has_preview = True
                         p_kind = val.get("kind", "file")
@@ -619,12 +729,9 @@ class IslandChatDrawer:
                         elif p_kind == "media":
                             drop_thumb_lbl.configure(image="", text="🎬", fg="#60a5fa", font=("Segoe UI", 14))
                         else:
-                            drop_thumb_lbl.configure(image="", text="📄", fg="#10b981", font=("Segoe UI", 14))
+                            drop_thumb_lbl.configure(image="", text="📄", fg="#34d399", font=("Segoe UI", 14))
                         drop_name_lbl.configure(text=val.get("name", "File"))
-                        drop_badge_lbl.configure(text=val.get("badge", "Attached"), fg="#10b981")
-                        if not drop_card.winfo_ismapped():
-                            before_w = log if has_chat_rows else inp_outer
-                            drop_card.pack(fill="x", padx=12, pady=(2, 4), before=before_w)
+                        drop_badge_lbl.configure(text=val.get("badge", "Attached"), fg="#34d399")
                         _refresh_size()
                     elif kind == "drop_badge":
                         drop_badge_lbl.configure(text=str(val))
@@ -634,14 +741,14 @@ class IslandChatDrawer:
                             drop_thumb_lbl.configure(image="", text="📎", fg="#60a5fa", font=("Segoe UI", 13))
                             drop_name_lbl.configure(text=str(val))
                             drop_badge_lbl.configure(text="Attached")
-                            before_w = log if has_chat_rows else inp_outer
-                            drop_card.pack(fill="x", padx=12, pady=(2, 4), before=before_w)
                             _refresh_size()
                     elif kind == "busy":
-                        send_btn.configure(text=("..." if val else "↑"))
+                        dirty_chrome = True
             except queue.Empty:
                 pass
 
+            if dirty_chrome and self._visible:
+                _paint_pill_chrome(last_geom[0] or pill_w, last_geom[1] or _target_height())
             if self._visible:
                 _draw_mini_eyes()
             root.after(55, _pump)

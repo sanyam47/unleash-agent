@@ -180,6 +180,7 @@ def test_live_win32_style_switch_ipc():
     env["UNLEASH_HUD_IPC_PORT"] = str(ipc_port)
     env["UNLEASH_HUD_MUTEX_NAME"] = f"Local\\UnleashTestHUD_{ipc_port}"
     env["UNLEASH_HUD_WINDOW_CLASS"] = f"UnleashTestHUDWnd_{ipc_port}"
+    env["UNLEASH_HUD_NO_STANDALONE_MIC"] = "1"
     proc = subprocess.Popen(
         [sys.executable, "backend/scripts/jarvis_desktop_hud.py", "--visible"],
         cwd=str(REPO_ROOT),

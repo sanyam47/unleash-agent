@@ -182,7 +182,7 @@ class DynamicIslandRenderer:
                 py = mcy + ry * math.sin(rad)
                 draw.ellipse([px - cap_r, py - cap_r, px + cap_r, py + cap_r], fill=fill_col)
 
-        if state.mode == "WARMING_UP" and not state.mic_active:
+        if state.mode == "WARMING_UP":
             # Animated `-  -` horizontal dash eyes while models & mic calibrate
             for idx, sx in enumerate((-eye_sep, eye_sep)):
                 wave = 0.5 + 0.5 * math.sin(self._phase * 3.4 - idx * 1.1)

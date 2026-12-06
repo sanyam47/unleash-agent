@@ -158,14 +158,15 @@ class MeetingWatcher:
             with self._lock:
                 self._timeline.append({"t": ts_str, "source": "screen", "text": " | ".join(new_lines[:18])})
 
-        # Periodic speaker loopback transcription
+        # Continuous speaker loopback transcription (slices exact elapsed delta so no audio is skipped)
         now_m = time.monotonic()
-        if (now_m - self._last_audio_ts) >= poll_audio_secs:
+        delta_s = now_m - self._last_audio_ts
+        if delta_s >= poll_audio_secs and delta_s >= 0.8:
             self._last_audio_ts = now_m
             try:
                 import numpy as np
                 from backend.core.audio_aec import get_recent_speaker_audio_f32
-                audio = get_recent_speaker_audio_f32(seconds=poll_audio_secs)
+                audio = get_recent_speaker_audio_f32(seconds=min(115.0, max(1.0, delta_s)))
                 if audio is not None and float(np.sqrt(np.mean(audio * audio))) > 0.0025:
                     from backend.core.wake_word_listener import _get_local_whisper_model
                     w_model = _get_local_whisper_model()

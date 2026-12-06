@@ -123,7 +123,7 @@ class LoopbackEchoMonitor:
             self._active = False
 
 
-_GLOBAL_LOOPBACK = LoopbackEchoMonitor()
+_GLOBAL_LOOPBACK = LoopbackEchoMonitor(max_seconds=120.0)
 
 
 def start_aec_loopback() -> bool:
@@ -132,6 +132,17 @@ def start_aec_loopback() -> bool:
 
 def stop_aec_loopback() -> None:
     _GLOBAL_LOOPBACK.stop()
+
+
+def get_recent_speaker_audio_f32(seconds: float = 90.0) -> Optional[np.ndarray]:
+    """Returns recent 16kHz float32 speaker loopback audio if active and non-empty."""
+    if not _GLOBAL_LOOPBACK.is_active:
+        return None
+    n = max(1600, int(_GLOBAL_LOOPBACK.target_rate * float(seconds)))
+    ref = _GLOBAL_LOOPBACK.get_recent_reference(n)
+    if ref is None or len(ref) < 3200:
+        return None
+    return ref
 
 
 def cancel_speaker_echo(mic_samples: np.ndarray, sample_rate: int = 16000) -> np.ndarray:

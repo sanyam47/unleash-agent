@@ -38,7 +38,8 @@ _FAST_OS_INTENT_PROTOS: Dict[str, str] = {
     "volume_up": "Turn up, raise, or increase speaker audio volume louder",
     "volume_down": "Turn down, lower, or decrease speaker audio volume quieter",
     "volume_mute": "Mute, silence, or toggle mute on workstation speakers audio",
-    "lock_workstation": "Lock the computer screen and Windows workstation session",
+    "lock_workstation": "Explicitly lock Windows workstation login password",
+    "summarize_meeting": "Summarize, recap, or inspect the meeting, call, slides, captions, or what is on my screen",
     "battery_check": "Check laptop battery percentage, power status, and AC charging level",
     "ram_telemetry": "Check RAM memory usage, utilization percentage, and top memory processes",
     "hardware_telemetry": "Check CPU load, system hardware thermals, GPU temperature, and diagnostics",
@@ -100,6 +101,23 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
         }
 
+    # Direct meeting / screen summary check before semantic embedding lookup so "screen" can never misroute to lock_workstation
+    if not re.search(r"\block\b", clean) and (
+        re.search(r"\b(?:summar\w*|recap)\b.*\b(?:meeting|call|screen|slides?|session)\b", clean)
+        or re.search(r"\b(?:meeting|call)\b.*\b(?:summar\w*|recap)\b", clean)
+    ):
+        from backend.core.visual_inspector import summarize_meeting_on_screen
+        s_res = summarize_meeting_on_screen(prompt=clean_raw)
+        return {
+            "fast_path": True,
+            "tier": 1,
+            "action": "summarize_meeting",
+            "reply": s_res.get("reply") or "Could not summarize screen content.",
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+            "confidence": 0.95,
+            "data": s_res,
+        }
+
     # Semantic Vector Prototype Classification (~0.5ms disk-cached, ~15-65ms warm, returns None if unavailable)
     words = [w for w in re.findall(r"[a-zA-Z0-9_\.-]+", clean)]
     sem = match_semantic_intent(clean, _FAST_OS_INTENT_PROTOS, min_score=0.56, min_margin=0.07)
@@ -141,6 +159,22 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
             "confidence": confidence,
             "data": {"current_time": time_str, "current_date": date_str, "timestamp": time.time()},
         }
+
+    if intent_name == "summarize_meeting":
+        from backend.core.visual_inspector import summarize_meeting_on_screen
+        s_res = summarize_meeting_on_screen(prompt=clean_raw)
+        return {
+            "fast_path": True,
+            "tier": 1,
+            "action": "summarize_meeting",
+            "reply": s_res.get("reply") or "Could not summarize screen content.",
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+            "confidence": confidence,
+            "data": s_res,
+        }
+
+    if intent_name == "lock_workstation" and not re.search(r"\block\b", clean):
+        return None
 
     if intent_name in ("volume_up", "volume_down", "volume_mute", "lock_workstation"):
         ctrl_res = system_control(intent_name)

@@ -120,6 +120,124 @@ def analyze_screen_image(image_path: str, prompt: str = "Analyze the screen for 
     }
 
 
+def _extract_screen_ocr(image_path: str) -> str:
+    """Fast local Windows OCR via win_ocr.ps1 for slides, captions, and meeting chat."""
+    try:
+        ps1 = Path(__file__).resolve().parents[1] / "scripts" / "win_ocr.ps1"
+        if not ps1.exists() or os.name != "nt":
+            return ""
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps1), "-ImagePath", str(image_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            creationflags=flags,
+        )
+        if proc.returncode == 0:
+            return (proc.stdout or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def summarize_meeting_on_screen(prompt: str = "Summarize the meeting on my screen") -> Dict[str, Any]:
+    """
+    Captures live screen OCR + visual context + recent WASAPI meeting speaker audio (if active)
+    and synthesizes a concise meeting/screen summary.
+    """
+    try:
+        from backend.core.audio_aec import start_aec_loopback, get_recent_speaker_audio_f32
+        start_aec_loopback()
+        speaker_audio = get_recent_speaker_audio_f32(seconds=90.0)
+    except Exception:
+        speaker_audio = None
+
+    transcript = ""
+    if speaker_audio is not None:
+        try:
+            import numpy as np
+            rms = float(np.sqrt(np.mean(speaker_audio * speaker_audio)))
+            if rms > 0.0025:
+                from backend.core.wake_word_listener import _get_local_whisper_model
+                w_model = _get_local_whisper_model()
+                if w_model is not None:
+                    segs, _ = w_model.transcribe(speaker_audio, language="en", beam_size=1, temperature=0.0, vad_filter=True)
+                    transcript = " ".join(s.text.strip() for s in segs if s.text).strip()
+        except Exception:
+            pass
+
+    img_path = capture_desktop_screenshot()
+    ocr_text = _extract_screen_ocr(img_path) if img_path else ""
+    visual_notes = ""
+    if img_path and len(ocr_text) < 60:
+        vis = analyze_screen_image(img_path, prompt="Describe the meeting window, shared slide, captions, or content visible on screen.")
+        visual_notes = str(vis.get("analysis") or "").strip()
+
+    try:
+        from backend.core.desktop_perception import get_ambient_desktop_context
+        ambient = get_ambient_desktop_context()
+        narrative = str(ambient.get("narrative") or "").strip()
+    except Exception:
+        narrative = ""
+
+    parts = []
+    if narrative:
+        parts.append(f"Active Desktop: {narrative}")
+    if ocr_text:
+        parts.append(f"Visible Screen Text / Captions / Slides:\n{ocr_text[:2800]}")
+    if visual_notes:
+        parts.append(f"Visual Context:\n{visual_notes[:800]}")
+    if transcript:
+        parts.append(f"Recent Speaker Audio Transcript (last ~90s):\n{transcript[:2500]}")
+
+    context_blob = "\n\n".join(parts).strip()
+    if not context_blob:
+        return {
+            "status": "success",
+            "reply": "I captured your screen, but couldn't read clear meeting text or speaker audio yet. Ensure the meeting window or captions (CC) are visible.",
+        }
+
+    # Summarize cleanly using local Ollama or Frontier if allowed
+    summary_prompt = (
+        f"User request: {prompt}\n\n"
+        f"Captured Context:\n{context_blob}\n\n"
+        "Summarize cleanly in 3-5 concise bullet points (Topic, Key Points, Action Items). "
+        "State ONLY facts present in the captured context above; do not invent names or decisions."
+    )
+    try:
+        import json
+        import urllib.request
+        from backend.core.paths import get_ollama_base_url
+        req_body = json.dumps({
+            "model": (os.environ.get("UNLEASH_SUMMARY_MODEL") or "jarvis-qlora:latest").strip(),
+            "messages": [
+                {"role": "system", "content": "You summarize live meetings and on-screen slides accurately and concisely."},
+                {"role": "user", "content": summary_prompt},
+            ],
+            "stream": False,
+            "options": {"temperature": 0.2, "num_predict": 260},
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"{get_ollama_base_url()}/api/chat",
+            data=req_body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=25.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            ans = (data.get("message") or {}).get("content", "").strip()
+            if ans:
+                return {"status": "success", "reply": ans, "has_audio": bool(transcript), "has_ocr": bool(ocr_text)}
+    except Exception:
+        pass
+
+    fallback = transcript or ocr_text or visual_notes or narrative
+    return {"status": "success", "reply": f"Screen & Meeting Context:\n{fallback[:600]}", "has_audio": bool(transcript), "has_ocr": bool(ocr_text)}
+
+
 def inspect_screen_on_demand(prompt: str = "Inspect the active screen for errors.") -> Dict[str, Any]:
     """
     Primary entry point: captures the screen and analyzes it.

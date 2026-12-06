@@ -184,7 +184,7 @@ class PortableVectorLLM(ProductionLatentKVSystem):
                 else:
                     sal_cov = sum(w for t, w in q_sal.items() if t in slot_toks) / total_sal_w
                     idf_cov = sum(wt for w, wt in idf_weights.items() if w in slot_toks) / total_idf_w
-                    sims[idx] = sims[idx] + 0.18 * sal_cov + 0.30 * idf_cov
+                    sims[idx] = sims[idx] + 0.18 * sal_cov + 0.42 * idf_cov
 
         ranked = torch.argsort(sims, descending=True).tolist()
         picked: List[Tuple[int, float]] = []
@@ -212,7 +212,7 @@ class PortableVectorLLM(ProductionLatentKVSystem):
                 while len(chosen) < top_k and candidates:
                     uncovered_sal = {
                         t for t in q_words_low
-                        if t not in covered_tokens and (q_sal.get(t, 0.0) >= 0.45 or idf_weights.get(t, 0.0) >= 2.2)
+                        if t not in covered_tokens and (q_sal.get(t, 0.0) >= 0.35 or idf_weights.get(t, 0.0) >= 1.1)
                     }
                     if not uncovered_sal:
                         break

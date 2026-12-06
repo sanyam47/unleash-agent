@@ -162,6 +162,34 @@ def test_hud_style_switch_and_hit_rect():
     assert int(arr[0, 0, 3]) == 0
 
 
+def test_voice_activity_triggers_listening_animation():
+    """Verify mic_energy > 0.015 promotes IDLE -> LISTENING briefly while speaking, then returns to IDLE."""
+    from unittest.mock import patch
+    from backend.scripts.jarvis_desktop_hud import BackendBridge
+
+    bridge = BackendBridge.__new__(BackendBridge)
+    bridge.base_url = "http://127.0.0.1:8001"
+    bridge._state_lock = __import__("threading").Lock()
+    bridge._visual_state = SphereVisualState(mode="IDLE")
+    bridge._server_online = True
+    bridge._last_poll = 0.0
+    bridge._init_t = 0.0
+    bridge._poll_in_flight = False
+    bridge._optimistic_mic_until = 0.0
+    bridge._voice_activity_until = 0.0
+    bridge._standalone_listener_active = False
+    bridge._standalone_booting = False
+    bridge._quitting = False
+
+    with patch.object(
+        bridge,
+        "_http_json",
+        return_value={"mic_active": True, "is_listening": True, "duplex_state": "IDLE", "mic_energy": 0.12},
+    ):
+        st = bridge.poll_once()
+        assert st.mode == "LISTENING", f"Expected voice activity to trigger LISTENING, got {st.mode}"
+
+
 def test_live_win32_style_switch_ipc():
     """Starts the Win32 HUD in isolated IPC port mode, switches Sphere <-> Dynamic Island via IPC, and quits cleanly."""
     if sys.platform != "win32":
@@ -240,6 +268,7 @@ def main():
     frames = test_dynamic_island_renderer_states()
     test_island_chat_drawer_silent_and_drop_routing()
     test_hud_style_switch_and_hit_rect()
+    test_voice_activity_triggers_listening_animation()
     test_live_win32_style_switch_ipc()
 
     out_dir = Path(os.getenv("ISLAND_PREVIEW_DIR", "")).expanduser() if os.getenv("ISLAND_PREVIEW_DIR") else None

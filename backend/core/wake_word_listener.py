@@ -1345,7 +1345,9 @@ def handle_wake_activation(initial_command: str, recognizer, source):
                     reply = res.get("reply") or "Live brainstorming mode is on."
                     _append_brainstorm_turn("assistant", reply)
                 elif isinstance(res, dict) and res.get("reply"):
-                    reply = res["reply"]
+                    cand_r = str(res["reply"]).strip()
+                    if "not sure how to respond" not in cand_r.lower():
+                        reply = cand_r
             except Exception as e:
                 print(f"[WakeWord Directive Error]: {e}")
 

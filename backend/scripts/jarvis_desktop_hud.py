@@ -330,6 +330,7 @@ class BackendBridge:
         self._init_t = time.monotonic()
         self._poll_in_flight = False
         self._optimistic_mic_until = 0.0
+        self._voice_activity_until = 0.0
         self._standalone_listener_active = False
         self._standalone_booting = False
         self._quitting = False
@@ -384,26 +385,33 @@ class BackendBridge:
 
         if isinstance(data, dict):
             with self._state_lock:
+                raw_mic_on = bool(data.get("mic_active", False))
+                is_list = bool(data.get("is_listening", False))
+                mic_e = float(data.get("mic_energy", 0.0) or 0.0)
                 mode = str(data.get("duplex_state", "IDLE")).upper()
-                if not self._server_online and bool(data.get("mic_active")) and not bool(data.get("is_listening")) and mode == "IDLE":
+                if not self._server_online and raw_mic_on and not is_list and mode == "IDLE":
                     mode = "WARMING_UP"
                 elif data.get("is_speaking"):
                     mode = "SPEAKING"
                 elif mode == "IDLE" and int(data.get("active_tasks_count", 0)) > 0:
                     mode = "THINKING"
+                else:
+                    if raw_mic_on and is_list and (mic_e > 0.015 or mode == "LISTENING"):
+                        self._voice_activity_until = max(self._voice_activity_until, time.monotonic() + 1.8)
+                    if mode == "IDLE" and raw_mic_on and is_list and time.monotonic() < self._voice_activity_until:
+                        mode = "LISTENING"
                 # Preserve immediate click toggle briefly so rapid poll never flickers old state back
                 if time.monotonic() >= self._optimistic_mic_until:
-                    raw_mic_on = bool(data.get("mic_active", False))
                     # Only display active green Mic once listener is actually ready (not while WARMING_UP)
-                    self._visual_state.mic_active = bool(raw_mic_on and (bool(data.get("is_listening")) or mode != "WARMING_UP"))
+                    self._visual_state.mic_active = bool(raw_mic_on and (is_list or mode != "WARMING_UP"))
                     self._visual_state.mode = mode
                 elif self._visual_state.mic_active and mode == "IDLE":
-                    # Preserve brief LISTENING peek (2.2s) right after turning Mic ON
+                    # Preserve brief LISTENING peek (2.4s) right after turning Mic ON
                     self._visual_state.mode = "LISTENING"
                 else:
                     self._visual_state.mode = mode
                 self._visual_state.speech_energy = float(data.get("speech_energy", 0.0) or 0.0)
-                self._visual_state.mic_energy = float(data.get("mic_energy", 0.0) or 0.0)
+                self._visual_state.mic_energy = mic_e
                 self._visual_state.active_tasks_count = int(data.get("active_tasks_count", 0) or 0)
                 self._visual_state.task_progress = float(data.get("top_task_progress", 0.0) or 0.0)
         return self.snapshot()

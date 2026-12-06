@@ -968,10 +968,10 @@ class JarvisFloatingHUD:
         switch_label = "Switch to Gyro Sphere" if self.hud_style == "island" else "Switch to Dynamic Island"
         self.user32.AppendMenuW(menu, MF_STRING, MENU_SWITCH_STYLE, switch_label)
         self.user32.AppendMenuW(menu, MF_STRING, MENU_OPEN_STUDIO, "Open Unleash Studio")
-        self.user32.AppendMenuW(menu, MF_STRING, MENU_HIDE, "Hide HUD (Ctrl+Shift+Space)")
+        self.user32.AppendMenuW(menu, MF_STRING, MENU_HIDE, "Hide HUD (Keep Voice Active)")
         self.user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-        self.user32.AppendMenuW(menu, MF_STRING, MENU_QUIT, "Quit HUD Only")
-        self.user32.AppendMenuW(menu, MF_STRING, MENU_QUIT_APP, "Quit Unleash App")
+        self.user32.AppendMenuW(menu, MF_STRING, MENU_QUIT, "Close HUD Only (Keep Server On)")
+        self.user32.AppendMenuW(menu, MF_STRING, MENU_QUIT_APP, "Quit Unleash Completely")
 
         pt = POINT()
         self.user32.GetCursorPos(ctypes.byref(pt))
@@ -998,9 +998,34 @@ class JarvisFloatingHUD:
             self.quit()
         elif cmd == MENU_QUIT_APP:
             try:
-                self.bridge._http_json("/api/daemon/app/shutdown", method="POST", payload={}, timeout=0.8)
+                self.bridge._http_json("/api/daemon/app/shutdown", method="POST", payload={}, timeout=2.5)
             except Exception:
                 pass
+            if os.name == "nt":
+                try:
+                    import subprocess
+                    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    subprocess.run(
+                        [
+                            "powershell",
+                            "-NoProfile",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-Command",
+                            (
+                                "Get-CimInstance Win32_Process | Where-Object { "
+                                "($_.Name -like 'python*' -and $_.CommandLine -like '*uvicorn*backend.api.main*') "
+                                "-or ($_.Name -eq 'ollama.exe') "
+                                "} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+                            ),
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=flags,
+                        timeout=4.0,
+                    )
+                except Exception:
+                    pass
             self.quit()
 
     def _create_tray_orb_hicon(self) -> Optional[wintypes.HICON]:

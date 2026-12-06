@@ -188,8 +188,37 @@ def quit_desktop_hud_endpoint() -> Dict[str, Any]:
     return {"status": "success", "hud_running": False, "message": "Gyro Sphere was not running."}
 
 
+def _terminate_residual_unleash_processes(include_current: bool = False) -> None:
+    """Force-stops any lingering Unleash uvicorn/HUD/Ollama processes on Windows."""
+    if os.name != "nt":
+        return
+    import subprocess
+    flags = subprocess.CREATE_NO_WINDOW
+    cur_pid = os.getpid()
+    ps_cmd = (
+        "Get-CimInstance Win32_Process | Where-Object { "
+        "($_.Name -like 'python*' -and (($_.CommandLine -like '*uvicorn*backend.api.main*') -or ($_.CommandLine -like '*jarvis_desktop_hud.py*'))) "
+        "-or ($_.Name -eq 'ollama.exe') "
+        "} | ForEach-Object { "
+        + (f"if ($_.ProcessId -ne {cur_pid}) {{ " if not include_current else "{ ")
+        + "Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } "
+        "}"
+    )
+    try:
+        subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+            check=False,
+            timeout=6.0,
+        )
+    except Exception:
+        pass
+
+
 def cleanup_all_runtime_processes() -> None:
-    """Stops mic listener, audio, Gyro Sphere HUD, Ollama, and Docker/WSL2 cleanly."""
+    """Stops mic listener, audio, Gyro Sphere HUD, Ollama, leftover uvicorn workers, and Docker/WSL2 cleanly."""
     import subprocess
     try:
         from backend.core.wake_word_listener import stop_native_wake_word_daemon
@@ -235,19 +264,23 @@ def cleanup_all_runtime_processes() -> None:
                 )
             except Exception:
                 pass
+        _terminate_residual_unleash_processes(include_current=False)
 
 
 @router.post("/app/shutdown")
 def shutdown_unleash_app_endpoint() -> Dict[str, Any]:
-    """Cleanly shuts down Gyro Sphere, mic daemon, Ollama, Docker/WSL2, and Unleash backend."""
+    """Cleanly shuts down Gyro Sphere, mic daemon, Ollama, Docker/WSL2, and all Unleash backend workers."""
     import threading
-    cleanup_all_runtime_processes()
 
-    def _delayed_exit():
+    def _delayed_shutdown():
+        try:
+            cleanup_all_runtime_processes()
+        except Exception:
+            pass
         os._exit(0)
 
-    threading.Timer(0.25, _delayed_exit).start()
-    return {"status": "success", "message": "Unleash Agent, Sphere, Ollama, and Docker shut down cleanly."}
+    threading.Timer(0.15, _delayed_shutdown).start()
+    return {"status": "success", "message": "Unleash Agent, Sphere, Ollama, and background workers are shutting down."}
 
 
 @router.post("/hud/launch")

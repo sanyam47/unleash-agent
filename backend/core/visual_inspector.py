@@ -30,7 +30,7 @@ def capture_desktop_screenshot() -> Optional[str]:
         from PIL import Image
         from backend.core.vision_pilot import capture_desktop
 
-        cap = capture_desktop()
+        cap = capture_desktop(output_filename="_latest_probe.png")
         if not cap.get("success") or not cap.get("path"):
             return None
 

@@ -1,10 +1,13 @@
-"""Verification suite for Continuous Meeting Watcher, Auto-Stop, Speaker Attribution, and Semantic Routing."""
+"""Verification suite for Continuous Meeting Watcher (Frame-Diff Vision, Semantic End Detection, Speaker Attribution)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 import sys
+import tempfile
 from unittest.mock import patch
+
+from PIL import Image, ImageDraw
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -31,63 +34,93 @@ def test_semantic_watch_and_summarize_routing():
             assert r2["action"] == "summarize_meeting", f"Expected summarize_meeting, got {r2}"
 
 
-def test_meeting_watcher_dedup_speaker_attribution_and_autostop():
-    w = MeetingWatcher()
+def test_frame_diff_ocr_semantic_end_and_speaker_attribution():
+    with tempfile.TemporaryDirectory() as td:
+        f_same = Path(td) / "frame_same.png"
+        Image.new("RGB", (320, 180), (20, 24, 32)).save(f_same)
 
-    ocr_sequence = iter([
-        "Google Meet - Weekly Sync\nRahul: Let's ship Dynamic Island today.\nPriya: I will verify audio.",
-        "Google Meet - Weekly Sync\nRahul: Let's ship Dynamic Island today.\nPriya: I will verify audio.\nSanyam: Agreed, ship it.",
-        "You left the meeting\nReturn to home screen",
-    ])
+        f_changed = Path(td) / "frame_changed.png"
+        im2 = Image.new("RGB", (320, 180), (20, 24, 32))
+        ImageDraw.Draw(im2).rectangle([20, 20, 300, 150], fill=(235, 240, 248))
+        im2.save(f_changed)
 
-    win_contexts = iter([
-        {"active_window": "Google Meet - Weekly Sync", "open_windows": ["Google Meet - Weekly Sync"]},
-        {"active_window": "Google Meet - Weekly Sync", "open_windows": ["Google Meet - Weekly Sync"]},
-        {"active_window": "Google Meet - Weekly Sync", "open_windows": ["Google Meet - Weekly Sync"]},
-        {"active_window": "Desktop", "open_windows": ["Desktop"]},
-        {"active_window": "Desktop", "open_windows": ["Desktop"]},
-    ])
+        f_end = Path(td) / "frame_end.png"
+        im3 = Image.new("RGB", (320, 180), (120, 30, 40))
+        im3.save(f_end)
 
-    with patch("backend.core.visual_inspector.capture_desktop_screenshot", return_value="fake.jpg"), patch(
-        "backend.core.visual_inspector._extract_screen_ocr", side_effect=lambda _p: next(ocr_sequence, "You left the meeting")
-    ), patch(
-        "backend.core.desktop_perception.get_ambient_desktop_context",
-        side_effect=lambda: next(win_contexts, {"active_window": "Desktop", "open_windows": []}),
-    ), patch(
-        "backend.core.audio_aec.start_aec_loopback", return_value=True
-    ), patch(
-        "backend.core.audio_aec.get_recent_speaker_audio_f32", return_value=None
-    ), patch(
-        "backend.core.meeting_watcher.threading.Thread"
-    ), patch.object(
-        w,
-        "_llm_summarize_timeline",
-        side_effect=lambda prompt, timeline_blob, elapsed: f"SUMMARY:\n{timeline_blob}",
-    ):
-        start_res = w.start()
-        assert start_res["status"] == "success" and w.is_active
-        assert "Google Meet" in w.status()["target_window"]
+        frame_seq = iter([str(f_same), str(f_same), str(f_changed), str(f_end), str(f_end)])
+        ocr_texts = [
+            "Weekly Sync\nRahul: Let's ship Dynamic Island today.\nPriya: I will verify audio.",
+            "Weekly Sync\nRahul: Let's ship Dynamic Island today.\nPriya: I will verify audio.\nSanyam: Agreed, ship it.",
+            "You left the call. Return to home screen.",
+            "You left the call. Return to home screen.",
+        ]
+        ocr_calls = []
 
-        w._capture_tick(poll_audio_secs=999.0)
-        assert len(w._timeline) == 1
-        w._capture_tick(poll_audio_secs=999.0)
-        assert len(w._timeline) == 2
-        assert "Sanyam: Agreed, ship it." in w._timeline[1]["text"]
-        assert "Rahul:" not in w._timeline[1]["text"], "Repeated caption lines must be deduplicated cleanly"
+        def _fake_ocr(_p):
+            idx = len(ocr_calls)
+            ocr_calls.append(_p)
+            return ocr_texts[min(idx, len(ocr_texts) - 1)]
 
-        # 3rd tick sees 'You left the meeting' -> increments missing_window_ticks
-        w._capture_tick(poll_audio_secs=999.0)
-        assert w._missing_window_ticks >= 1
+        def _fake_semantic(text, protos, **_kw):
+            low = (text or "").lower()
+            if "video_call_window" in protos:
+                return ("video_call_window", 0.9) if "weekly sync" in low else ("non_meeting_window", 0.9)
+            if "meeting_ended" in protos:
+                return ("meeting_ended", 0.9) if "left the call" in low else ("meeting_active", 0.9)
+            return None
 
-        summary_res = w.stop_and_summarize(prompt="who said what", _from_watcher_thread=True)
-        assert summary_res["watched_full_session"] is True
-        assert "Rahul: Let's ship Dynamic Island today." in summary_res["reply"]
-        assert "Sanyam: Agreed, ship it." in summary_res["reply"]
+        w = MeetingWatcher(frame_poll_secs=1.0, ocr_heartbeat_secs=10.0, audio_poll_secs=999.0, diff_threshold=1.8)
+
+        with patch("backend.core.visual_inspector.capture_desktop_screenshot", side_effect=lambda: next(frame_seq, str(f_end))), patch(
+            "backend.core.visual_inspector._extract_screen_ocr", side_effect=_fake_ocr
+        ), patch(
+            "backend.core.desktop_perception.get_ambient_desktop_context",
+            return_value={"active_window": "Weekly Sync", "open_windows": ["Weekly Sync"]},
+        ), patch(
+            "backend.core.tool_rag.match_semantic_intent", side_effect=_fake_semantic
+        ), patch(
+            "backend.core.audio_aec.start_aec_loopback", return_value=True
+        ), patch(
+            "backend.core.audio_aec.get_recent_speaker_audio_f32", return_value=None
+        ), patch(
+            "backend.core.meeting_watcher.threading.Thread"
+        ), patch.object(
+            w, "_llm_summarize_timeline", side_effect=lambda prompt, timeline_blob, elapsed: f"SUMMARY:\n{timeline_blob}"
+        ):
+            start_res = w.start()
+            assert start_res["status"] == "success" and w.is_active
+            assert w._target_is_call is True and w._target_window_hint == "Weekly Sync"
+
+            # Tick 1 (initial): runs OCR
+            assert w._capture_tick() is True
+            assert len(ocr_calls) == 1
+            assert len(w._timeline) == 1
+
+            # Tick 2 (identical static frame before 10s heartbeat): skips OCR cleanly!
+            assert w._capture_tick() is False
+            assert len(ocr_calls) == 1, "Identical screen frame must skip OCR before heartbeat"
+
+            # Tick 3 (changed frame): runs OCR immediately & deduplicates lines
+            assert w._capture_tick() is True
+            assert len(ocr_calls) == 2
+            assert len(w._timeline) == 2
+            assert "Sanyam: Agreed, ship it." in w._timeline[1]["text"]
+            assert "Rahul:" not in w._timeline[1]["text"]
+
+            # Tick 4 (ended frame): semantic detector flags meeting_ended cleanly
+            assert w._capture_tick() is True
+            assert w._missing_window_ticks == 1
+
+            summary_res = w.stop_and_summarize(prompt="who said what", _from_watcher_thread=True)
+            assert summary_res["watched_full_session"] is True
+            assert "Rahul: Let's ship Dynamic Island today." in summary_res["reply"]
+            assert "Sanyam: Agreed, ship it." in summary_res["reply"]
 
 
 def main():
     test_semantic_watch_and_summarize_routing()
-    test_meeting_watcher_dedup_speaker_attribution_and_autostop()
+    test_frame_diff_ocr_semantic_end_and_speaker_attribution()
     print("MEETING WATCHER VERIFICATION PASSED")
 
 

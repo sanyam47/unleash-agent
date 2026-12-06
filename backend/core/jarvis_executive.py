@@ -1119,7 +1119,7 @@ _EXECUTIVE_RESPONSE_JSON_SCHEMA: Dict[str, Any] = {
                 "launch_app", "open_url", "web_lookup", "recall_memory",
                 "brainstorm_start", "brainstorm_end",
                 "system_control", "hardware_telemetry", "desktop_perception",
-                "inspect_screen", "watch_meeting", "summarize_meeting", "capture_photo", "manage_reminder", "auxiliary_task", "conversational",
+                "inspect_screen", "inspect_webcam", "watch_meeting", "summarize_meeting", "create_dashboard", "capture_photo", "manage_reminder", "auxiliary_task", "conversational",
             ],
         },
         "app": {"type": ["string", "null"]},
@@ -2405,6 +2405,33 @@ def _execute_parsed_executive_action(
             "details": sum_res,
         }
 
+    elif action == "inspect_webcam":
+        from backend.core.visual_inspector import inspect_webcam_on_demand
+        cam_vis = inspect_webcam_on_demand(prompt=clean)
+        return {
+            "status": cam_vis.get("status", "success"),
+            "reply": cam_vis.get("reply") or reply or "Webcam inspection complete.",
+            "action": "inspect_webcam",
+            "details": cam_vis,
+        }
+
+    elif action == "create_dashboard":
+        from backend.core.dashboard_engine import generate_dashboard_for_topic
+        dash = generate_dashboard_for_topic(prompt=clean, model=active_model)
+        dash_url = f"http://127.0.0.1:8001{dash.get('dashboard_url', '')}"
+        try:
+            import webbrowser
+            webbrowser.open(dash_url)
+        except Exception:
+            pass
+        return {
+            "status": "success",
+            "reply": f"Opened your interactive dashboard for '{dash.get('title', 'Study Canvas')}' ({dash_url}).",
+            "action": "create_dashboard",
+            "dashboard": dash,
+            "dashboard_url": dash_url,
+        }
+
     elif action == "capture_photo":
         from backend.core.vision_pilot import capture_camera_photo
         cam_res = capture_camera_photo()
@@ -2565,7 +2592,7 @@ def dispatch_semantic_executive_action(
         "Analyze the user's intent from their natural language. You have executive control over desktop apps, browser URLs, live web lookup, system controls, and diagnostics.\n"
         "Output ONLY a valid JSON object matching this exact schema:\n"
         "{\n"
-        '  "action": "launch_app" | "close_app" | "open_url" | "web_lookup" | "recall_memory" | "brainstorm_start" | "brainstorm_end" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "watch_meeting" | "summarize_meeting" | "capture_photo" | "manage_reminder" | "auxiliary_task" | "conversational",\n'
+        '  "action": "launch_app" | "close_app" | "open_url" | "web_lookup" | "recall_memory" | "brainstorm_start" | "brainstorm_end" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "inspect_webcam" | "watch_meeting" | "summarize_meeting" | "create_dashboard" | "capture_photo" | "manage_reminder" | "auxiliary_task" | "conversational",\n'
         '  "app": string or null (application or process to launch or close),\n'
         '  "url": string or null (full web URL to open visibly in browser),\n'
         '  "query": string or null (search terms for open_url search, web_lookup, or recall_memory),\n'
@@ -2589,7 +2616,9 @@ def dispatch_semantic_executive_action(
         "- If user asks what is on their screen, to look at the screen, or inspect what is displayed, set action='inspect_screen'.\n"
         "- If user asks to watch, record, track, or follow a live meeting until it ends, set action='watch_meeting'.\n"
         "- If user asks to summarize or recap a meeting, call, slides, or what's happening on screen, set action='summarize_meeting'.\n"
-        "- If user asks to take a photo, snap a picture, or capture a webcam photo, set action='capture_photo'.\n"
+        "- If user asks you to look through the webcam/camera to identify something they are holding or showing ('what is this in my hand?'), set action='inspect_webcam'.\n"
+        "- Decide autonomously if an interactive multi-panel visual dashboard helps the user study, compare, or research better; if so (or when asked for a dashboard), set action='create_dashboard'.\n"
+        "- Only if user asks simply to take or save a webcam photo without asking to identify an object, set action='capture_photo'.\n"
         "- If user asks to schedule a reminder, check upcoming reminders, or says 'don't remind me again about ...', set action='manage_reminder'.\n"
         "- If user asks to find/read/edit local files or PDFs, read/send an email, inspect error logs and fix code/tests, OR interact inside a website (play a specific video/song, click a result, fill/submit a form, chain actions like 'open X and click Y'), ALWAYS set action='auxiliary_task' (never open_url or recall_memory). Use open_url ONLY for opening a homepage or search page.\n"
         "- NEVER output markdown or text outside the JSON object."

@@ -41,6 +41,7 @@ app.include_router(skills_router.router)
 app.include_router(voice_router.router, prefix="/api/voice")
 app.include_router(memory_router.router, prefix="/api/memory")
 app.include_router(daemon_router.router)
+app.include_router(daemon_router.dashboard_router)
 app.include_router(traces_router.router)
 
 

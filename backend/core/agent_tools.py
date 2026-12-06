@@ -1745,6 +1745,27 @@ AGENT_TOOLS_SCHEMA = [
         }
     },
     {
+        "name": "inspect_webcam",
+        "description": "Capture a live frame from the workstation webcam and identify what object, label, document, or scene the user is holding or showing in front of the camera.",
+        "parameters": {
+            "prompt": "Question or what to inspect in the webcam view (e.g. 'What is this in my hand?')",
+            "camera_index": "Optional webcam index (defaults to 0)"
+        }
+    },
+    {
+        "name": "render_dashboard",
+        "description": "Render an interactive multi-panel Study & Research Dashboard canvas (KPI metrics, comparison charts, study cards, and concept roadmap) whenever visual structure significantly helps the user.",
+        "parameters": {
+            "title": "Dashboard title",
+            "subtitle": "Short description/tagline",
+            "category": "Optional: 'study' | 'research' | 'comparison' | 'system'",
+            "metrics": "Optional list of {label, value, note} KPI cards",
+            "charts": "Optional list of {title, type: 'bar'|'progress', labels: [...], values: [...], unit}",
+            "cards": "Optional list of {title, badge, body, bullets: [...]} flashcards/panels",
+            "steps": "Optional list of {step, detail} visual roadmap stages"
+        }
+    },
+    {
         "name": "prepare_desktop_message",
         "description": "Preview-first Human-in-the-Loop workflow for any desktop messaging app: opens/focuses the app, searches the contact, and types the message draft WITHOUT pressing Enter until the user confirms.",
         "parameters": {
@@ -2771,6 +2792,25 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
             camera_index=int(cam_idx) if cam_idx is not None else None,
         )
 
+    elif tool_name in ("inspect_webcam", "look_webcam", "identify_webcam_object"):
+        from backend.core.visual_inspector import inspect_webcam_on_demand
+        q_p = str(args.get("prompt") or "What is this object in front of the camera?")
+        cam_idx = args.get("camera_index")
+        return inspect_webcam_on_demand(
+            prompt=q_p,
+            camera_index=int(cam_idx) if cam_idx is not None else None,
+        )
+
+    elif tool_name in ("render_dashboard", "create_dashboard", "build_study_dashboard"):
+        from backend.core.dashboard_engine import save_dashboard_spec
+        saved = save_dashboard_spec(args)
+        return {
+            "status": "success",
+            "message": f"Interactive dashboard '{saved['title']}' rendered.",
+            "dashboard": saved,
+            "dashboard_url": f"/api/dashboard/view/{saved['id']}",
+        }
+
     elif tool_name in ("list_open_windows", "get_open_windows", "list_windows", "inspect_windows"):
         from backend.core.vision_pilot import list_open_windows
         return list_open_windows()
@@ -3708,6 +3748,8 @@ _FRONTIER_OS_PILOT_EXTRAS = (
     "desktop_type",
     "desktop_hotkey",
     "media_edit",
+    "inspect_webcam",
+    "render_dashboard",
     "get_current_time",
     "send_desktop_notification",
     "prepare_desktop_message",

@@ -1,0 +1,365 @@
+"""
+Interactive Study & Research Dashboard Engine.
+
+Allows LLMs (across Studio Chat, Agentic Loop, Voice, and Dynamic Island) to autonomously
+render multi-panel visual dashboards (KPI metrics, SVG bar/progress charts, study cards,
+step diagrams, and resource links) whenever visual structure helps the user.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import os
+from pathlib import Path
+import re
+import time
+import urllib.request
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
+
+DASHBOARD_DIR = Path(__file__).resolve().parent.parent / "data" / "dashboards"
+DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _normalize_dashboard_spec(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Sanitizes and normalizes any partial/complete LLM dashboard spec cleanly."""
+    if not isinstance(raw, dict):
+        raw = {}
+
+    dash_id = str(raw.get("id") or f"dash_{uuid.uuid4().hex[:10]}")
+    title = str(raw.get("title") or "Interactive Study & Research Canvas").strip()[:140]
+    subtitle = str(raw.get("subtitle") or "").strip()[:220]
+    category = str(raw.get("category") or "study").strip().lower()[:32]
+
+    metrics: List[Dict[str, str]] = []
+    for m in (raw.get("metrics") or [])[:6]:
+        if isinstance(m, dict) and (m.get("label") or m.get("value")):
+            metrics.append({
+                "label": str(m.get("label") or "")[:60],
+                "value": str(m.get("value") or "")[:40],
+                "note": str(m.get("note") or "")[:80],
+            })
+
+    charts: List[Dict[str, Any]] = []
+    for c in (raw.get("charts") or [])[:4]:
+        if not isinstance(c, dict):
+            continue
+        labels = [str(x)[:36] for x in (c.get("labels") or [])[:12]]
+        vals: List[float] = []
+        for v in (c.get("values") or [])[:len(labels)]:
+            try:
+                vals.append(float(v))
+            except Exception:
+                vals.append(0.0)
+        if labels and vals:
+            charts.append({
+                "title": str(c.get("title") or "Comparison")[:80],
+                "type": "progress" if str(c.get("type")).lower() == "progress" else "bar",
+                "labels": labels[:len(vals)],
+                "values": vals[:len(labels)],
+                "unit": str(c.get("unit") or "")[:16],
+            })
+
+    cards: List[Dict[str, Any]] = []
+    for card in (raw.get("cards") or [])[:8]:
+        if not isinstance(card, dict):
+            continue
+        bullets = [str(b)[:240] for b in (card.get("bullets") or [])[:6] if str(b).strip()]
+        cards.append({
+            "title": str(card.get("title") or "Key Concept")[:90],
+            "badge": str(card.get("badge") or "")[:32],
+            "body": str(card.get("body") or "")[:600],
+            "bullets": bullets,
+        })
+
+    steps: List[Dict[str, str]] = []
+    for idx, st in enumerate((raw.get("steps") or [])[:8], start=1):
+        if isinstance(st, dict):
+            steps.append({
+                "step": str(st.get("step") or f"Step {idx}")[:64],
+                "detail": str(st.get("detail") or "")[:240],
+            })
+        elif isinstance(st, str) and st.strip():
+            steps.append({"step": f"Step {idx}", "detail": st.strip()[:240]})
+
+    links: List[Dict[str, str]] = []
+    for lk in (raw.get("links") or [])[:6]:
+        if isinstance(lk, dict) and lk.get("url"):
+            u = str(lk["url"]).strip()
+            if u.startswith(("http://", "https://")):
+                links.append({
+                    "label": str(lk.get("label") or u)[:80],
+                    "url": u[:300],
+                    "type": str(lk.get("type") or "ref")[:20],
+                })
+
+    return {
+        "id": dash_id,
+        "created_at": raw.get("created_at") or time.time(),
+        "title": title,
+        "subtitle": subtitle,
+        "category": category,
+        "metrics": metrics,
+        "charts": charts,
+        "cards": cards,
+        "steps": steps,
+        "links": links,
+    }
+
+
+def save_dashboard_spec(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
+    """Validates and persists a dashboard JSON spec, pruning old artifacts cleanly."""
+    DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
+    spec = _normalize_dashboard_spec(raw_spec)
+    out_path = DASHBOARD_DIR / f"{spec['id']}.json"
+    out_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # Keep workspace tidy (retain most recent 40 dashboards)
+    try:
+        files = sorted(DASHBOARD_DIR.glob("dash_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for stale in files[40:]:
+            stale.unlink(missing_ok=True)
+    except Exception:
+        pass
+    return spec
+
+
+def get_dashboard_spec(dash_id: str) -> Optional[Dict[str, Any]]:
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(dash_id or ""))
+    if not safe_id:
+        return None
+    target = DASHBOARD_DIR / f"{safe_id}.json"
+    if not target.exists():
+        return None
+    try:
+        return json.loads(target.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def extract_dashboard_from_text(text: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """
+    Extracts an LLM-emitted ```dashboard { ... } ``` block from prose reply.
+    Returns `(cleaned_reply_text, parsed_dashboard_dict_or_None)`.
+    """
+    raw = text or ""
+    pattern = re.compile(r"```dashboard\s*([\s\S]*?)```", re.IGNORECASE)
+    match = pattern.search(raw)
+    if not match:
+        return raw, None
+
+    json_blob = match.group(1).strip()
+    parsed: Optional[Dict[str, Any]] = None
+    try:
+        parsed = json.loads(json_blob)
+    except Exception:
+        # Attempt tolerant extraction between outer braces
+        s_i = json_blob.find("{")
+        e_i = json_blob.rfind("}")
+        if s_i != -1 and e_i > s_i:
+            try:
+                parsed = json.loads(json_blob[s_i:e_i + 1])
+            except Exception:
+                parsed = None
+
+    if not isinstance(parsed, dict) or not any(k in parsed for k in ("title", "cards", "metrics", "charts", "steps")):
+        return raw, None
+
+    cleaned = (raw[:match.start()] + raw[match.end():]).strip()
+    return cleaned, parsed
+
+
+def generate_dashboard_for_topic(prompt: str, model: Optional[str] = None) -> Dict[str, Any]:
+    """Generates and saves a rich multi-panel study/research dashboard spec using the active LLM."""
+    sys_prompt = (
+        "Generate an interactive multi-panel Study & Research Dashboard JSON for the user's topic. "
+        "Output ONLY valid JSON with keys:\n"
+        '{"title": str, "subtitle": str, "category": "study"|"research"|"comparison", '
+        '"metrics": [{"label": str, "value": str, "note": str}], '
+        '"charts": [{"title": str, "type": "bar", "labels": [str], "values": [number], "unit": str}], '
+        '"cards": [{"title": str, "badge": str, "body": str, "bullets": [str]}], '
+        '"steps": [{"step": str, "detail": str}]}.\n'
+        "Only include accurate numeric values (leave charts empty [] if quantitative data isn't real). "
+        "Make cards clear, structured, and ideal for studying."
+    )
+
+    spec_dict: Optional[Dict[str, Any]] = None
+    try:
+        from backend.core.privacy_mode import is_frontier_allowed
+        if is_frontier_allowed():
+            from backend.core.gemini_client import gemini_available, _call_gemini
+            if gemini_available():
+                out = _call_gemini(f"{sys_prompt}\n\nTopic / Request: {prompt}")
+                s_i, e_i = out.find("{"), out.rfind("}")
+                if s_i != -1 and e_i > s_i:
+                    spec_dict = json.loads(out[s_i:e_i + 1])
+    except Exception:
+        spec_dict = None
+
+    if spec_dict is None:
+        try:
+            from backend.core.paths import get_ollama_base_url
+            target_m = (model or os.environ.get("UNLEASH_DASHBOARD_MODEL") or "jarvis-qlora:latest").strip()
+            body = json.dumps({
+                "model": target_m,
+                "messages": [
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": prompt},
+                ],
+                "stream": False,
+                "format": "json",
+                "options": {"temperature": 0.25, "num_predict": 900},
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"{get_ollama_base_url()}/api/chat",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=35.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                txt = (data.get("message") or {}).get("content", "")
+                s_i, e_i = txt.find("{"), txt.rfind("}")
+                if s_i != -1 and e_i > s_i:
+                    spec_dict = json.loads(txt[s_i:e_i + 1])
+        except Exception:
+            pass
+
+    if not isinstance(spec_dict, dict):
+        spec_dict = {
+            "title": prompt[:80],
+            "subtitle": "Interactive Study & Research Canvas",
+            "category": "study",
+            "cards": [{"title": "Topic Overview", "badge": "Note", "body": prompt, "bullets": []}],
+        }
+
+    saved = save_dashboard_spec(spec_dict)
+    saved["dashboard_url"] = f"/api/dashboard/view/{saved['id']}"
+    return saved
+
+
+def render_dashboard_html(spec: Dict[str, Any]) -> str:
+    """Renders a standalone self-contained dark Obsidian multi-panel HTML canvas (zero external CDNs)."""
+    title = html.escape(str(spec.get("title") or "Interactive Canvas"))
+    subtitle = html.escape(str(spec.get("subtitle") or ""))
+    cat = html.escape(str(spec.get("category") or "study").upper())
+
+    metrics_html = ""
+    if spec.get("metrics"):
+        items = []
+        for m in spec["metrics"]:
+            items.append(
+                f'<div class="kpi">'
+                f'<div class="kpi-label">{html.escape(m.get("label",""))}</div>'
+                f'<div class="kpi-val">{html.escape(m.get("value",""))}</div>'
+                f'<div class="kpi-note">{html.escape(m.get("note",""))}</div>'
+                f'</div>'
+            )
+        metrics_html = f'<section class="kpis">{"".join(items)}</section>'
+
+    charts_html = ""
+    if spec.get("charts"):
+        c_blocks = []
+        for ch in spec["charts"]:
+            labels = ch.get("labels") or []
+            values = ch.get("values") or []
+            unit = html.escape(str(ch.get("unit") or ""))
+            max_v = max([abs(float(v)) for v in values] or [1.0]) or 1.0
+            bars = []
+            for lbl, val in zip(labels, values):
+                pct = max(4.0, min(100.0, (float(val) / max_v) * 100.0))
+                bars.append(
+                    f'<div class="bar-row">'
+                    f'<div class="bar-lbl">{html.escape(str(lbl))}</div>'
+                    f'<div class="bar-track"><div class="bar-fill" style="width:{pct:.1f}%"></div></div>'
+                    f'<div class="bar-val">{html.escape(str(val))}{unit}</div>'
+                    f'</div>'
+                )
+            c_blocks.append(
+                f'<div class="panel"><h3>{html.escape(ch.get("title","Chart"))}</h3>{"".join(bars)}</div>'
+            )
+        charts_html = f'<section class="grid-2">{"".join(c_blocks)}</section>'
+
+    steps_html = ""
+    if spec.get("steps"):
+        s_items = []
+        for idx, st in enumerate(spec["steps"], start=1):
+            s_items.append(
+                f'<div class="step-pill">'
+                f'<div class="step-num">{idx}</div>'
+                f'<div><div class="step-t">{html.escape(st.get("step",""))}</div>'
+                f'<div class="step-d">{html.escape(st.get("detail",""))}</div></div>'
+                f'</div>'
+            )
+        steps_html = f'<section class="panel"><h3>Concept Flow / Roadmap</h3><div class="steps-row">{"".join(s_items)}</div></section>'
+
+    cards_html = ""
+    if spec.get("cards"):
+        card_items = []
+        for card in spec["cards"]:
+            badge = f'<span class="badge">{html.escape(card["badge"])}</span>' if card.get("badge") else ""
+            body = f'<p class="card-body">{html.escape(card["body"])}</p>' if card.get("body") else ""
+            buls = "".join(f"<li>{html.escape(b)}</li>" for b in (card.get("bullets") or []))
+            ul = f"<ul>{buls}</ul>" if buls else ""
+            card_items.append(
+                f'<div class="panel"><h3>{html.escape(card.get("title",""))} {badge}</h3>{body}{ul}</div>'
+            )
+        cards_html = f'<section class="grid-2">{"".join(card_items)}</section>'
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>{title} — Unleash Canvas</title>
+<style>
+  :root {{ --bg:#090a0d; --card:#11131a; --rim:#232836; --txt:#f1f5f9; --mut:#94a3b8; --acc:#10b981; --blue:#60a5fa; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; padding:28px; background:var(--bg); color:var(--txt); font-family:Segoe UI,Inter,system-ui,sans-serif; }}
+  .wrap {{ max-width:1160px; margin:0 auto; display:flex; flex-direction:column; gap:18px; }}
+  header {{ display:flex; justify-content:space-between; align-items:flex-end; border-bottom:1px solid var(--rim); padding-bottom:14px; }}
+  .cat {{ font-size:11px; letter-spacing:.12em; color:var(--acc); font-weight:700; margin-bottom:4px; }}
+  h1 {{ margin:0; font-size:26px; font-weight:700; }}
+  .sub {{ margin:4px 0 0; color:var(--mut); font-size:14px; }}
+  .kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; }}
+  .kpi,.panel {{ background:var(--card); border:1px solid var(--rim); border-radius:14px; padding:16px; }}
+  .kpi-label {{ font-size:12px; color:var(--mut); }}
+  .kpi-val {{ font-size:26px; font-weight:700; margin:4px 0; color:#fff; }}
+  .kpi-note {{ font-size:12px; color:var(--acc); }}
+  .grid-2 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:14px; }}
+  h3 {{ margin:0 0 12px; font-size:15px; display:flex; align-items:center; justify-content:space-between; gap:8px; }}
+  .badge {{ font-size:11px; padding:2px 8px; border-radius:999px; background:#0f2922; color:var(--acc); border:1px solid #14532d; }}
+  .card-body {{ margin:0 0 8px; color:#cbd5e1; font-size:13.5px; line-height:1.5; }}
+  ul {{ margin:0; padding-left:18px; color:#cbd5e1; font-size:13.5px; line-height:1.6; }}
+  .bar-row {{ display:grid; grid-template-columns:120px 1fr 64px; align-items:center; gap:10px; margin-bottom:9px; font-size:13px; }}
+  .bar-lbl {{ color:#cbd5e1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+  .bar-track {{ height:9px; border-radius:999px; background:#1b202c; overflow:hidden; }}
+  .bar-fill {{ height:100%; border-radius:999px; background:linear-gradient(90deg,var(--blue),var(--acc)); }}
+  .bar-val {{ text-align:right; color:var(--txt); font-weight:600; font-variant-numeric:tabular-nums; }}
+  .steps-row {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px; }}
+  .step-pill {{ display:flex; gap:10px; align-items:flex-start; background:#151923; border:1px solid var(--rim); border-radius:10px; padding:10px 12px; }}
+  .step-num {{ width:24px; height:24px; border-radius:50%; background:#172554; color:var(--blue); display:flex; align-items:center; justify-content:center; font-weight:700; font-size:12px; flex-shrink:0; }}
+  .step-t {{ font-weight:600; font-size:13px; }}
+  .step-d {{ font-size:12.5px; color:var(--mut); margin-top:2px; line-height:1.4; }}
+  button.print {{ background:#181c26; color:var(--txt); border:1px solid var(--rim); border-radius:8px; padding:7px 12px; cursor:pointer; font-size:12px; }}
+  @media print {{ button.print {{ display:none; }} body {{ background:#fff; color:#000; }} .kpi,.panel {{ border-color:#ccc; }} }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="cat">{cat} DASHBOARD</div>
+      <h1>{title}</h1>
+      <div class="sub">{subtitle}</div>
+    </div>
+    <button class="print" onclick="window.print()">Print / Save PDF</button>
+  </header>
+  {metrics_html}
+  {charts_html}
+  {steps_html}
+  {cards_html}
+</div>
+</body>
+</html>"""

@@ -942,6 +942,22 @@ def send_chat_message(req: ChatRequest):
 
     payload_messages = [{"role": "system", "content": base_sys}] if base_sys.strip() else []
 
+    if not getattr(req, "is_voice", False):
+        _dashboard_directive = (
+            "\n\n### INTERACTIVE STUDY & RESEARCH DASHBOARD CAPABILITY:\n"
+            "You have access to an Interactive Visual Dashboard Canvas (KPIs, bar/progress charts, concept cards, and roadmaps). "
+            "Decide on your own whether a visual multi-panel dashboard helps the user (e.g., studying complex concepts, system architecture, "
+            "comparing options, benchmarks, or research) versus plain text (simple facts, greetings, short code), or offer to build one. "
+            "Whenever a dashboard adds clarity, append ONE valid ```dashboard JSON block after your concise explanation with optional keys: "
+            "`title`, `subtitle`, `category` ('study'|'research'|'comparison'|'system'), "
+            "`metrics` ([{label,value,note}]), `charts` ([{title,type:'bar',labels:[str],values:[number],unit}]), "
+            "`cards` ([{title,badge,body,bullets:[str]}]), `steps` ([{step,detail}]). Never fabricate numeric values."
+        )
+        if payload_messages and payload_messages[0].get("role") == "system":
+            payload_messages[0]["content"] += _dashboard_directive
+        else:
+            payload_messages.insert(0, {"role": "system", "content": _dashboard_directive.strip()})
+
     # Scale conversational history budget dynamically by compute tier
     # (6 on Lite Edge 6GB -> 14 on Cloud Balanced -> 24 on Frontier Ultra)
     history_cap = int(chat_profile.get("history_limit", 6))
@@ -1107,6 +1123,21 @@ def send_chat_message(req: ChatRequest):
             except Exception:
                 pass
 
+            try:
+                from backend.core.dashboard_engine import extract_dashboard_from_text, save_dashboard_spec
+                _dash_spec = None
+                for st in reversed(agent_res.get("steps") or []):
+                    obs = st.get("observation")
+                    if isinstance(obs, dict) and isinstance(obs.get("dashboard"), dict):
+                        _dash_spec = obs["dashboard"]
+                        break
+                agent_reply, parsed_d = extract_dashboard_from_text(agent_reply)
+                if _dash_spec is None and parsed_d is not None:
+                    _dash_spec = save_dashboard_spec(parsed_d)
+                _dash_url = f"/api/dashboard/view/{_dash_spec['id']}" if _dash_spec else None
+            except Exception:
+                _dash_spec, _dash_url = None, None
+
             return {
                 "reply": sanitize_executive_response(agent_reply),
                 "agentic": True,
@@ -1116,6 +1147,8 @@ def send_chat_message(req: ChatRequest):
                 "project_name": agent_res.get("project_name", "project_default"),
                 "created_files": agent_res.get("created_files", []),
                 "steps": agent_res.get("steps", []),
+                "dashboard": _dash_spec,
+                "dashboard_url": _dash_url,
                 "telemetry": agent_res.get("telemetry", {"tokens_per_second": 0, "eval_tokens": 0, "eval_duration_sec": 0}),
                 "compute_tier": agent_res.get("compute_tier"),
                 "harness_tier": agent_res.get("harness_tier"),
@@ -1179,11 +1212,21 @@ def send_chat_message(req: ChatRequest):
             except Exception:
                 pass
 
+            try:
+                from backend.core.dashboard_engine import extract_dashboard_from_text, save_dashboard_spec
+                reply_content, parsed_cd = extract_dashboard_from_text(reply_content)
+                _cloud_dash = save_dashboard_spec(parsed_cd) if parsed_cd is not None else None
+                _cloud_dash_url = f"/api/dashboard/view/{_cloud_dash['id']}" if _cloud_dash else None
+            except Exception:
+                _cloud_dash, _cloud_dash_url = None, None
+
             return {
                 "status": "success",
                 "model": req.model,
                 "reply": reply_content,
                 "role": "assistant",
+                "dashboard": _cloud_dash,
+                "dashboard_url": _cloud_dash_url,
                 "compute_tier": tier_profile.get("tier"),
                 "tier_display": tier_profile.get("tier_display"),
                 "rag_sources": rag_sources,
@@ -1335,11 +1378,21 @@ def send_chat_message(req: ChatRequest):
         except Exception:
             pass
 
+        try:
+            from backend.core.dashboard_engine import extract_dashboard_from_text, save_dashboard_spec
+            reply_content, parsed_od = extract_dashboard_from_text(reply_content)
+            _local_dash = save_dashboard_spec(parsed_od) if parsed_od is not None else None
+            _local_dash_url = f"/api/dashboard/view/{_local_dash['id']}" if _local_dash else None
+        except Exception:
+            _local_dash, _local_dash_url = None, None
+
         return {
             "status": "success",
             "model": req.model,
             "reply": sanitize_executive_response(reply_content),
             "role": msg.get("role", "assistant"),
+            "dashboard": _local_dash,
+            "dashboard_url": _local_dash_url,
             "compute_tier": tier_profile.get("tier"),
             "tier_display": tier_profile.get("tier_display"),
             "rag_sources": rag_sources,

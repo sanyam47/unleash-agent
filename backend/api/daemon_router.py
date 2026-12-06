@@ -5,6 +5,7 @@ Provides endpoints for asynchronous background workers and project-level securit
 
 import os
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from typing import Dict, Any, List, Optional
 
@@ -19,6 +20,25 @@ from backend.core.habit_miner import synthesize_user_habits, get_current_habit_s
 from backend.core.permission_controller import LocalPermissionController
 
 router = APIRouter(prefix="/api/daemon", tags=["Autonomous Daemon & Policy"])
+dashboard_router = APIRouter(prefix="/api/dashboard", tags=["Interactive Visual Dashboards"])
+
+
+@dashboard_router.get("/{dash_id}")
+def get_dashboard_json_endpoint(dash_id: str) -> Dict[str, Any]:
+    from backend.core.dashboard_engine import get_dashboard_spec
+    spec = get_dashboard_spec(dash_id)
+    if not spec:
+        raise HTTPException(status_code=404, detail="Dashboard not found.")
+    return {"status": "success", "dashboard": spec}
+
+
+@dashboard_router.get("/view/{dash_id}", response_class=HTMLResponse)
+def view_dashboard_html_endpoint(dash_id: str):
+    from backend.core.dashboard_engine import get_dashboard_spec, render_dashboard_html
+    spec = get_dashboard_spec(dash_id)
+    if not spec:
+        raise HTTPException(status_code=404, detail="Dashboard not found.")
+    return HTMLResponse(content=render_dashboard_html(spec))
 
 
 def _resolve_hud_python_executable() -> str:

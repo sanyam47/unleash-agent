@@ -49,6 +49,11 @@ _FAST_OS_INTENT_PROTOS: Dict[str, str] = {
         "Stop watching and recap who said what in the meeting",
         "Give me a summary of the current call or slides",
     ],
+    "inspect_webcam": [
+        "Look at this object in my hand through the webcam and tell me what it is",
+        "Look through my camera to identify what I am holding or showing you",
+        "Check via webcam what is in front of the camera right now",
+    ],
     "battery_check": "Check laptop battery percentage, power status, and AC charging level",
     "ram_telemetry": "Check RAM memory usage, utilization percentage, and top memory processes",
     "hardware_telemetry": "Check CPU load, system hardware thermals, GPU temperature, and diagnostics",
@@ -176,6 +181,19 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
             "confidence": confidence,
             "data": s_res,
+        }
+
+    if intent_name == "inspect_webcam":
+        from backend.core.visual_inspector import inspect_webcam_on_demand
+        w_res = inspect_webcam_on_demand(prompt=clean_raw)
+        return {
+            "fast_path": True,
+            "tier": 1,
+            "action": "inspect_webcam",
+            "reply": w_res.get("reply") or "Could not inspect webcam image.",
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+            "confidence": confidence,
+            "data": w_res,
         }
 
     if intent_name == "lock_workstation" and not re.search(r"\block\b", clean):

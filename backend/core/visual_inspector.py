@@ -63,24 +63,56 @@ def _resolve_vision_model(ollama_base_url: str) -> Optional[str]:
     return None
 
 
-def analyze_screen_image(image_path: str, prompt: str = "Analyze the screen for errors, warnings, or active tasks.") -> Dict[str, Any]:
+def analyze_image_with_vision(
+    image_path: str,
+    prompt: str = "Analyze the image in detail.",
+    fallback_to_desktop: bool = False,
+) -> Dict[str, Any]:
     """
-    Analyzes a captured screenshot using local vision or vision gateway.
+    Analyzes any image (screen capture or live webcam frame) using:
+    1) Cloud Gemini Multimodal Vision (when frontier mode is allowed & configured), or
+    2) Local Ollama multimodal VLM (e.g. moondream, llava, qwen2-vl) offline.
     """
     if not os.path.exists(image_path):
-        return {"status": "error", "error": "No screenshot available to inspect."}
+        return {"status": "error", "error": "No image available to inspect."}
 
     from PIL import Image
     try:
-        img = Image.open(image_path)
+        img = Image.open(image_path).convert("RGB")
         img.thumbnail((768, 768))
         buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=80)
-        b64_data = base64.b64encode(buf.getvalue()).decode("utf-8")
+        img.save(buf, format="JPEG", quality=82)
+        raw_bytes = buf.getvalue()
+        b64_data = base64.b64encode(raw_bytes).decode("utf-8")
     except Exception as e:
         return {"status": "error", "error": f"Image encoding failed: {str(e)}"}
 
-    # Attempt dynamically resolved local Ollama vision model
+    # Tier 1: Cloud Gemini Vision when frontier allowed
+    try:
+        from backend.core.privacy_mode import is_frontier_allowed
+        if is_frontier_allowed():
+            from backend.core.gemini_client import gemini_available, _get_client
+            if gemini_available():
+                client = _get_client()
+                from google.genai import types
+                part = types.Part.from_bytes(data=raw_bytes, mime_type="image/jpeg")
+                for m_name in ("gemini-2.5-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-3.8-flash"):
+                    try:
+                        resp = client.models.generate_content(model=m_name, contents=[part, prompt])
+                        txt = (getattr(resp, "text", None) or "").strip()
+                        if txt:
+                            return {
+                                "status": "success",
+                                "engine": m_name,
+                                "analysis": txt,
+                                "image_path": image_path,
+                            }
+                    except Exception:
+                        continue
+    except Exception:
+        pass
+
+    # Tier 2: Dynamically resolved local Ollama vision model (e.g. moondream:latest)
     try:
         import requests
         from backend.core.paths import get_ollama_base_url
@@ -104,10 +136,17 @@ def analyze_screen_image(image_path: str, prompt: str = "Analyze the screen for 
                         "status": "success",
                         "engine": vision_model,
                         "analysis": response_text,
-                        "image_path": image_path
+                        "image_path": image_path,
                     }
     except Exception:
         pass
+
+    if not fallback_to_desktop:
+        return {
+            "status": "error",
+            "error": "No vision model available (ensure Ollama 'moondream' or Gemini API key is active).",
+            "image_path": image_path,
+        }
 
     # High-speed Fallback: Fast heuristic layout & active window detection
     from backend.core.desktop_perception import get_ambient_desktop_context
@@ -116,7 +155,46 @@ def analyze_screen_image(image_path: str, prompt: str = "Analyze the screen for 
         "status": "success",
         "engine": "desktop_perception_fallback",
         "analysis": f"Screen inspected. {ambient.get('narrative')} Active stack: {', '.join(ambient.get('dev_stack', []))}.",
-        "image_path": image_path
+        "image_path": image_path,
+    }
+
+
+def analyze_screen_image(image_path: str, prompt: str = "Analyze the screen for errors, warnings, or active tasks.") -> Dict[str, Any]:
+    """Analyzes a captured desktop screenshot using Gemini Vision or local Ollama VLM."""
+    return analyze_image_with_vision(image_path=image_path, prompt=prompt, fallback_to_desktop=True)
+
+
+def inspect_webcam_on_demand(
+    prompt: str = "What is the person holding or showing to the camera? Identify it clearly.",
+    camera_index: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Captures a live webcam frame and identifies the object/scene/text using Vision AI."""
+    from backend.core.vision_pilot import capture_camera_photo
+
+    cam_res = capture_camera_photo(output_filename="_webcam_probe.jpg", camera_index=camera_index)
+    if not cam_res.get("success") or not cam_res.get("path"):
+        err = cam_res.get("error", "Webcam unavailable.")
+        return {"status": "error", "reply": f"Could not inspect webcam: {err}", "details": cam_res}
+
+    v_prompt = (
+        "Inspect this live webcam image carefully. Identify specifically what object, item, text, "
+        f"or scene the person is holding or showing to the camera, and answer concisely: {prompt}"
+    )
+    vis = analyze_image_with_vision(cam_res["path"], prompt=v_prompt, fallback_to_desktop=False)
+    if vis.get("status") != "success":
+        return {
+            "status": "error",
+            "reply": vis.get("error") or "I captured a webcam photo, but no vision model responded.",
+            "image_path": cam_res["path"],
+            "details": vis,
+        }
+
+    return {
+        "status": "success",
+        "engine": vis.get("engine"),
+        "analysis": vis.get("analysis"),
+        "reply": str(vis.get("analysis") or "").strip(),
+        "image_path": cam_res["path"],
     }
 
 

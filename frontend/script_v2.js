@@ -2791,7 +2791,8 @@ function renderActiveThread(preserveActiveModel = false) {
     }
 
     session.messages.forEach(m => {
-        appendMessageElement(m.role, m.content, m.telemetry, false, m.images, m.rag_sources, m.active_skills, m.agentic_data, m.model_used, m.bake_recommendation);
+        const dashObj = m.dashboard ? { spec: m.dashboard, url: m.dashboard_url || `/api/dashboard/view/${m.dashboard.id}` } : null;
+        appendMessageElement(m.role, m.content, m.telemetry, false, m.images, m.rag_sources, m.active_skills, m.agentic_data, m.model_used, m.bake_recommendation, dashObj);
     });
 
     thread.scrollTop = thread.scrollHeight;
@@ -4092,13 +4093,16 @@ window.sendChatArenaMessage = async function() {
             rag_sources: data.rag_sources,
             active_skills: data.active_skills,
             bake_recommendation: data.bake_recommendation,
-            agentic_data: agenticData
+            agentic_data: agenticData,
+            dashboard: data.dashboard || null,
+            dashboard_url: data.dashboard_url || null
         };
         session.messages.push(assistantMsg);
         saveChatSessions();
         renderChatSessionsSidebar();
 
-        appendMessageElement('assistant', data.reply, data.telemetry, true, null, data.rag_sources, data.active_skills, agenticData, model, data.bake_recommendation);
+        const dashObj = data.dashboard ? { spec: data.dashboard, url: data.dashboard_url } : null;
+        appendMessageElement('assistant', data.reply, data.telemetry, true, null, data.rag_sources, data.active_skills, agenticData, model, data.bake_recommendation, dashObj);
         if (data.status === 'waiting_async' && data.job_id) {
             pollAsyncJobIntoSession(data.job_id, session, model);
         }
@@ -4238,7 +4242,7 @@ function escapeHtml(str) {
 }
 window.escapeHtml = escapeHtml;
 
-function appendMessageElement(role, content, telemetry = null, autoScroll = true, images = null, ragSources = null, activeSkills = null, agenticData = null, modelUsed = null, bakeRec = null) {
+function appendMessageElement(role, content, telemetry = null, autoScroll = true, images = null, ragSources = null, activeSkills = null, agenticData = null, modelUsed = null, bakeRec = null, dashboardData = null) {
     const thread = document.getElementById('chatMessagesThread');
     if (!thread) return;
 
@@ -4715,6 +4719,96 @@ function appendMessageElement(role, content, telemetry = null, autoScroll = true
             </div>
         `;
         bubble.appendChild(traceDetails);
+    }
+
+    // Render LLM-triggered Interactive Study / Research Dashboard Canvas if attached
+    if (!isUser && dashboardData && dashboardData.spec) {
+        const spec = dashboardData.spec;
+        const dashUrl = dashboardData.url || (spec.id ? `/api/dashboard/view/${spec.id}` : '');
+        const dashWrap = document.createElement('div');
+        dashWrap.className = 'inline-study-dashboard';
+        dashWrap.style.marginTop = '12px';
+        dashWrap.style.padding = '14px';
+        dashWrap.style.background = '#0d0f15';
+        dashWrap.style.border = '1px solid #262b3a';
+        dashWrap.style.borderRadius = '14px';
+        dashWrap.style.display = 'flex';
+        dashWrap.style.flexDirection = 'column';
+        dashWrap.style.gap = '12px';
+        dashWrap.style.whiteSpace = 'normal';
+
+        const hdrHtml = `
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; border-bottom:1px solid rgba(255,255,255,0.06); padding-bottom:10px;">
+                <div>
+                    <div style="font-size:0.65rem; text-transform:uppercase; letter-spacing:0.1em; color:#10b981; font-weight:700;">${escapeHtml(spec.category || 'study')} Canvas</div>
+                    <div style="font-size:1.0rem; font-weight:700; color:#f8fafc; margin-top:2px;">${escapeHtml(spec.title || 'Interactive Dashboard')}</div>
+                    ${spec.subtitle ? `<div style="font-size:0.78rem; color:#94a3b8; margin-top:2px;">${escapeHtml(spec.subtitle)}</div>` : ''}
+                </div>
+                ${dashUrl ? `<button type="button" onclick="window.open('${escapeHtml(dashUrl)}', '_blank')" style="background:#161a24; border:1px solid #2e3547; color:#e2e8f0; padding:5px 10px; border-radius:8px; font-size:0.74rem; font-weight:600; cursor:pointer; white-space:nowrap;">Open Full Canvas ↗</button>` : ''}
+            </div>
+        `;
+
+        let metricsHtml = '';
+        if (Array.isArray(spec.metrics) && spec.metrics.length > 0) {
+            metricsHtml = `<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:8px;">` +
+                spec.metrics.map(m => `
+                    <div style="background:#131620; border:1px solid #232836; border-radius:10px; padding:10px;">
+                        <div style="font-size:0.7rem; color:#94a3b8;">${escapeHtml(m.label || '')}</div>
+                        <div style="font-size:1.15rem; font-weight:700; color:#ffffff; margin:2px 0;">${escapeHtml(m.value || '')}</div>
+                        ${m.note ? `<div style="font-size:0.68rem; color:#10b981;">${escapeHtml(m.note)}</div>` : ''}
+                    </div>
+                `).join('') + `</div>`;
+        }
+
+        let chartsHtml = '';
+        if (Array.isArray(spec.charts) && spec.charts.length > 0) {
+            chartsHtml = `<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:10px;">` +
+                spec.charts.map(ch => {
+                    const labels = Array.isArray(ch.labels) ? ch.labels : [];
+                    const vals = Array.isArray(ch.values) ? ch.values.map(v => Number(v) || 0) : [];
+                    const maxV = Math.max(...vals.map(v => Math.abs(v)), 1);
+                    const unit = escapeHtml(ch.unit || '');
+                    const bars = labels.map((lb, idx) => {
+                        const val = vals[idx] ?? 0;
+                        const pct = Math.max(4, Math.min(100, (val / maxV) * 100));
+                        return `
+                            <div style="display:grid; grid-template-columns:100px 1fr 56px; align-items:center; gap:8px; margin-bottom:6px; font-size:0.75rem;">
+                                <div style="color:#cbd5e1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(lb)}</div>
+                                <div style="height:8px; border-radius:999px; background:#1b202d; overflow:hidden;"><div style="height:100%; width:${pct.toFixed(1)}%; background:linear-gradient(90deg,#60a5fa,#10b981); border-radius:999px;"></div></div>
+                                <div style="text-align:right; color:#f1f5f9; font-weight:600;">${escapeHtml(String(val))}${unit}</div>
+                            </div>
+                        `;
+                    }).join('');
+                    return `<div style="background:#131620; border:1px solid #232836; border-radius:10px; padding:10px 12px;"><div style="font-size:0.8rem; font-weight:600; color:#e2e8f0; margin-bottom:8px;">${escapeHtml(ch.title || 'Chart')}</div>${bars}</div>`;
+                }).join('') + `</div>`;
+        }
+
+        let stepsHtml = '';
+        if (Array.isArray(spec.steps) && spec.steps.length > 0) {
+            stepsHtml = `<div style="background:#131620; border:1px solid #232836; border-radius:10px; padding:10px 12px;">
+                <div style="font-size:0.8rem; font-weight:600; color:#e2e8f0; margin-bottom:8px;">Concept Flow / Study Steps</div>
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:8px;">` +
+                spec.steps.map((st, idx) => `
+                    <div style="background:#171b26; border:1px solid #252b3b; border-radius:8px; padding:8px; display:flex; gap:8px; align-items:flex-start;">
+                        <span style="width:20px; height:20px; border-radius:50%; background:#172554; color:#60a5fa; font-size:0.7rem; font-weight:700; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0;">${idx + 1}</span>
+                        <div><div style="font-size:0.76rem; font-weight:600; color:#f1f5f9;">${escapeHtml(st.step || '')}</div><div style="font-size:0.72rem; color:#94a3b8; margin-top:2px;">${escapeHtml(st.detail || '')}</div></div>
+                    </div>
+                `).join('') + `</div></div>`;
+        }
+
+        let cardsHtml = '';
+        if (Array.isArray(spec.cards) && spec.cards.length > 0) {
+            cardsHtml = `<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(230px, 1fr)); gap:10px;">` +
+                spec.cards.map(c => {
+                    const bdg = c.badge ? `<span style="font-size:0.64rem; padding:1px 7px; border-radius:999px; background:#0f2922; color:#34d399; border:1px solid #14532d;">${escapeHtml(c.badge)}</span>` : '';
+                    const bodyP = c.body ? `<div style="font-size:0.77rem; color:#cbd5e1; line-height:1.45; margin-bottom:6px;">${escapeHtml(c.body)}</div>` : '';
+                    const bul = (Array.isArray(c.bullets) && c.bullets.length) ? `<ul style="margin:0; padding-left:16px; color:#cbd5e1; font-size:0.76rem; line-height:1.5;">${c.bullets.map(b => `<li>${escapeHtml(b)}</li>`).join('')}</ul>` : '';
+                    return `<div style="background:#131620; border:1px solid #232836; border-radius:10px; padding:10px 12px;"><div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;"><span style="font-size:0.82rem; font-weight:600; color:#f1f5f9;">${escapeHtml(c.title || '')}</span>${bdg}</div>${bodyP}${bul}</div>`;
+                }).join('') + `</div>`;
+        }
+
+        dashWrap.innerHTML = hdrHtml + metricsHtml + chartsHtml + stepsHtml + cardsHtml;
+        bubble.appendChild(dashWrap);
     }
 
     if (!isUser && telemetry && telemetry.tokens_per_second) {
@@ -7868,13 +7962,16 @@ window.confirmEnableAgenticAndRetry = async function(btn) {
             rag_sources: data.rag_sources,
             active_skills: data.active_skills,
             bake_recommendation: data.bake_recommendation,
-            agentic_data: agenticData
+            agentic_data: agenticData,
+            dashboard: data.dashboard || null,
+            dashboard_url: data.dashboard_url || null
         };
         session.messages.push(assistantMsg);
         saveChatSessions();
         renderChatSessionsSidebar();
 
-        appendMessageElement('assistant', data.reply, data.telemetry, true, null, data.rag_sources, data.active_skills, agenticData, model, data.bake_recommendation);
+        const dashObj = data.dashboard ? { spec: data.dashboard, url: data.dashboard_url } : null;
+        appendMessageElement('assistant', data.reply, data.telemetry, true, null, data.rag_sources, data.active_skills, agenticData, model, data.bake_recommendation, dashObj);
         if (data.status === 'waiting_async' && data.job_id) {
             pollAsyncJobIntoSession(data.job_id, session, model);
         }
@@ -8046,13 +8143,16 @@ window.dismissAgenticProposal = async function(btn) {
             rag_sources: data.rag_sources,
             active_skills: data.active_skills,
             bake_recommendation: data.bake_recommendation,
-            agentic_data: null
+            agentic_data: null,
+            dashboard: data.dashboard || null,
+            dashboard_url: data.dashboard_url || null
         };
         session.messages.push(assistantMsg);
         saveChatSessions();
         renderChatSessionsSidebar();
 
-        appendMessageElement('assistant', data.reply, data.telemetry, true, null, data.rag_sources, data.active_skills, null, model, data.bake_recommendation);
+        const dashObj = data.dashboard ? { spec: data.dashboard, url: data.dashboard_url } : null;
+        appendMessageElement('assistant', data.reply, data.telemetry, true, null, data.rag_sources, data.active_skills, null, model, data.bake_recommendation, dashObj);
     } catch (err) {
         removeTypingIndicator(typingId);
         if (err.name === 'AbortError') {

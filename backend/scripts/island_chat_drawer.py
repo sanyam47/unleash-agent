@@ -222,6 +222,14 @@ class IslandChatDrawer:
                 with urllib.request.urlopen(req, timeout=90.0) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 reply = str(data.get("reply") or "").strip() or "(Done)"
+                if data.get("dashboard_url"):
+                    full_u = data["dashboard_url"] if str(data["dashboard_url"]).startswith("http") else f"{self.backend_url}{data['dashboard_url']}"
+                    try:
+                        import webbrowser
+                        webbrowser.open(full_u)
+                    except Exception:
+                        pass
+                    reply += f"\n[Dashboard opened: {full_u}]"
             except urllib.error.URLError:
                 # Server/Ollama wasn't online yet -> auto-start silently in background & answer directly now
                 threading.Thread(

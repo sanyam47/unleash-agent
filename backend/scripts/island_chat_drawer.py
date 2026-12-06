@@ -75,9 +75,11 @@ class IslandChatDrawer:
         self._visible = False
         self._anchor = (500, 4)
         self._attached_file: Optional[str] = None
+        self._has_ingested_docs = False
         self._messages: List[Dict[str, str]] = []
         self._display_count = 0
         self._busy = False
+        self._thinking = False
         self._mic_active = False
         self._mode = "IDLE"
         self._thumb_photo = None
@@ -170,6 +172,7 @@ class IslandChatDrawer:
                     urllib.request.urlopen(t_req, timeout=8.0).read()
                     res = _multipart_upload(f"{self.backend_url}/api/memory/vector-kv/ingest_file", "file", p)
                     slots = res.get("added_chunks", 0)
+                    self._has_ingested_docs = True
                     badge = f"In Hybrid Memory (+{slots} slots)"
                     self._q.put(("drop_badge", badge))
                     self._append_msg("assistant", f"Loaded {p.name} (+{slots} memory slots). Ask silently anytime!")
@@ -191,6 +194,7 @@ class IslandChatDrawer:
         if self._busy:
             return
         self._busy = True
+        self._thinking = True
         self._q.put(("busy", True))
         try:
             prompt_to_send = text
@@ -200,8 +204,9 @@ class IslandChatDrawer:
             payload = {
                 "model": "jarvis-qlora:latest",
                 "messages": self._messages[-8:],
-                "use_vector_kv": True,
-                "memory_mode": "hybrid",
+                "use_rag": False,
+                "use_vector_kv": bool(self._has_ingested_docs),
+                "memory_mode": "hybrid" if self._has_ingested_docs else "rag",
                 "agentic": bool(self._attached_file),
                 "speak_reply": False,  # Typed input -> silent text reply inside expanded pill!
                 "is_voice": False,
@@ -212,7 +217,7 @@ class IslandChatDrawer:
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=60.0) as resp:
+            with urllib.request.urlopen(req, timeout=90.0) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             reply = str(data.get("reply") or "").strip() or "(Done)"
             self._messages.append({"role": "assistant", "content": reply})
@@ -221,6 +226,7 @@ class IslandChatDrawer:
             self._append_msg("system", f"Error: {exc}")
         finally:
             self._busy = False
+            self._thinking = False
             self._q.put(("busy", False))
 
     def _install_win32_drop_hook(self, root) -> None:
@@ -467,7 +473,9 @@ class IslandChatDrawer:
                 "SPEAKING": ("Speaking", "#6ef7c6"),
                 "THINKING": ("Thinking", "#60a5fa"),
             }
-            if self._mic_active and self._mode not in sub_map:
+            if self._thinking:
+                sub_t, sub_c = "Thinking...", "#60a5fa"
+            elif self._mic_active and self._mode not in sub_map:
                 sub_t, sub_c = "Listening", "#34d399"
             else:
                 sub_t, sub_c = sub_map.get(self._mode, ("Silent Chat", "#6b7280"))
@@ -593,10 +601,33 @@ class IslandChatDrawer:
             if self._visible:
                 _place(pill_w, th)
 
+        def _clear_typing_indicator():
+            try:
+                ranges = log.tag_ranges("typing_line")
+                if ranges:
+                    log.configure(state="normal")
+                    log.delete(ranges[0], ranges[1])
+                    log.configure(state="disabled")
+            except Exception:
+                pass
+
+        def _update_typing_indicator(frame_idx: int = 0):
+            if not self._busy:
+                _clear_typing_indicator()
+                return
+            dots_frames = ("● ○ ○", "○ ● ○", "○ ○ ●")
+            dots = dots_frames[frame_idx % len(dots_frames)]
+            _clear_typing_indicator()
+            log.configure(state="normal")
+            log.insert("end", f"Unleash: {dots}\n", ("system", "typing_line"))
+            log.see("end")
+            log.configure(state="disabled")
+
         def _write_log(role: str, content: str):
             nonlocal has_chat_rows
             if not has_chat_rows:
                 has_chat_rows = True
+            _clear_typing_indicator()
             log.configure(state="normal")
             prefix = "You: " if role == "user" else ("Unleash: " if role == "assistant" else "• ")
             tag = role if role in ("user", "assistant", "system") else "system"
@@ -671,6 +702,11 @@ class IslandChatDrawer:
                 cv.create_oval(16, 22, 22, 28, fill="#38bdf8", outline="", tags=("mini_eyes",))
                 cv.create_line(30, 25, 40, 25, fill="#e2f2ff", width=2.4, capstyle="round", tags=("mini_eyes",))
                 cv.create_line(47, 25, 57, 25, fill="#e2f2ff", width=2.4, capstyle="round", tags=("mini_eyes",))
+            elif self._thinking or m == "THINKING":
+                lx = 2.6 * math.sin(t_p * 2.6)
+                cv.create_oval(16, 22, 22, 28, fill="#60a5fa", outline="", tags=("mini_eyes",))
+                cv.create_oval(30 + lx, 20, 39 + lx, 30, fill="#fcfdff", outline="", tags=("mini_eyes",))
+                cv.create_oval(47 + lx, 20, 56 + lx, 30, fill="#fcfdff", outline="", tags=("mini_eyes",))
             elif m == "SPEAKING":
                 bh = 1.6 * abs(math.sin(t_p * 2.5))
                 cv.create_oval(16, 22, 22, 28, fill="#6ef7c6", outline="", tags=("mini_eyes",))
@@ -744,9 +780,16 @@ class IslandChatDrawer:
                             _refresh_size()
                     elif kind == "busy":
                         dirty_chrome = True
+                        if val:
+                            _update_typing_indicator(0)
+                        else:
+                            _clear_typing_indicator()
             except queue.Empty:
                 pass
 
+            if self._busy and self._visible:
+                if int(anim_step[0] * 10) % 4 == 0:
+                    _update_typing_indicator(int(anim_step[0] * 2.5))
             if dirty_chrome and self._visible:
                 _paint_pill_chrome(last_geom[0] or pill_w, last_geom[1] or _target_height())
             if self._visible:

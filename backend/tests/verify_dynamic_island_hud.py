@@ -102,9 +102,11 @@ def test_island_chat_drawer_silent_and_drop_routing():
     drawer._visible = False
     drawer._anchor = (500, 4)
     drawer._attached_file = None
+    drawer._has_ingested_docs = False
     drawer._messages = []
     drawer._display_count = 0
     drawer._busy = False
+    drawer._thinking = False
     drawer._mic_active = False
     drawer._mode = "IDLE"
     drawer.on_expand_change = None

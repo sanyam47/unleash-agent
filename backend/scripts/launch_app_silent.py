@@ -50,8 +50,44 @@ def _resolve_python_executables() -> tuple[str, str]:
     return py_console, py_gui
 
 
+def ensure_ollama_running(wait_secs: float = 5.0) -> bool:
+    """Starts the local Ollama daemon silently in the background if port 11434 is offline."""
+    if _is_port_open("127.0.0.1", 11434, timeout=0.25):
+        return True
+
+    ollama_exe = shutil.which("ollama")
+    if not ollama_exe and os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA") or ""
+        cand = Path(local_app) / "Programs" / "Ollama" / "ollama.exe"
+        if cand.exists():
+            ollama_exe = str(cand)
+    if not ollama_exe:
+        return False
+
+    try:
+        flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0
+        subprocess.Popen(
+            [ollama_exe, "serve"],
+            cwd=str(PROJECT_ROOT),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+        )
+    except Exception:
+        return False
+
+    deadline = time.monotonic() + max(0.5, float(wait_secs))
+    while time.monotonic() < deadline:
+        if _is_port_open("127.0.0.1", 11434, timeout=0.25):
+            return True
+        time.sleep(0.2)
+    return False
+
+
 def ensure_backend_running() -> bool:
     """Starts FastAPI backend cleanly on port 8001 without opening a console window."""
+    ensure_ollama_running(wait_secs=3.0)
     if _is_port_open("127.0.0.1", BACKEND_PORT):
         return True
 

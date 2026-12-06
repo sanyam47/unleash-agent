@@ -24,6 +24,7 @@ import queue
 import sys
 import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
+import urllib.error
 import urllib.request
 import uuid
 
@@ -211,15 +212,23 @@ class IslandChatDrawer:
                 "speak_reply": False,  # Typed input -> silent text reply inside expanded pill!
                 "is_voice": False,
             }
-            req = urllib.request.Request(
-                f"{self.backend_url}/api/chat/send",
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=90.0) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            reply = str(data.get("reply") or "").strip() or "(Done)"
+            try:
+                req = urllib.request.Request(
+                    f"{self.backend_url}/api/chat/send",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=90.0) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                reply = str(data.get("reply") or "").strip() or "(Done)"
+            except urllib.error.URLError:
+                # Server/Ollama wasn't online yet -> auto-start silently in background & answer directly now
+                threading.Thread(
+                    target=lambda: __import__("backend.scripts.launch_app_silent", fromlist=["ensure_backend_running"]).ensure_backend_running(),
+                    daemon=True,
+                ).start()
+                reply = self._local_offline_fallback(prompt_to_send)
             self._messages.append({"role": "assistant", "content": reply})
             self._append_msg("assistant", reply)
         except Exception as exc:
@@ -228,6 +237,21 @@ class IslandChatDrawer:
             self._busy = False
             self._thinking = False
             self._q.put(("busy", False))
+
+    def _local_offline_fallback(self, prompt_text: str) -> str:
+        """Handles direct OS commands & local LLM chat even before port 8001 finishes booting."""
+        try:
+            from backend.core.fast_path_router import try_fast_path_os_dispatch
+            fast_res = try_fast_path_os_dispatch(prompt_text)
+            if isinstance(fast_res, dict) and fast_res.get("reply"):
+                return str(fast_res["reply"])
+        except Exception:
+            pass
+        try:
+            from backend.core.wake_word_listener import _fallback_voice_reply
+            return _fallback_voice_reply(prompt_text)
+        except Exception:
+            return "Starting local engine — please try again in a moment."
 
     def _install_win32_drop_hook(self, root) -> None:
         """Hooks WM_DROPFILES directly onto the expanded pill window so drag-and-drop works expanded too."""
@@ -717,6 +741,13 @@ class IslandChatDrawer:
                     cv.create_oval(16, 22, 21, 27, fill="#10b981", outline="", tags=("mini_eyes",))
                 cv.create_arc(28, 18, 40, 29, start=188, extent=164, style="arc", outline="#e5e7eb", width=2.3, tags=("mini_eyes",))
                 cv.create_arc(46, 18, 58, 29, start=188, extent=164, style="arc", outline="#e5e7eb", width=2.3, tags=("mini_eyes",))
+            elif m == "LISTENING":
+                # Eyes lean right + tiny right ear & cupped hand
+                cv.create_oval(14, 22, 20, 28, fill="#10b981", outline="", tags=("mini_eyes",))
+                cv.create_oval(32, 18, 40, 29, fill="#fcfdff", outline="", tags=("mini_eyes",))
+                cv.create_oval(47, 20, 55, 31, fill="#fcfdff", outline="", tags=("mini_eyes",))
+                cv.create_arc(56, 18, 65, 29, start=-72, extent=144, style="arc", outline="#f3f4f6", width=2.0, tags=("mini_eyes",))
+                cv.create_oval(62, 26, 67, 31, fill="#f3f4f6", outline="", tags=("mini_eyes",))
             else:
                 dot_c = "#10b981" if self._mic_active else "#60a5fa"
                 cv.create_oval(16, 22, 22, 28, fill=dot_c, outline="", tags=("mini_eyes",))

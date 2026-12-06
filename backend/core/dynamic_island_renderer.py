@@ -224,6 +224,7 @@ class DynamicIslandRenderer:
             # Awake open white eyes (LISTENING / THINKING / SPEAKING / HOVERED)
             look_x = 0.0
             look_y = 0.0
+            tilt_y = 0.0
             eye_w = 13.0 + 2.0 * t
             eye_h = (15.0 + 3.0 * t) * blink_scale
 
@@ -235,21 +236,66 @@ class DynamicIslandRenderer:
                 eye_w += 2.2 * self._speech_smooth
                 eye_h += bounce
                 look_y = -1.2 * self._speech_smooth
-            elif state.mic_active or state.mode == "LISTENING":
-                mic_boost = 4.2 * self._mic_smooth + 1.2 * math.sin(self._phase * 2.2)
-                eye_w += 1.5 * self._mic_smooth
+            elif state.mode == "LISTENING":
+                # Lean slightly toward the right ear while actively listening
+                lean_wave = 1.5 * math.sin(self._phase * 2.0)
+                look_x = 12.0 + lean_wave
+                tilt_y = 2.4
+                mic_boost = 3.8 * self._mic_smooth + 1.0 * math.sin(self._phase * 2.2)
+                eye_w += 1.2 * self._mic_smooth
                 eye_h += mic_boost
 
             ew = max(6, int(round(eye_w)))
             eh = max(3, int(round(eye_h)))
-            for sx in (-eye_sep, eye_sep):
+            for idx_e, sx in enumerate((-eye_sep, eye_sep)):
                 ex = cx + sx + int(round(look_x))
-                ey = cy + int(round(look_y))
+                ey = cy + int(round(look_y + (-tilt_y if idx_e == 0 else tilt_y)))
                 draw.rounded_rectangle(
                     [ex - ew, ey - eh, ex + ew, ey + eh],
                     radius=min(ew, eh),
                     fill=(252, 253, 255, 250),
                 )
+
+            # Cute little cupped ear + small listening hand on the right side when LISTENING
+            if state.mode == "LISTENING":
+                ear_bob = int(round(1.2 * math.sin(self._phase * 2.6)))
+                ear_x = cx + eye_sep + int(round(look_x)) + ew + 24
+                ear_y = cy + ear_bob
+                # Outer white cupped ear curve facing right `)`
+                _draw_capped_arc(
+                    [ear_x - 11, ear_y - 14, ear_x + 11, ear_y + 12],
+                    -78,
+                    78,
+                    (246, 249, 255, 245),
+                    5,
+                )
+                # Delicate inner ear fold
+                _draw_capped_arc(
+                    [ear_x - 5, ear_y - 7, ear_x + 5, ear_y + 5],
+                    -60,
+                    65,
+                    (210, 224, 245, 210),
+                    3,
+                )
+                # Tiny cupped white hand tucked behind/under the right ear
+                hx = ear_x + 7
+                hy = ear_y + 11
+                draw.ellipse([hx - 7, hy - 5, hx + 6, hy + 6], fill=(242, 247, 255, 240))
+                # Small fingertips curving up toward ear rim
+                for fx, fy, fr in ((4, -7, 3), (7, -3, 3), (8, 2, 2.5)):
+                    draw.ellipse(
+                        [hx + fx - fr, hy + fy - fr, hx + fx + fr, hy + fy + fr],
+                        fill=(242, 247, 255, 240),
+                    )
+                if self._mic_smooth > 0.06:
+                    wave_a = int(120 + 110 * self._mic_smooth)
+                    _draw_capped_arc(
+                        [ear_x + 8, ear_y - 18, ear_x + 24, ear_y + 14],
+                        -45,
+                        45,
+                        (110, 247, 198, wave_a),
+                        3,
+                    )
 
             # Subtle status dot on left side of pill when Mic ON, Thinking, or Speaking
             if state.mode == "SPEAKING" or self._drop_flash > 0.25:

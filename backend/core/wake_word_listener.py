@@ -481,6 +481,11 @@ def _prewarm_local_tts() -> None:
 def _prewarm_executive_llm() -> None:
     """Pre-loads the executive router LLM and nomic-embed-text semantic prototypes during WARMING_UP."""
     try:
+        from backend.scripts.launch_app_silent import ensure_ollama_running
+        ensure_ollama_running(wait_secs=5.0)
+    except Exception:
+        pass
+    try:
         import requests
         from backend.core.paths import get_ollama_base_url
         model_name = (os.environ.get("UNLEASH_EXECUTIVE_MODEL") or "jarvis-qlora:latest").strip()
@@ -1174,29 +1179,38 @@ def _fallback_voice_reply(text: str) -> str:
                     return ans.strip()
     except Exception:
         pass
-    try:
-        import urllib.request
-        payload = json.dumps({
-            "model": "jarvis-qlora:latest",
-            "messages": [
-                {"role": "system", "content": "Answer concisely in 1-2 natural spoken sentences with no markdown."},
-                {"role": "user", "content": text},
-            ],
-            "stream": False,
-            "options": {"temperature": 0.4, "num_predict": 140},
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            "http://127.0.0.1:11434/api/chat",
-            data=payload,
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=20.0) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            content = (data.get("message") or {}).get("content", "").strip()
-            if content:
-                return content
-    except Exception:
-        pass
+    for _attempt in range(2):
+        try:
+            import urllib.request
+            payload = json.dumps({
+                "model": "jarvis-qlora:latest",
+                "messages": [
+                    {"role": "system", "content": "Answer concisely in 1-2 natural spoken sentences with no markdown."},
+                    {"role": "user", "content": text},
+                ],
+                "stream": False,
+                "options": {"temperature": 0.4, "num_predict": 140},
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "http://127.0.0.1:11434/api/chat",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=20.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                content = (data.get("message") or {}).get("content", "").strip()
+                if content:
+                    return content
+            break
+        except Exception:
+            if _attempt == 0:
+                try:
+                    from backend.scripts.launch_app_silent import ensure_ollama_running
+                    if ensure_ollama_running(wait_secs=5.0):
+                        continue
+                except Exception:
+                    pass
+            break
     return "Directive noted, though my reasoning engine is currently offline."
 
 

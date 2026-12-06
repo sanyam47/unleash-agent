@@ -52,6 +52,30 @@ _FAST_OS_INTENT_PROTOS: Dict[str, str] = {
 }
 
 
+def _launch_app_or_browser(candidate_query: str) -> Optional[Dict[str, Any]]:
+    q = (candidate_query or "").strip().lower()
+    if not q:
+        return None
+    if q in ("browser", "web browser", "internet", "internet browser", "the browser"):
+        for b_name in ("chrome", "msedge", "brave"):
+            if find_best_app_match(b_name, APPLICATION_PROTOCOL_MAP):
+                res = launch_app(b_name)
+                if res.get("status") == "success":
+                    return {"app": res.get("app") or b_name.title(), "data": res}
+        try:
+            import webbrowser
+            webbrowser.open("https://www.google.com")
+            return {"app": "Default Browser", "data": {"status": "success", "app": "Default Browser"}}
+        except Exception:
+            return None
+
+    if find_best_app_match(q, APPLICATION_PROTOCOL_MAP):
+        res = launch_app(q)
+        if res.get("status") == "success":
+            return {"app": res.get("app") or q.title(), "data": res}
+    return None
+
+
 def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
     """
     Evaluates whether a user prompt resolves cleanly via Tier 1 Semantic Vector OS Fast-Path
@@ -80,21 +104,22 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
     words = [w for w in re.findall(r"[a-zA-Z0-9_\.-]+", clean)]
     sem = match_semantic_intent(clean, _FAST_OS_INTENT_PROTOS, min_score=0.56, min_margin=0.07)
 
-    # Dynamic OS App Launch check (only when semantic router classifies intent as launch_app)
-    if sem is not None and sem[0] == "launch_app" and 2 <= len(words) <= 4:
+    # Dynamic OS App / Browser Launch (runs via semantic match OR offline launch fallback when Ollama isn't up yet)
+    is_launch_req = (sem is not None and sem[0] == "launch_app") or (
+        sem is None and 2 <= len(words) <= 4 and words[0] in ("open", "launch", "start")
+    )
+    if is_launch_req and 2 <= len(words) <= 4:
         candidate_query = " ".join(words[1:])
-        if find_best_app_match(candidate_query, APPLICATION_PROTOCOL_MAP):
-            launch_res = launch_app(candidate_query)
-            if launch_res.get("status") == "success":
-                disp_name = launch_res.get("app") or candidate_query.title()
-                return {
-                    "fast_path": True,
-                    "tier": 1,
-                    "action": "launch_app",
-                    "reply": f"Opening {disp_name} now.",
-                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
-                    "data": launch_res,
-                }
+        hit = _launch_app_or_browser(candidate_query)
+        if hit:
+            return {
+                "fast_path": True,
+                "tier": 1,
+                "action": "launch_app",
+                "reply": f"Opening {hit['app']} now.",
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                "data": hit["data"],
+            }
 
     if not sem:
         return None

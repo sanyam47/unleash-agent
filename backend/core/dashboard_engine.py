@@ -170,17 +170,120 @@ def extract_dashboard_from_text(text: str) -> Tuple[str, Optional[Dict[str, Any]
     return cleaned, parsed
 
 
+def _resolve_dashboard_model(ollama_base_url: str, requested_model: Optional[str] = None) -> str:
+    """Dynamically picks the strongest installed local chat model for structured JSON dashboards."""
+    env_m = (os.environ.get("UNLEASH_DASHBOARD_MODEL") or "").strip()
+    if env_m:
+        return env_m
+
+    req = (requested_model or "").strip()
+    if req and not any(tok in req.lower() for tok in ("qlora", "embed", "moondream", "llava")):
+        return req
+
+    try:
+        r = urllib.request.urlopen(f"{ollama_base_url}/api/tags", timeout=2.0)
+        names = [m.get("name", "") for m in json.loads(r.read().decode("utf-8")).get("models", []) if m.get("name")]
+        candidates = [n for n in names if not any(bad in n.lower() for bad in ("embed", "moondream", "llava", "bakllava"))]
+        preferred_order = ("qwen2.5", "mistral", "llama3.1", "llama3", "dolphin3", "gemma2", "jarvis:latest", "jarvis")
+        for pref in preferred_order:
+            for n in candidates:
+                if pref in n.lower() and "qlora" not in n.lower():
+                    return n
+        if candidates:
+            return candidates[0]
+    except Exception:
+        pass
+    return req or "jarvis-qlora:latest"
+
+
+def _parse_json_lenient(raw_text: str) -> Optional[Dict[str, Any]]:
+    """Parses JSON from LLM output, recovering valid top-level panels even if truncated at max tokens."""
+    txt = (raw_text or "").strip()
+    s_i = txt.find("{")
+    if s_i == -1:
+        return None
+    candidate = txt[s_i:]
+    e_i = candidate.rfind("}")
+    if e_i > 0:
+        try:
+            obj = json.loads(candidate[:e_i + 1])
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+
+    # If response was truncated before final closing braces, trim partial trailing item and close open scopes
+    stack: List[str] = []
+    in_str = False
+    esc = False
+    last_safe = -1
+    for i, ch in enumerate(candidate):
+        if esc:
+            esc = False
+            continue
+        if ch == "\\" and in_str:
+            esc = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+            continue
+        if in_str:
+            continue
+        if ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if stack:
+                stack.pop()
+            if stack and stack[-1] == "}":
+                last_safe = i
+        elif ch == "," and len(stack) >= 2:
+            last_safe = i
+
+    if last_safe > 0:
+        clipped = candidate[:last_safe].rstrip(", \t\r\n")
+        rem_stack: List[str] = []
+        in_str = False
+        esc = False
+        for ch in clipped:
+            if esc:
+                esc = False
+                continue
+            if ch == "\\" and in_str:
+                esc = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if in_str:
+                continue
+            if ch == "{":
+                rem_stack.append("}")
+            elif ch == "[":
+                rem_stack.append("]")
+            elif ch in "}]" and rem_stack:
+                rem_stack.pop()
+        repaired = clipped + "".join(reversed(rem_stack))
+        try:
+            obj = json.loads(repaired)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+    return None
+
+
 def generate_dashboard_for_topic(prompt: str, model: Optional[str] = None) -> Dict[str, Any]:
     """Generates and saves a rich multi-panel study/research dashboard spec using the active LLM."""
     sys_prompt = (
         "Generate an interactive multi-panel Study & Research Dashboard JSON for the user's topic. "
-        "Output ONLY valid JSON with keys:\n"
+        "Output ONLY compact valid JSON with keys:\n"
         '{"title": str, "subtitle": str, "category": "study"|"research"|"comparison", '
         '"metrics": [{"label": str, "value": str, "note": str}], '
         '"charts": [{"title": str, "type": "bar", "labels": [str], "values": [number], "unit": str}], '
         '"cards": [{"title": str, "badge": str, "body": str, "bullets": [str]}], '
         '"steps": [{"step": str, "detail": str}]}.\n'
-        "Only include accurate numeric values (leave charts empty [] if quantitative data isn't real). "
+        "Keep text crisp: include 2-3 short metrics, 3 concise study cards (2-3 brief bullets each), "
+        "and 3-4 short learning steps. Only include charts if numeric values are accurate (else []). "
         "Make cards clear, structured, and ideal for studying."
     )
 
@@ -191,16 +294,17 @@ def generate_dashboard_for_topic(prompt: str, model: Optional[str] = None) -> Di
             from backend.core.gemini_client import gemini_available, _call_gemini
             if gemini_available():
                 out = _call_gemini(f"{sys_prompt}\n\nTopic / Request: {prompt}")
-                s_i, e_i = out.find("{"), out.rfind("}")
-                if s_i != -1 and e_i > s_i:
-                    spec_dict = json.loads(out[s_i:e_i + 1])
+                parsed = _parse_json_lenient(out)
+                if isinstance(parsed, dict) and (parsed.get("cards") or parsed.get("metrics") or parsed.get("steps")):
+                    spec_dict = parsed
     except Exception:
         spec_dict = None
 
     if spec_dict is None:
         try:
             from backend.core.paths import get_ollama_base_url
-            target_m = (model or os.environ.get("UNLEASH_DASHBOARD_MODEL") or "jarvis-qlora:latest").strip()
+            base_url = get_ollama_base_url()
+            target_m = _resolve_dashboard_model(base_url, requested_model=model)
             body = json.dumps({
                 "model": target_m,
                 "messages": [
@@ -209,20 +313,22 @@ def generate_dashboard_for_topic(prompt: str, model: Optional[str] = None) -> Di
                 ],
                 "stream": False,
                 "format": "json",
-                "options": {"temperature": 0.25, "num_predict": 900},
+                "keep_alive": "10m",
+                "options": {"temperature": 0.2, "num_predict": 1200, "repeat_penalty": 1.12},
             }).encode("utf-8")
             req = urllib.request.Request(
-                f"{get_ollama_base_url()}/api/chat",
+                f"{base_url}/api/chat",
                 data=body,
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=35.0) as resp:
+            dash_timeout = float(os.environ.get("UNLEASH_DASHBOARD_TIMEOUT_SEC", "90.0"))
+            with urllib.request.urlopen(req, timeout=dash_timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 txt = (data.get("message") or {}).get("content", "")
-                s_i, e_i = txt.find("{"), txt.rfind("}")
-                if s_i != -1 and e_i > s_i:
-                    spec_dict = json.loads(txt[s_i:e_i + 1])
+                parsed = _parse_json_lenient(txt)
+                if isinstance(parsed, dict) and (parsed.get("cards") or parsed.get("metrics") or parsed.get("steps")):
+                    spec_dict = parsed
         except Exception:
             pass
 

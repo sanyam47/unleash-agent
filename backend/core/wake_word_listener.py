@@ -1392,11 +1392,51 @@ def handle_wake_activation(initial_command: str, recognizer, source):
             _DUPLEX_STATE = "IDLE"
 
 
+_WAKEWORD_MUTEX_HANDLE = None
+
+
+def _acquire_wakeword_os_mutex() -> bool:
+    """Prevent duplicate wake-word listeners across multiple backend processes on Windows."""
+    global _WAKEWORD_MUTEX_HANDLE
+    if _WAKEWORD_MUTEX_HANDLE is not None:
+        return True
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.CreateMutexW(None, False, "Local\\UnleashJarvisWakeWordMutex")
+        err = kernel32.GetLastError()
+        if not handle:
+            return True
+        if err == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            return False
+        _WAKEWORD_MUTEX_HANDLE = handle
+        return True
+    except Exception:
+        return True
+
+
+def _release_wakeword_os_mutex() -> None:
+    global _WAKEWORD_MUTEX_HANDLE
+    if _WAKEWORD_MUTEX_HANDLE is not None and os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.kernel32.CloseHandle(_WAKEWORD_MUTEX_HANDLE)
+        except Exception:
+            pass
+    _WAKEWORD_MUTEX_HANDLE = None
+
+
 def start_native_wake_word_daemon(in_background: bool = True):
     """Starts the native OS wake-word listener thread."""
     global _LISTENER_THREAD, _STOP_EVENT
     if _LISTENER_THREAD and _LISTENER_THREAD.is_alive() and not _STOP_EVENT.is_set():
         print("[WakeWord]: Daemon is already running.")
+        return
+    if not _acquire_wakeword_os_mutex():
+        print("[WakeWord]: Another process already owns the wake-word mutex. Skipping duplicate listener.")
         return
 
     # Always bind a fresh stop_event so a stopping previous thread never cancels the new one
@@ -1420,6 +1460,7 @@ def stop_native_wake_word_daemon():
     _IS_LISTENING = False
     if _DUPLEX_STATE == "LISTENING":
         _DUPLEX_STATE = "IDLE"
+    _release_wakeword_os_mutex()
     print("[WakeWord]: Stop signal dispatched.")
 
 

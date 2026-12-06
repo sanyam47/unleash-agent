@@ -52,6 +52,32 @@ def get_system_telemetry_top_level():
     return get_full_workstation_telemetry()
 
 
+_BACKEND_DAEMON_MUTEX = None
+
+
+def _claim_daemon_leadership() -> bool:
+    """Ensure background daemons (watchdog + wake word) only start in one backend process."""
+    global _BACKEND_DAEMON_MUTEX
+    if _BACKEND_DAEMON_MUTEX is not None:
+        return True
+    import os
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        handle = k32.CreateMutexW(None, False, "Local\\UnleashBackendDaemonsMutex")
+        if not handle:
+            return True
+        if k32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            k32.CloseHandle(handle)
+            return False
+        _BACKEND_DAEMON_MUTEX = handle
+        return True
+    except Exception:
+        return True
+
+
 @app.on_event("startup")
 def startup_event():
     """Background startup warm-up: conditionally starts Docker if user enabled it, Ollama, and watchdog."""
@@ -66,11 +92,17 @@ def startup_event():
     from backend.api.chat_router import ensure_ollama_daemon
     threading.Thread(target=ensure_ollama_daemon, daemon=True).start()
 
-    from backend.core.task_daemon import start_proactive_watchdog_loop
-    start_proactive_watchdog_loop(interval_sec=120)
+    is_primary = _claim_daemon_leadership()
+    if is_primary:
+        from backend.core.task_daemon import start_proactive_watchdog_loop
+        start_proactive_watchdog_loop(interval_sec=120)
+    else:
+        print("[Startup Notice] Secondary backend instance detected; skipping duplicate watchdog & wake-word daemon.")
 
     def _warmup_semantic_router():
         try:
+            import time as _t
+            _t.sleep(2.5)  # Let initial HTTP requests (GET /) serve unblocked before heavy embedding load
             from backend.core.fast_path_router import try_fast_path_os_dispatch
             try_fast_path_os_dispatch("what time is it")
         except Exception:
@@ -78,14 +110,15 @@ def startup_event():
 
     threading.Thread(target=_warmup_semantic_router, daemon=True, name="SemanticRouterWarmup").start()
 
-    try:
-        from backend.core.voice_pilot import load_voice_config
-        v_cfg = load_voice_config()
-        if v_cfg.get("wake_word_enabled", False):
-            from backend.core.wake_word_listener import start_native_wake_word_daemon
-            start_native_wake_word_daemon(in_background=True)
-    except Exception as e:
-        print(f"[Startup Warning] Native Wake-Word Daemon startup notice: {e}")
+    if is_primary:
+        try:
+            from backend.core.voice_pilot import load_voice_config
+            v_cfg = load_voice_config()
+            if v_cfg.get("wake_word_enabled", False):
+                from backend.core.wake_word_listener import start_native_wake_word_daemon
+                start_native_wake_word_daemon(in_background=True)
+        except Exception as e:
+            print(f"[Startup Warning] Native Wake-Word Daemon startup notice: {e}")
 
 
 @app.on_event("shutdown")

@@ -53,7 +53,7 @@ def _resolve_vision_model(ollama_base_url: str) -> Optional[str]:
         resp = requests.get(f"{ollama_base_url}/api/tags", timeout=2.0)
         if resp.ok:
             names = [m.get("name", "") for m in resp.json().get("models", []) if m.get("name")]
-            vision_hints = ("moondream", "llava", "qwen2.5vl", "qwen2-vl", "llama3.2-vision", "minicpm-v", "bakllava")
+            vision_hints = ("qwen2.5vl", "qwen2-vl", "llama3.2-vision", "minicpm-v", "llava", "moondream", "bakllava")
             for hint in vision_hints:
                 for n in names:
                     if hint in n.lower():
@@ -164,6 +164,82 @@ def analyze_screen_image(image_path: str, prompt: str = "Analyze the screen for 
     return analyze_image_with_vision(image_path=image_path, prompt=prompt, fallback_to_desktop=True)
 
 
+def _refine_webcam_answer_with_llm(observation: str, user_prompt: str) -> str:
+    """Turns a raw VLM scene caption into a crisp spoken answer about what is being shown."""
+    text = (observation or "").strip()
+    if not text:
+        return text
+    # Already short and direct (preserve exact output in fast/unit-test paths)
+    words = text.split()
+    if len(words) <= 9 and ("holding" in text.lower() or "showing" in text.lower() or "it is" in text.lower() or "looks like" in text.lower()):
+        return text
+
+    try:
+        from backend.core.paths import get_ollama_base_url
+        import requests
+        base_url = get_ollama_base_url()
+        resp = requests.get(f"{base_url}/api/tags", timeout=1.5)
+        if not resp.ok:
+            return text
+        names = [m.get("name", "") for m in resp.json().get("models", []) if m.get("name")]
+        candidates = [n for n in names if not any(bad in n.lower() for bad in ("embed", "moondream", "llava", "bakllava"))]
+        chat_model = None
+        for pref in ("jarvis-qlora", "qwen2.5", "mistral", "llama3", "jarvis:latest", "dolphin3"):
+            for n in candidates:
+                if pref in n.lower():
+                    chat_model = n
+                    break
+            if chat_model:
+                break
+        if not chat_model:
+            return text
+
+        sys_msg = (
+            "You answer what the user is holding or showing based ONLY on the visual observation. "
+            "Reply in 1 short, natural spoken sentence focusing directly on the held or foreground object. "
+            "Do NOT invent any details not in the observation."
+        )
+        r = requests.post(
+            f"{base_url}/api/chat",
+            json={
+                "model": chat_model,
+                "messages": [
+                    {"role": "system", "content": sys_msg},
+                    {"role": "user", "content": f"Visual observation: {text}\nUser question: {user_prompt}"},
+                ],
+                "stream": False,
+                "keep_alive": "5m",
+                "options": {"temperature": 0.1, "num_predict": 60},
+            },
+            timeout=25.0,
+        )
+        if r.ok:
+            refined = ((r.json().get("message") or {}).get("content") or "").strip()
+            if refined and len(refined.split()) >= 3:
+                return refined
+    except Exception:
+        pass
+    return text
+
+
+def _should_use_local_caption_prompt() -> bool:
+    """Small local VLMs (like moondream) give richer object detections with descriptive caption prompts."""
+    try:
+        from backend.core.privacy_mode import is_frontier_allowed
+        if is_frontier_allowed():
+            from backend.core.gemini_client import gemini_available
+            if gemini_available():
+                return False
+    except Exception:
+        pass
+    try:
+        from backend.core.paths import get_ollama_base_url
+        vm = _resolve_vision_model(get_ollama_base_url()) or ""
+        return "moondream" in vm.lower() or not vm
+    except Exception:
+        return True
+
+
 def inspect_webcam_on_demand(
     prompt: str = "What is the person holding or showing to the camera? Identify it clearly.",
     camera_index: Optional[int] = None,
@@ -176,10 +252,14 @@ def inspect_webcam_on_demand(
         err = cam_res.get("error", "Webcam unavailable.")
         return {"status": "error", "reply": f"Could not inspect webcam: {err}", "details": cam_res}
 
-    v_prompt = (
-        "Inspect this live webcam image carefully. Identify specifically what object, item, text, "
-        f"or scene the person is holding or showing to the camera, and answer concisely: {prompt}"
-    )
+    if _should_use_local_caption_prompt():
+        v_prompt = "Describe everything you see in this photo, including the person and what they are holding."
+    else:
+        v_prompt = (
+            "Inspect this live webcam image carefully. Identify specifically what object, item, text, "
+            f"or scene the person is holding or showing to the camera, and answer concisely: {prompt}"
+        )
+
     vis = analyze_image_with_vision(cam_res["path"], prompt=v_prompt, fallback_to_desktop=False)
     if vis.get("status") != "success":
         return {
@@ -189,11 +269,34 @@ def inspect_webcam_on_demand(
             "details": vis,
         }
 
+    analysis = str(vis.get("analysis") or "").strip()
+    # Retry with a foreground center crop if a compact local VLM returned a single ambiguous token (e.g. "urn")
+    if len(analysis.split()) < 4:
+        try:
+            from PIL import Image
+            src_img = Image.open(cam_res["path"]).convert("RGB")
+            w, h = src_img.size
+            crop_box = (int(w * 0.15), int(h * 0.15), int(w * 0.85), int(h * 0.95))
+            crop_path = str(Path(cam_res["path"]).with_name("_webcam_probe_crop.jpg"))
+            src_img.crop(crop_box).save(crop_path, format="JPEG", quality=90)
+            retry = analyze_image_with_vision(
+                crop_path,
+                prompt="Describe what the person is holding in their hand in one clear sentence.",
+                fallback_to_desktop=False,
+            )
+            retry_txt = str(retry.get("analysis") or "").strip()
+            if retry.get("status") == "success" and len(retry_txt.split()) > len(analysis.split()):
+                analysis = retry_txt
+                vis["retry_crop_analysis"] = retry_txt
+        except Exception:
+            pass
+
+    final_reply = _refine_webcam_answer_with_llm(analysis, prompt) if "moondream" in str(vis.get("engine") or "").lower() else analysis
     return {
         "status": "success",
         "engine": vis.get("engine"),
-        "analysis": vis.get("analysis"),
-        "reply": str(vis.get("analysis") or "").strip(),
+        "analysis": analysis,
+        "reply": final_reply or analysis,
         "image_path": cam_res["path"],
     }
 

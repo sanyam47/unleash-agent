@@ -935,38 +935,16 @@ class JarvisFloatingHUD:
             self.show()
 
     def _open_studio_with_autostart(self) -> None:
-        """Ensure backend is listening on BACKEND_URL before opening Studio in browser."""
-        import socket
-        import subprocess
-        from urllib.parse import urlparse
-        parsed = urlparse(BACKEND_URL)
-        host = parsed.hostname or "127.0.0.1"
-        port = parsed.port or 8001
-
-        def _port_open() -> bool:
+        """Ensure a single healthy backend instance is serving BACKEND_URL before opening Studio."""
+        def _launch_and_open():
             try:
-                with socket.create_connection((host, port), timeout=0.35):
-                    return True
-            except Exception:
-                return False
+                from backend.scripts.launch_app_silent import ensure_backend_running
+                ensure_backend_running(wait_secs=15.0)
+            except Exception as e:
+                print(f"[HUD Studio Launch Notice]: {e}")
+            webbrowser.open(BACKEND_URL)
 
-        if not _port_open():
-            try:
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                subprocess.Popen(
-                    [sys.executable, "-m", "uvicorn", "backend.api.main:app", "--port", str(port)],
-                    cwd=str(ROOT_DIR),
-                    creationflags=flags,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                for _ in range(25):
-                    if _port_open():
-                        break
-                    time.sleep(0.2)
-            except Exception:
-                pass
-        webbrowser.open(BACKEND_URL)
+        threading.Thread(target=_launch_and_open, daemon=True, name="HUDStudioLauncher").start()
 
     def _save_position_prefs(self):
         if self.hud_style == "island":

@@ -2420,13 +2420,23 @@ def _execute_parsed_executive_action(
         dash = generate_dashboard_for_topic(prompt=clean, model=active_model)
         dash_url = f"http://127.0.0.1:8001{dash.get('dashboard_url', '')}"
         try:
+            import socket
+            with socket.create_connection(("127.0.0.1", 8001), timeout=0.4):
+                pass
             import webbrowser
             webbrowser.open(dash_url)
         except Exception:
-            pass
+            try:
+                from backend.scripts.launch_app_silent import ensure_backend_running
+                if ensure_backend_running(wait_secs=8.0):
+                    import webbrowser
+                    webbrowser.open(dash_url)
+            except Exception:
+                pass
+        clean_title = str(dash.get("title") or "Study Canvas").strip()
         return {
             "status": "success",
-            "reply": f"Opened your interactive dashboard for '{dash.get('title', 'Study Canvas')}' ({dash_url}).",
+            "reply": f"I opened your interactive study dashboard for {clean_title} in your browser.",
             "action": "create_dashboard",
             "dashboard": dash,
             "dashboard_url": dash_url,

@@ -85,39 +85,103 @@ def ensure_ollama_running(wait_secs: float = 5.0) -> bool:
     return False
 
 
-def ensure_backend_running() -> bool:
-    """Starts FastAPI backend cleanly on port 8001 without opening a console window."""
+def _is_backend_http_healthy(timeout: float = 0.8) -> bool:
+    """Returns True only when FastAPI HTTP server actually answers requests cleanly."""
+    import urllib.request
+    try:
+        req = urllib.request.Request(f"{BACKEND_URL}/api/daemon/hud/state", method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return 200 <= int(getattr(resp, "status", 0) or 0) < 400
+    except Exception:
+        return False
+
+
+def _cleanup_zombie_backend_on_port(port: int) -> None:
+    """Terminates a dead/wedged uvicorn process holding the port without responding to HTTP."""
+    if os.name != "nt":
+        return
+    try:
+        ps_cmd = (
+            f"$pids = (Get-NetTCPConnection -LocalPort {int(port)} -State Listen -ErrorAction SilentlyContinue).OwningProcess; "
+            "foreach ($p in $pids) { "
+            "$c = (Get-CimInstance Win32_Process -Filter \"ProcessId=$p\" -ErrorAction SilentlyContinue).CommandLine; "
+            "if ($c -and ($c -like '*uvicorn*') -and ($c -like '*backend.api.main*')) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue } "
+            "}"
+        )
+        subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+            capture_output=True,
+            timeout=5.0,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:
+        pass
+
+
+def ensure_backend_running(wait_secs: float = 15.0) -> bool:
+    """Starts a single FastAPI backend instance cleanly on port 8001 without racing."""
     ensure_ollama_running(wait_secs=3.0)
-    if _is_port_open("127.0.0.1", BACKEND_PORT):
+    if _is_backend_http_healthy():
         return True
 
-    py_console, py_gui = _resolve_python_executables()
-    log_dir = PROJECT_ROOT / "backend" / "data" / "voice_profiles"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    log_path = log_dir / "studio_server.log"
+    mutex_handle = None
+    if os.name == "nt":
+        try:
+            kernel32 = ctypes.windll.kernel32
+            mutex_handle = kernel32.CreateMutexW(None, False, "Local\\UnleashBackendLauncherMutex")
+            if mutex_handle:
+                kernel32.WaitForSingleObject(mutex_handle, 12000)
+        except Exception:
+            mutex_handle = None
 
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(PROJECT_ROOT)
-    env["PYTHONUNBUFFERED"] = "1"
-    flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0
-
-    with open(log_path, "ab") as log_f:
-        subprocess.Popen(
-            [py_console, "-m", "uvicorn", "backend.api.main:app", "--port", str(BACKEND_PORT)],
-            cwd=str(PROJECT_ROOT),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=log_f,
-            stderr=log_f,
-            creationflags=flags,
-        )
-
-    deadline = time.monotonic() + 8.0
-    while time.monotonic() < deadline:
-        if _is_port_open("127.0.0.1", BACKEND_PORT):
+    try:
+        if _is_backend_http_healthy():
             return True
-        time.sleep(0.2)
-    return False
+
+        # Wait briefly in case an instance is just finishing uvicorn boot
+        if _is_port_open("127.0.0.1", BACKEND_PORT):
+            for _ in range(8):
+                if _is_backend_http_healthy(timeout=0.5):
+                    return True
+                time.sleep(0.25)
+            # Socket is held open but HTTP accept is dead (e.g., WinError 64 zombie)
+            _cleanup_zombie_backend_on_port(BACKEND_PORT)
+            time.sleep(0.3)
+
+        py_console, py_gui = _resolve_python_executables()
+        log_dir = PROJECT_ROOT / "backend" / "data" / "voice_profiles"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / "studio_server.log"
+
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(PROJECT_ROOT)
+        env["PYTHONUNBUFFERED"] = "1"
+        flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0
+
+        with open(log_path, "ab") as log_f:
+            subprocess.Popen(
+                [py_console, "-m", "uvicorn", "backend.api.main:app", "--host", "127.0.0.1", "--port", str(BACKEND_PORT)],
+                cwd=str(PROJECT_ROOT),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log_f,
+                stderr=log_f,
+                creationflags=flags,
+            )
+
+        deadline = time.monotonic() + max(3.0, float(wait_secs))
+        while time.monotonic() < deadline:
+            if _is_backend_http_healthy(timeout=0.6):
+                return True
+            time.sleep(0.25)
+        return _is_port_open("127.0.0.1", BACKEND_PORT)
+    finally:
+        if mutex_handle and os.name == "nt":
+            try:
+                ctypes.windll.kernel32.ReleaseMutex(mutex_handle)
+                ctypes.windll.kernel32.CloseHandle(mutex_handle)
+            except Exception:
+                pass
 
 
 def ensure_gyro_sphere_armed(start_visible: bool = False) -> bool:

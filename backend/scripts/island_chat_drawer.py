@@ -672,13 +672,13 @@ class IslandChatDrawer:
                 cv.create_line(30, 25, 40, 25, fill="#e2f2ff", width=2.4, capstyle="round", tags=("mini_eyes",))
                 cv.create_line(47, 25, 57, 25, fill="#e2f2ff", width=2.4, capstyle="round", tags=("mini_eyes",))
             elif m == "SPEAKING":
-                by = -1.5 * abs(math.sin(t_p * 2.2))
+                bh = 1.6 * abs(math.sin(t_p * 2.5))
                 cv.create_oval(16, 22, 22, 28, fill="#6ef7c6", outline="", tags=("mini_eyes",))
-                cv.create_arc(28, 20 + by, 41, 32 + by, start=10, extent=160, style="arc", outline="#fcfdff", width=2.5, tags=("mini_eyes",))
-                cv.create_arc(46, 20 + by, 59, 32 + by, start=10, extent=160, style="arc", outline="#fcfdff", width=2.5, tags=("mini_eyes",))
+                cv.create_oval(30, 18 - bh, 39, 31 + bh, fill="#fcfdff", outline="", tags=("mini_eyes",))
+                cv.create_oval(47, 18 - bh, 56, 31 + bh, fill="#fcfdff", outline="", tags=("mini_eyes",))
             elif m == "IDLE" and not self._mic_active:
-                cv.create_arc(28, 20, 41, 29, start=190, extent=160, style="arc", outline="#d1d5db", width=2.2, tags=("mini_eyes",))
-                cv.create_arc(46, 20, 59, 29, start=190, extent=160, style="arc", outline="#d1d5db", width=2.2, tags=("mini_eyes",))
+                cv.create_arc(28, 18, 40, 29, start=188, extent=164, style="arc", outline="#e5e7eb", width=2.3, tags=("mini_eyes",))
+                cv.create_arc(46, 18, 58, 29, start=188, extent=164, style="arc", outline="#e5e7eb", width=2.3, tags=("mini_eyes",))
             else:
                 dot_c = "#10b981" if self._mic_active else "#60a5fa"
                 cv.create_oval(16, 22, 22, 28, fill=dot_c, outline="", tags=("mini_eyes",))

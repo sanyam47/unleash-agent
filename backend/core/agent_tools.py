@@ -1723,6 +1723,28 @@ AGENT_TOOLS_SCHEMA = [
         }
     },
     {
+        "name": "inspect_desktop_ui",
+        "description": "Inspect real interactive UI controls (buttons, inputs, menu items, tabs, and screen bounds) of the active or target Windows desktop app via Windows UI Automation before clicking.",
+        "parameters": {
+            "window_title": "Optional window title filter (omitted inspects the currently focused window)",
+            "limit": "Max controls to return (default 35, max 80)"
+        }
+    },
+    {
+        "name": "media_edit",
+        "description": "Edit, trim, speed-adjust, crop to 9:16 vertical Reels, mute, convert, or probe video/audio files deterministically using bundled ffmpeg.",
+        "parameters": {
+            "operation": "probe | trim | crop_vertical | speed | extract_audio | mute | convert",
+            "input_path": "Path to input video or audio file inside the workspace/user paths",
+            "output_path": "Optional output file path (auto-generated alongside input if omitted)",
+            "start_sec": "Optional start time in seconds for trim (default 0)",
+            "end_sec": "Optional end time in seconds for trim",
+            "duration_sec": "Optional clip duration in seconds for trim",
+            "speed_factor": "Optional playback speed multiplier for speed (e.g. 1.5, 2.0, 0.75)",
+            "audio_format": "Optional audio extension for extract_audio (default 'mp3')"
+        }
+    },
+    {
         "name": "prepare_desktop_message",
         "description": "Preview-first Human-in-the-Loop workflow for any desktop messaging app: opens/focuses the app, searches the contact, and types the message draft WITHOUT pressing Enter until the user confirms.",
         "parameters": {
@@ -2708,6 +2730,32 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
             clear_existing=bool(args.get("clear_existing", False)),
         )
 
+    elif tool_name in ("inspect_desktop_ui", "list_ui_elements", "ui_tree"):
+        from backend.core.gui_pilot import list_ui_elements
+        wt = args.get("window_title")
+        lim = int(args.get("limit") or 35)
+        return list_ui_elements(window_title=str(wt) if wt else None, limit=lim)
+
+    elif tool_name in ("media_edit", "edit_video", "ffmpeg_edit"):
+        from backend.core.media_tools import edit_media
+        op = str(args.get("operation") or "probe").strip().lower()
+        in_p = str(args.get("input_path") or args.get("file_path") or "").strip()
+        if not in_p:
+            return {"status": "error", "error": "Missing 'input_path' for media_edit."}
+        out_p = args.get("output_path")
+        return edit_media(
+            project_name=project_name,
+            operation=op,
+            input_path=in_p,
+            resolve_path_fn=resolve_safe_project_path,
+            output_path=str(out_p) if out_p else None,
+            start_sec=float(args["start_sec"]) if args.get("start_sec") is not None else None,
+            end_sec=float(args["end_sec"]) if args.get("end_sec") is not None else None,
+            duration_sec=float(args["duration_sec"]) if args.get("duration_sec") is not None else None,
+            speed_factor=float(args["speed_factor"]) if args.get("speed_factor") is not None else None,
+            audio_format=str(args.get("audio_format") or "mp3"),
+        )
+
     elif tool_name in ("capture_desktop_screen", "capture_screen", "capture_desktop", "take_desktop_screenshot", "screen_capture"):
         from backend.core.vision_pilot import capture_desktop
         fname = args.get("filename") or args.get("output_filename") or None
@@ -3655,6 +3703,11 @@ _FRONTIER_OS_PILOT_EXTRAS = (
     "system_control",
     "list_open_windows",
     "focus_window",
+    "inspect_desktop_ui",
+    "gui_computer_use",
+    "desktop_type",
+    "desktop_hotkey",
+    "media_edit",
     "get_current_time",
     "send_desktop_notification",
     "prepare_desktop_message",

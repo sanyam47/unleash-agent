@@ -1495,10 +1495,13 @@
                                             <span>Memory: <strong id="vectorKvStatusLabel" style="color: var(--text-muted);">OFF</strong></span>
                                         </button>
                                         <button type="button" id="btnVectorKvMenu" onclick="toggleVectorKvPopover()" class="btn-quiet" style="padding: 3px 7px; font-size: 0.73rem; display: inline-flex; align-items: center; border-radius: 0 6px 6px 0; border: 1px solid var(--border-subtle); border-left: none; color: var(--text-muted); background: var(--bg-surface-elevated);" title="Choose Memory mode (RAG / Hybrid) or add docs & photos">▾</button>
-                                        <div id="vectorKvPopover" style="display: none; position: absolute; bottom: calc(100% + 8px); left: 0; width: 320px; background: #121316; border: 1px solid var(--border-medium); border-radius: 8px; box-shadow: 0 16px 40px rgba(0,0,0,0.85); z-index: 1062; padding: 10px; font-size: 0.76rem;">
-                                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                                        <div id="vectorKvPopover" style="display: none; position: absolute; bottom: calc(100% + 8px); left: 0; width: 310px; background: #121316; border: 1px solid var(--border-medium); border-radius: 8px; box-shadow: 0 16px 40px rgba(0,0,0,0.85); z-index: 1062; padding: 10px; font-size: 0.76rem;">
+                                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 6px;">
                                                 <span style="font-weight: 600; color: var(--text-primary); text-transform: uppercase; letter-spacing: 0.04em; font-size: 0.7rem;">Memory Mode</span>
-                                                <span id="vectorKvMetaBadge" style="font-size: 0.68rem; color: var(--text-muted);">0 slots</span>
+                                                <div style="display: inline-flex; align-items: center; gap: 6px;">
+                                                    <span id="vectorKvMetaBadge" style="font-size: 0.68rem; color: var(--text-muted);">0 slots</span>
+                                                    <button type="button" id="btnSyncVectorKv" onclick="syncVectorKvMemory()" class="btn-quiet" style="padding: 2px 6px; font-size: 0.66rem; border-radius: 4px;" title="Sync SQLite Cognitive Memory">Sync</button>
+                                                </div>
                                             </div>
 
                                             <!-- 2-Way Mode Selector: RAG vs Hybrid (+ ? hover tooltip) -->
@@ -1527,13 +1530,22 @@
                                                 </div>
                                             </div>
 
-                                            <input type="text" id="inputVectorKvTitle" placeholder="Doc / Topic title (e.g. Server Ports)" style="width: 100%; margin-bottom: 6px; padding: 5px 8px; font-size: 0.75rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 5px; color: var(--text-primary);">
-                                            <textarea id="inputVectorKvText" rows="3" placeholder="Paste facts or doc notes to vectorize directly as K,V tensors..." style="width: 100%; margin-bottom: 7px; padding: 5px 8px; font-size: 0.75rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 5px; color: var(--text-primary); resize: vertical;"></textarea>
-                                            <div style="display: flex; gap: 6px; align-items: center;">
-                                                <button type="button" id="btnIngestVectorKv" onclick="ingestVectorKvDoc()" class="btn-primary-quiet" style="flex: 1; padding: 5px 8px; font-size: 0.72rem; border-radius: 5px; background: #ffffff; color: #000000; font-weight: 600; border: none; cursor: pointer;">+ Vectorize Text</button>
-                                                <button type="button" id="btnScanFileVectorKv" onclick="triggerVectorKvFilePicker()" class="btn-quiet" style="padding: 5px 8px; font-size: 0.72rem; border-radius: 5px;" title="Upload PDF, DOCX, PPTX, TXT or scan Photo/Screenshot via OCR">Scan Doc/Photo</button>
-                                                <button type="button" id="btnSyncVectorKv" onclick="syncVectorKvMemory()" class="btn-quiet" style="padding: 5px 8px; font-size: 0.72rem; border-radius: 5px;" title="Sync SQLite Cognitive Memory">Sync</button>
+                                            <!-- Clean Primary Upload Action -->
+                                            <button type="button" id="btnScanFileVectorKv" onclick="triggerVectorKvFilePicker()" class="btn-primary-quiet" style="width: 100%; padding: 7px 10px; font-size: 0.74rem; border-radius: 6px; background: #ffffff; color: #000000; font-weight: 600; border: none; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px;" title="Upload PDF, DOCX, PPTX, TXT or scan Photo/Screenshot via OCR">
+                                                <span>Upload File / Photo</span>
+                                            </button>
+                                            <div style="margin-top: 5px; display: flex; justify-content: space-between; align-items: center;">
+                                                <span style="font-size: 0.65rem; color: var(--text-muted);">PDF, DOCX, TXT, MD, CSV, PNG/JPG</span>
+                                                <button type="button" onclick="var b=document.getElementById('vectorKvPasteBox'); b.style.display=(b.style.display==='none'?'block':'none');" style="background: none; border: none; padding: 0; font-size: 0.68rem; color: var(--text-secondary); cursor: pointer; text-decoration: underline;">+ Paste Note</button>
                                             </div>
+
+                                            <!-- Optional Collapsed Quick Note Scratchpad -->
+                                            <div id="vectorKvPasteBox" style="display: none; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-subtle);">
+                                                <input type="text" id="inputVectorKvTitle" placeholder="Note title (optional)" style="width: 100%; margin-bottom: 6px; padding: 5px 8px; font-size: 0.74rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 5px; color: var(--text-primary);">
+                                                <textarea id="inputVectorKvText" rows="3" placeholder="Paste facts or quick notes..." style="width: 100%; margin-bottom: 6px; padding: 5px 8px; font-size: 0.74rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 5px; color: var(--text-primary); resize: vertical;"></textarea>
+                                                <button type="button" id="btnIngestVectorKv" onclick="ingestVectorKvDoc()" class="btn-quiet" style="width: 100%; padding: 5px 8px; font-size: 0.72rem; border-radius: 5px; font-weight: 600;">Save Note to Memory</button>
+                                            </div>
+
                                             <input type="file" id="vectorKvFilePicker" accept=".pdf,.docx,.pptx,.txt,.md,.csv,.json,.png,.jpg,.jpeg,.webp,.bmp" style="display: none;" onclick="this.value=null;" onchange="onVectorKvFilePicked(event)">
                                             <div id="vectorKvPopoverStatus" style="margin-top: 6px; font-size: 0.7rem; color: var(--text-muted); min-height: 14px;"></div>
                                         </div>

@@ -29,6 +29,10 @@ def _bright_white_pixel_count(img: Image.Image) -> int:
 def test_dynamic_island_renderer_states():
     renderer = DynamicIslandRenderer(width=220, height=58)
 
+    warm_st = SphereVisualState(mode="WARMING_UP", mic_active=False)
+    warm_img = renderer.render_frame(warm_st, dt=1 / 30.0)
+    assert _bright_white_pixel_count(warm_img) > 10, "Expected `- -` warming-up eyes"
+
     idle_st = SphereVisualState(mode="IDLE", mic_active=False)
     idle_img = renderer.render_frame(idle_st, dt=1 / 30.0)
     assert idle_img.size == (220, 58)
@@ -43,7 +47,7 @@ def test_dynamic_island_renderer_states():
 
     speak_st = SphereVisualState(mode="SPEAKING", mic_active=True, speech_energy=0.85)
     speak_img = renderer.render_frame(speak_st, dt=1 / 30.0)
-    assert _bright_white_pixel_count(speak_img) > idle_white
+    assert _bright_white_pixel_count(speak_img) > 15
 
     think_st = SphereVisualState(mode="THINKING", mic_active=False, active_tasks_count=1)
     think_img = renderer.render_frame(think_st, dt=1 / 30.0)
@@ -54,11 +58,13 @@ def test_dynamic_island_renderer_states():
     bounds = renderer.get_pill_bounds_px(idle_st)
     assert len(bounds) == 4 and bounds[0] < bounds[2] <= 220 and bounds[1] < bounds[3] <= 58
 
-    # Ensure different states look visually distinct
+    # Ensure different states look visually distinct (WARMING_UP vs IDLE vs LISTENING vs SPEAKING)
     diff_idle_speak = float(np.abs(np.asarray(idle_img, dtype=np.int16) - np.asarray(speak_img, dtype=np.int16)).mean())
+    diff_warm_listen = float(np.abs(np.asarray(warm_img, dtype=np.int16) - np.asarray(listen_img, dtype=np.int16)).mean())
     assert diff_idle_speak > 1.0, f"IDLE vs SPEAKING frames too similar: {diff_idle_speak}"
+    assert diff_warm_listen > 1.0, f"WARMING_UP vs LISTENING frames too similar: {diff_warm_listen}"
 
-    return {"idle": idle_img, "listening": listen_img, "thinking": think_img, "speaking": speak_img, "drop": drop_img}
+    return {"warm": warm_img, "idle": idle_img, "listening": listen_img, "thinking": think_img, "speaking": speak_img, "drop": drop_img}
 
 
 def test_island_chat_drawer_silent_and_drop_routing():
@@ -94,15 +100,20 @@ def test_island_chat_drawer_silent_and_drop_routing():
     drawer.backend_url = "http://127.0.0.1:8001"
     drawer._q = __import__("queue").Queue()
     drawer._visible = False
-    drawer._anchor = (500, 56)
+    drawer._anchor = (500, 4)
     drawer._attached_file = None
     drawer._messages = []
+    drawer._display_count = 0
     drawer._busy = False
     drawer._mic_active = False
+    drawer._mode = "IDLE"
+    drawer.on_expand_change = None
 
     with tempfile.TemporaryDirectory() as tmpdir:
         doc_path = Path(tmpdir) / "meeting_notes.txt"
         doc_path.write_text("Action item 1: ship Dynamic Island.", encoding="utf-8")
+        photo_path = Path(tmpdir) / "snap.png"
+        Image.new("RGBA", (32, 32), (80, 140, 240, 255)).save(photo_path)
         vid_path = Path(tmpdir) / "clip.mp4"
         vid_path.write_bytes(b"fake-mp4")
 
@@ -116,8 +127,17 @@ def test_island_chat_drawer_silent_and_drop_routing():
             assert captured_uploads[0][2] == "meeting_notes.txt"
             assert drawer._attached_file is None
 
+            drawer._process_drops_worker([str(photo_path)])
+            assert len(captured_uploads) == 2
+            assert drawer._attached_file == str(photo_path), "Dropped photo should stay attached for silent visual questions"
+
             drawer._process_drops_worker([str(vid_path)])
             assert drawer._attached_file == str(vid_path)
+
+            events = []
+            while not drawer._q.empty():
+                events.append(drawer._q.get_nowait())
+            assert any(k == "drop_preview" and v.get("kind") == "photo" for k, v in events)
 
             drawer._send_prompt_worker("trim first 10 seconds")
             assert len(captured_payloads) == 1
@@ -158,6 +178,8 @@ def test_live_win32_style_switch_ipc():
 
     env = dict(os.environ)
     env["UNLEASH_HUD_IPC_PORT"] = str(ipc_port)
+    env["UNLEASH_HUD_MUTEX_NAME"] = f"Local\\UnleashTestHUD_{ipc_port}"
+    env["UNLEASH_HUD_WINDOW_CLASS"] = f"UnleashTestHUDWnd_{ipc_port}"
     proc = subprocess.Popen(
         [sys.executable, "backend/scripts/jarvis_desktop_hud.py", "--visible"],
         cwd=str(REPO_ROOT),
@@ -219,11 +241,12 @@ def main():
 
     out_dir = Path(os.getenv("ISLAND_PREVIEW_DIR", "")).expanduser() if os.getenv("ISLAND_PREVIEW_DIR") else None
     if out_dir and out_dir.exists():
-        grid = Image.new("RGBA", (220 * 2 + 12, 58 * 2 + 12), (26, 30, 38, 255))
-        grid.paste(frames["idle"], (4, 4), frames["idle"])
-        grid.paste(frames["listening"], (220 + 8, 4), frames["listening"])
-        grid.paste(frames["thinking"], (4, 58 + 8), frames["thinking"])
-        grid.paste(frames["speaking"], (220 + 8, 58 + 8), frames["speaking"])
+        grid = Image.new("RGBA", (220 * 2 + 12, 58 * 3 + 16), (26, 30, 38, 255))
+        grid.paste(frames["warm"], (4, 4), frames["warm"])
+        grid.paste(frames["idle"], (220 + 8, 4), frames["idle"])
+        grid.paste(frames["listening"], (4, 58 + 8), frames["listening"])
+        grid.paste(frames["thinking"], (220 + 8, 58 + 8), frames["thinking"])
+        grid.paste(frames["speaking"], (4, 58 * 2 + 12), frames["speaking"])
         grid.save(out_dir / "dynamic_island_states_preview.png")
 
     print("DYNAMIC ISLAND HUD VERIFICATION PASSED")

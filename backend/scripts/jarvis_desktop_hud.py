@@ -48,9 +48,9 @@ STATE_FILE = PROJECT_ROOT / "backend" / "data" / "voice_profiles" / "hud_state.j
 HUD_IPC_HOST = "127.0.0.1"
 HUD_IPC_PORT = int(os.getenv("UNLEASH_HUD_IPC_PORT", "48001"))
 
-WINDOW_CLASS = "UnleashGyroSphereHUDWindow"
+WINDOW_CLASS = os.getenv("UNLEASH_HUD_WINDOW_CLASS", "UnleashGyroSphereHUDWindow")
 WINDOW_TITLE = "Unleash Gyro Sphere HUD"
-MUTEX_NAME = "Local\\UnleashAgentGyroSphereHUDMutex"
+MUTEX_NAME = os.getenv("UNLEASH_HUD_MUTEX_NAME", "Local\\UnleashAgentGyroSphereHUDMutex")
 
 # Win32 constants
 WS_POPUP = 0x80000000
@@ -76,6 +76,7 @@ WM_USER_HIDE = WM_APP + 2
 WM_USER_QUIT = WM_APP + 3
 WM_USER_STYLE_ISLAND = WM_APP + 4
 WM_USER_STYLE_SPHERE = WM_APP + 5
+WM_USER_EXPAND_SYNC = WM_APP + 6
 WM_TRAYICON = WM_APP + 10
 
 NIM_ADD = 0x00000000
@@ -527,9 +528,11 @@ class JarvisFloatingHUD:
             backend_url=BACKEND_URL,
             on_toggle_mic=self._drawer_toggle_mic,
             on_open_studio=lambda: threading.Thread(target=self._open_studio_with_autostart, daemon=True).start(),
+            on_expand_change=self._on_drawer_expand_change,
         )
 
         self.visible = False
+        self._drawer_expanded = False
         self._user_visible_want = bool(start_visible)
         self._fullscreen_suppressed = False
         self._start_visible = bool(start_visible)
@@ -588,10 +591,14 @@ class JarvisFloatingHUD:
         self.renderer.trigger_click_impulse()
         self.bridge.toggle_mic_async()
 
+    def _on_drawer_expand_change(self, expanded: bool):
+        if self._hwnd:
+            self.user32.PostMessageW(self._hwnd, WM_USER_EXPAND_SYNC, 1 if expanded else 0, 0)
+
     def _sync_drawer_anchor(self):
         cx = int(self._pos_x + (self.win_w // 2))
-        by = int(self._pos_y + (self.win_h - 6 if self.hud_style == "island" else self.win_h + 6))
-        self.chat_drawer.set_anchor(cx, by)
+        top_y = int(self._pos_y + 4) if self.hud_style == "island" else int(self._pos_y + self.win_h + 6)
+        self.chat_drawer.set_anchor(cx, top_y)
 
     def _is_fullscreen_app_active(self) -> bool:
         """Detects fullscreen video/games on the active monitor so Dynamic Island auto-hides cleanly."""
@@ -806,6 +813,9 @@ class JarvisFloatingHUD:
         self.bridge.maybe_poll_async()
         st = self.bridge.snapshot()
         self.chat_drawer.set_mic_state(bool(st.mic_active))
+        self.chat_drawer.set_visual_mode(st.mode)
+        if self._drawer_expanded and self.hud_style == "island":
+            return
         frame = self.renderer.render_frame(st, dt=dt)
         self._push_frame_to_window(frame)
 
@@ -1225,6 +1235,17 @@ class JarvisFloatingHUD:
             return 0
         if msg == WM_USER_STYLE_SPHERE:
             self.switch_style("sphere")
+            return 0
+        if msg == WM_USER_EXPAND_SYNC:
+            self._drawer_expanded = bool(wparam)
+            if self.hud_style == "island":
+                if self._drawer_expanded:
+                    self.user32.ShowWindow(self._hwnd, SW_HIDE)
+                elif self._user_visible_want and not self._fullscreen_suppressed:
+                    self.visible = True
+                    frame = self.renderer.render_frame(self.bridge.snapshot(), dt=1 / 30.0)
+                    self._push_frame_to_window(frame)
+                    self.user32.ShowWindow(self._hwnd, SW_SHOWNA)
             return 0
         if msg == WM_USER_QUIT:
             self.quit()

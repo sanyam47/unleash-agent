@@ -3,9 +3,10 @@ Dynamic Island HUD Renderer (Optional Pill Mode with Animated White Eyes)
 
 Renders a 2x-supersampled per-pixel RGBA obsidian pill (`PIL.Image`) for `jarvis_desktop_hud.py`:
 - IDLE / Sleep: Slim black notch with gently closed sleeping white eyes (`︶  ︶`) & slow breathing pulse.
+- WARMING_UP: Animated `-  -` horizontal white dash eyes pulsing smoothly until Whisper/VAD calibration completes.
 - LISTENING: Expands smoothly with wide blinking white eyes reactive to live `mic_energy` + emerald dot.
-- THINKING: Eyes scan smoothly left-right with sapphire border shimmer.
-- SPEAKING: Expressive white eyes bounce dynamically with live `speech_energy`.
+- THINKING: Open eyes scan smoothly left-right with sapphire border shimmer.
+- SPEAKING: Expressive upside-down rounded U happy eyes (`◠  ◠`) bouncing dynamically with live `speech_energy`.
 - DROP_FLASH: Crisp emerald highlight when dragging files/photos/videos onto the Island.
 """
 
@@ -139,8 +140,11 @@ class DynamicIslandRenderer:
         # Hairline status rim
         if self._drop_flash > 0.1 or state.mode == "SPEAKING":
             rim_col = (110, 247, 198, 175)
+        elif state.mode == "WARMING_UP":
+            pulse = int(110 + 95 * (0.5 + 0.5 * math.sin(self._phase * 2.8)))
+            rim_col = (56, 189, 248, pulse)
         elif state.mic_active or state.mode == "LISTENING":
-            rim_col = (16, 185, 129, 145)
+            rim_col = (16, 185, 129, 155)
         elif state.mode == "THINKING":
             rim_col = (96, 165, 250, 165)
         else:
@@ -164,7 +168,40 @@ class DynamicIslandRenderer:
 
         blink_scale = 0.18 if self._blink_dur > 0.0 else 1.0
 
-        if is_sleeping and not state.hovered:
+        def _draw_capped_arc(box, start_deg: float, end_deg: float, fill_col, width_px: int):
+            draw.arc(box, start=start_deg, end=end_deg, fill=fill_col, width=width_px)
+            x0, y0, x1, y1 = box
+            rx = (x1 - x0) * 0.5 - width_px * 0.45
+            ry = (y1 - y0) * 0.5 - width_px * 0.45
+            mcx = (x0 + x1) * 0.5
+            mcy = (y0 + y1) * 0.5
+            cap_r = max(1.5, width_px * 0.48)
+            for deg in (start_deg, end_deg):
+                rad = math.radians(deg)
+                px = mcx + rx * math.cos(rad)
+                py = mcy + ry * math.sin(rad)
+                draw.ellipse([px - cap_r, py - cap_r, px + cap_r, py + cap_r], fill=fill_col)
+
+        if state.mode == "WARMING_UP" and not state.mic_active:
+            # Animated `-  -` horizontal dash eyes while models & mic calibrate
+            for idx, sx in enumerate((-eye_sep, eye_sep)):
+                wave = 0.5 + 0.5 * math.sin(self._phase * 3.4 - idx * 1.1)
+                ex = cx + sx
+                dw = int(round(12 + 3 * wave))
+                dh = 3
+                alpha = int(155 + 95 * wave)
+                draw.rounded_rectangle(
+                    [ex - dw, cy - dh, ex + dw, cy + dh],
+                    radius=dh,
+                    fill=(235, 245, 255, alpha),
+                )
+            # Subtle cyan warming dot on left
+            dot_r = 6
+            dx = left + 22
+            dot_a = int(120 + 110 * (0.5 + 0.5 * math.sin(self._phase * 3.4)))
+            draw.ellipse([dx - dot_r, cy - dot_r, dx + dot_r, cy + dot_r], fill=(56, 189, 248, dot_a))
+
+        elif is_sleeping and not state.hovered:
             # Sleeping closed white arcs (gentle breathing)
             breathe = 1.2 * math.sin(self._phase * 1.4)
             arc_w = 15
@@ -172,15 +209,37 @@ class DynamicIslandRenderer:
             for sx in (-eye_sep, eye_sep):
                 ex = cx + sx
                 ey = cy + int(round(breathe))
-                draw.arc(
+                _draw_capped_arc(
                     [ex - arc_w, ey - arc_h, ex + arc_w, ey + arc_h],
-                    start=15,
-                    end=165,
-                    fill=(235, 240, 248, 210),
-                    width=4,
+                    15,
+                    165,
+                    (235, 240, 248, 210),
+                    4,
                 )
+
+        elif state.mode == "SPEAKING" or self._drop_flash > 0.25:
+            # Happy rotated upside-down U-shaped eyes (`◠  ◠`) — smooth rounded arches, not sharp `^`
+            bounce = 5.0 * self._speech_smooth + 2.0 * abs(math.sin(self._phase * 3.6))
+            uw = 16
+            uh = int(round(12 + bounce))
+            y_shift = -int(round(bounce * 0.25)) + 4
+            for sx in (-eye_sep, eye_sep):
+                ex = cx + sx
+                ey = cy + y_shift
+                _draw_capped_arc(
+                    [ex - uw, ey - uh, ex + uw, ey + uh],
+                    192,
+                    348,
+                    (252, 253, 255, 252),
+                    6,
+                )
+            dot_r = 7
+            dx = left + 24
+            dot_a = int(190 + 65 * (0.5 + 0.5 * math.sin(self._phase * 4.0)))
+            draw.ellipse([dx - dot_r, cy - dot_r, dx + dot_r, cy + dot_r], fill=(110, 247, 198, dot_a))
+
         else:
-            # Awake expressive white eyes
+            # Awake open white eyes (LISTENING / THINKING / HOVERED)
             look_x = 0.0
             look_y = 0.0
             eye_w = 13.0 + 2.0 * t
@@ -189,13 +248,6 @@ class DynamicIslandRenderer:
             if state.mode == "THINKING":
                 look_x = 6.5 * math.sin(self._phase * 2.3)
                 eye_h *= 0.85
-            elif state.mode == "WARMING_UP":
-                eye_h *= 0.52
-            elif state.mode == "SPEAKING":
-                bounce = 5.0 * self._speech_smooth + 1.5 * math.sin(self._phase * 3.8)
-                eye_w += 2.2 * self._speech_smooth
-                eye_h += bounce
-                look_y = -1.5 * self._speech_smooth
             elif state.mic_active or state.mode == "LISTENING":
                 mic_boost = 4.2 * self._mic_smooth + 1.2 * math.sin(self._phase * 2.2)
                 eye_w += 1.5 * self._mic_smooth
@@ -213,7 +265,7 @@ class DynamicIslandRenderer:
                 )
 
             # Subtle status dot on left side of pill when Mic ON or Thinking
-            if state.mic_active or state.mode in ("LISTENING", "SPEAKING"):
+            if state.mic_active or state.mode == "LISTENING":
                 dot_r = 7
                 dx = left + 24
                 dot_a = int(190 + 65 * (0.5 + 0.5 * math.sin(self._phase * 3.0)))

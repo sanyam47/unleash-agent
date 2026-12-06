@@ -214,14 +214,14 @@ class DynamicIslandRenderer:
 
             # Subtle status dot on left side of pill when Mic ON or Thinking
             if state.mic_active or state.mode in ("LISTENING", "SPEAKING"):
-                dot_r = 5
-                dx = left + 22
-                dot_a = int(170 + 80 * (0.5 + 0.5 * math.sin(self._phase * 3.0)))
+                dot_r = 7
+                dx = left + 24
+                dot_a = int(190 + 65 * (0.5 + 0.5 * math.sin(self._phase * 3.0)))
                 draw.ellipse([dx - dot_r, cy - dot_r, dx + dot_r, cy + dot_r], fill=(16, 185, 129, dot_a))
             elif state.mode == "THINKING":
-                dot_r = 5
-                dx = left + 22
-                draw.ellipse([dx - dot_r, cy - dot_r, dx + dot_r, cy + dot_r], fill=(96, 165, 250, 230))
+                dot_r = 7
+                dx = left + 24
+                draw.ellipse([dx - dot_r, cy - dot_r, dx + dot_r, cy + dot_r], fill=(96, 165, 250, 235))
 
         resample = getattr(Image, "Resampling", Image).LANCZOS
         return img.resize((self.width, self.height), resample)

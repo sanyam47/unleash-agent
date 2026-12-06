@@ -377,8 +377,8 @@ def _update_mic_energy_from_pcm(pcm_bytes: bytes) -> float:
             return _MIC_ENERGY
         arr = arr - float(np.mean(arr))
         rms = float(np.sqrt(np.mean(arr * arr))) / 32768.0
-        # Map conversational laptop mic RMS (~0.003..0.035) onto crisp [0.0..1.0] so Listening pops clearly
-        instant = max(0.0, min(1.0, (rms - 0.003) / 0.032))
+        # Map quiet-to-normal laptop array mic RMS (~0.0008..0.025) onto crisp [0.0..1.0]
+        instant = max(0.0, min(1.0, (rms - 0.0008) / 0.025))
         if instant >= _MIC_ENERGY:
             _MIC_ENERGY = 0.65 * instant + 0.35 * _MIC_ENERGY
         else:
@@ -693,10 +693,14 @@ def _transcribe_pcm16_samples(pcm_bytes: bytes) -> str:
         samples = cancel_speaker_echo(samples, sample_rate=16000)
     except Exception:
         pass
+    # Fast exit on near-zero digital silence before VAD/Whisper
+    if float(np.max(np.abs(samples))) < 0.0025:
+        return ""
+    # Normalize quiet laptop mic gain before Silero VAD so normal-distance speech isn't dropped
+    samples = _condition_pcm_for_whisper(samples)
     # Reject ambient room hum/noise cleanly via bundled Silero VAD before running Whisper or Cloud STT
     if not has_human_speech(samples):
         return ""
-    samples = _condition_pcm_for_whisper(samples)
 
     # Optional BYOK Cloud STT (Groq / OpenAI / Deepgram) when explicitly chosen and frontier allowed
     try:
@@ -786,14 +790,7 @@ def get_duplex_listener_status() -> Dict[str, Any]:
     thread_alive = bool(_LISTENER_THREAD and _LISTENER_THREAD.is_alive())
     listening_now = bool(_IS_LISTENING and thread_alive)
     current_state = "SPEAKING" if duplex_audio["is_speaking"] else _DUPLEX_STATE
-    actively_capturing = bool(
-        listening_now
-        and (
-            current_state == "LISTENING"
-            or _BRAINSTORM_ACTIVE
-            or time.monotonic() < _FOLLOWUP_LISTEN_UNTIL
-        )
-    )
+    actively_capturing = bool(listening_now and not duplex_audio["is_speaking"])
     return {
         "status": "success",
         "is_listening": listening_now,
@@ -951,7 +948,7 @@ def listen_for_wake_words(
         pass
 
     recognizer = sr.Recognizer()
-    recognizer.energy_threshold = 160
+    recognizer.energy_threshold = 75
     recognizer.dynamic_energy_threshold = True
     recognizer.pause_threshold = 0.85
     recognizer.non_speaking_duration = 0.5
@@ -973,7 +970,7 @@ def listen_for_wake_words(
                 source.stream = _MeteredAudioStream(source.stream)
             try:
                 recognizer.adjust_for_ambient_noise(source, duration=0.35)
-                recognizer.energy_threshold = min(420.0, max(165.0, float(recognizer.energy_threshold)))
+                recognizer.energy_threshold = min(320.0, max(45.0, float(recognizer.energy_threshold)))
                 print(f"[WakeWord]: Mic calibrated (energy_threshold={recognizer.energy_threshold:.1f})")
             except Exception:
                 pass
@@ -1078,7 +1075,7 @@ def listen_for_wake_words(
                 # STANDALONE WAKE-WORD DETECTION PROTOCOL:
                 # ================================================================
                 # Prevent dynamic drift from calibrating threshold above normal speaking volume
-                recognizer.energy_threshold = min(360.0, max(165.0, float(recognizer.energy_threshold)))
+                recognizer.energy_threshold = min(300.0, max(45.0, float(recognizer.energy_threshold)))
                 _DUPLEX_STATE = "LISTENING" if (_BRAINSTORM_ACTIVE or time.monotonic() < _FOLLOWUP_LISTEN_UNTIL) else "IDLE"
                 try:
                     audio = recognizer.listen(source, timeout=2.5, phrase_time_limit=20.0)

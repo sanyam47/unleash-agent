@@ -101,23 +101,6 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
         }
 
-    # Direct meeting / screen summary check before semantic embedding lookup so "screen" can never misroute to lock_workstation
-    if not re.search(r"\block\b", clean) and (
-        re.search(r"\b(?:summar\w*|recap)\b.*\b(?:meeting|call|screen|slides?|session)\b", clean)
-        or re.search(r"\b(?:meeting|call)\b.*\b(?:summar\w*|recap)\b", clean)
-    ):
-        from backend.core.visual_inspector import summarize_meeting_on_screen
-        s_res = summarize_meeting_on_screen(prompt=clean_raw)
-        return {
-            "fast_path": True,
-            "tier": 1,
-            "action": "summarize_meeting",
-            "reply": s_res.get("reply") or "Could not summarize screen content.",
-            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
-            "confidence": 0.95,
-            "data": s_res,
-        }
-
     # Semantic Vector Prototype Classification (~0.5ms disk-cached, ~15-65ms warm, returns None if unavailable)
     words = [w for w in re.findall(r"[a-zA-Z0-9_\.-]+", clean)]
     sem = match_semantic_intent(clean, _FAST_OS_INTENT_PROTOS, min_score=0.56, min_margin=0.07)

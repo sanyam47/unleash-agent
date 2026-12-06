@@ -1119,7 +1119,7 @@ _EXECUTIVE_RESPONSE_JSON_SCHEMA: Dict[str, Any] = {
                 "launch_app", "open_url", "web_lookup", "recall_memory",
                 "brainstorm_start", "brainstorm_end",
                 "system_control", "hardware_telemetry", "desktop_perception",
-                "inspect_screen", "capture_photo", "manage_reminder", "auxiliary_task", "conversational",
+                "inspect_screen", "summarize_meeting", "capture_photo", "manage_reminder", "auxiliary_task", "conversational",
             ],
         },
         "app": {"type": ["string", "null"]},
@@ -2385,6 +2385,16 @@ def _execute_parsed_executive_action(
             "details": insp_res,
         }
 
+    elif action == "summarize_meeting":
+        from backend.core.visual_inspector import summarize_meeting_on_screen
+        sum_res = summarize_meeting_on_screen(prompt=clean)
+        return {
+            "status": "success",
+            "reply": sum_res.get("reply") or reply or "Meeting summary complete.",
+            "action": "summarize_meeting",
+            "details": sum_res,
+        }
+
     elif action == "capture_photo":
         from backend.core.vision_pilot import capture_camera_photo
         cam_res = capture_camera_photo()
@@ -2545,7 +2555,7 @@ def dispatch_semantic_executive_action(
         "Analyze the user's intent from their natural language. You have executive control over desktop apps, browser URLs, live web lookup, system controls, and diagnostics.\n"
         "Output ONLY a valid JSON object matching this exact schema:\n"
         "{\n"
-        '  "action": "launch_app" | "close_app" | "open_url" | "web_lookup" | "recall_memory" | "brainstorm_start" | "brainstorm_end" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "capture_photo" | "manage_reminder" | "auxiliary_task" | "conversational",\n'
+        '  "action": "launch_app" | "close_app" | "open_url" | "web_lookup" | "recall_memory" | "brainstorm_start" | "brainstorm_end" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "summarize_meeting" | "capture_photo" | "manage_reminder" | "auxiliary_task" | "conversational",\n'
         '  "app": string or null (application or process to launch or close),\n'
         '  "url": string or null (full web URL to open visibly in browser),\n'
         '  "query": string or null (search terms for open_url search, web_lookup, or recall_memory),\n'
@@ -2567,6 +2577,7 @@ def dispatch_semantic_executive_action(
         "- ONLY set action='launch_app' when opening or playing something on a local desktop application (not a website or browser).\n"
         "- If user asks which apps, IDE, or dev stack are currently open (NOT RAM, CPU, or battery usage), set action='desktop_perception'. Never put guessed RAM/CPU numbers in 'reply'.\n"
         "- If user asks what is on their screen, to look at the screen, or inspect what is displayed, set action='inspect_screen'.\n"
+        "- If user asks to summarize or recap a meeting, call, slides, or what's happening on screen, set action='summarize_meeting'.\n"
         "- If user asks to take a photo, snap a picture, or capture a webcam photo, set action='capture_photo'.\n"
         "- If user asks to schedule a reminder, check upcoming reminders, or says 'don't remind me again about ...', set action='manage_reminder'.\n"
         "- If user asks to find/read/edit local files or PDFs, read/send an email, inspect error logs and fix code/tests, OR interact inside a website (play a specific video/song, click a result, fill/submit a form, chain actions like 'open X and click Y'), ALWAYS set action='auxiliary_task' (never open_url or recall_memory). Use open_url ONLY for opening a homepage or search page.\n"

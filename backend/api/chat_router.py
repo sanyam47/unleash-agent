@@ -1350,7 +1350,8 @@ def send_chat_message(req: ChatRequest):
                 "eval_tokens": eval_count,
                 "tokens_per_second": tok_per_sec,
                 "total_duration_sec": round(elapsed, 2),
-                "eval_duration_sec": round(eval_duration_ns / 1e9, 2)
+                "eval_duration_sec": round(eval_duration_ns / 1e9, 2),
+                **({"hit": bool(vkv_bridge_res.get("hit", False)), "max_sim": float(vkv_bridge_res.get("max_sim", 0.0) or 0.0)} if vkv_bridge_res else {}),
             }
         }
     except urllib.error.HTTPError as e:

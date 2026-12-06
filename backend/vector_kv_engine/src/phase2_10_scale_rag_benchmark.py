@@ -185,7 +185,13 @@ class IndexedZeroPrefillLLM(ZeroPrefillVectorLLM):
             if not anchors_to_check or (idx in anchor_hits):
                 sal_cov = sum(w for t, w in active_sal.items() if t in slot_toks) / total_sal_w
                 idf_cov = sum(wt for w, wt in idf_weights.items() if w in slot_toks) / total_idf_w
-                sims[idx] = base_sims[idx] + 0.18 * sal_cov + 0.42 * idf_cov - missing_entity_penalty
+                matched_idfs = [wt for w, wt in idf_weights.items() if w in slot_toks]
+                rare_anchor_boost = (
+                    0.16 * min(1.0, max(matched_idfs) / 2.6)
+                    if (matched_idfs and not unknown_named)
+                    else 0.0
+                )
+                sims[idx] = base_sims[idx] + 0.18 * sal_cov + 0.42 * idf_cov + rare_anchor_boost - missing_entity_penalty
 
         pool_k = min(len(self.key_entries), max(top_k * 12, 24))
         top_vals, top_idxs = torch.topk(sims, k=pool_k)

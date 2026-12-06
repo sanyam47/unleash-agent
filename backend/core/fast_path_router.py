@@ -39,7 +39,16 @@ _FAST_OS_INTENT_PROTOS: Dict[str, str] = {
     "volume_down": "Turn down, lower, or decrease speaker audio volume quieter",
     "volume_mute": "Mute, silence, or toggle mute on workstation speakers audio",
     "lock_workstation": "Explicitly lock Windows workstation login password",
-    "summarize_meeting": "Summarize, recap, or inspect the meeting, call, slides, captions, or what is on my screen",
+    "watch_meeting": [
+        "Watch this meeting until it ends",
+        "Start recording and tracking this live call or Google Meet",
+        "Keep an eye on this meeting screen",
+    ],
+    "summarize_meeting": [
+        "Summarize the meeting on my screen",
+        "Stop watching and recap who said what in the meeting",
+        "Give me a summary of the current call or slides",
+    ],
     "battery_check": "Check laptop battery percentage, power status, and AC charging level",
     "ram_telemetry": "Check RAM memory usage, utilization percentage, and top memory processes",
     "hardware_telemetry": "Check CPU load, system hardware thermals, GPU temperature, and diagnostics",
@@ -143,9 +152,22 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
             "data": {"current_time": time_str, "current_date": date_str, "timestamp": time.time()},
         }
 
+    if intent_name == "watch_meeting":
+        from backend.core.meeting_watcher import start_meeting_watch
+        w_res = start_meeting_watch(prompt=clean_raw)
+        return {
+            "fast_path": True,
+            "tier": 1,
+            "action": "watch_meeting",
+            "reply": w_res.get("reply") or "Watching your meeting now.",
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+            "confidence": confidence,
+            "data": w_res,
+        }
+
     if intent_name == "summarize_meeting":
-        from backend.core.visual_inspector import summarize_meeting_on_screen
-        s_res = summarize_meeting_on_screen(prompt=clean_raw)
+        from backend.core.meeting_watcher import stop_and_summarize_meeting
+        s_res = stop_and_summarize_meeting(prompt=clean_raw)
         return {
             "fast_path": True,
             "tier": 1,

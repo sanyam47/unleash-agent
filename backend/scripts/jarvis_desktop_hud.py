@@ -334,6 +334,7 @@ class BackendBridge:
         self._standalone_listener_active = False
         self._standalone_booting = False
         self._quitting = False
+        self._pending_meeting_summaries: list[str] = []
 
     def snapshot(self) -> SphereVisualState:
         with self._state_lock:
@@ -414,6 +415,8 @@ class BackendBridge:
                 self._visual_state.mic_energy = mic_e
                 self._visual_state.active_tasks_count = int(data.get("active_tasks_count", 0) or 0)
                 self._visual_state.task_progress = float(data.get("top_task_progress", 0.0) or 0.0)
+                if data.get("pending_meeting_summary"):
+                    self._pending_meeting_summaries.append(str(data["pending_meeting_summary"]))
         return self.snapshot()
 
     def maybe_poll_async(self):
@@ -474,6 +477,12 @@ class BackendBridge:
         except Exception:
             pass
         top = active_tasks[0] if active_tasks else None
+        pending_ms = None
+        try:
+            from backend.core.meeting_watcher import pop_completed_meeting_summary
+            pending_ms = pop_completed_meeting_summary()
+        except Exception:
+            pass
         return {
             "mic_active": mic_active,
             "is_listening": bool(duplex.get("is_listening", False)),
@@ -483,6 +492,7 @@ class BackendBridge:
             "mic_energy": float(duplex.get("mic_energy", 0.0) or 0.0),
             "active_tasks_count": len(active_tasks),
             "top_task_progress": float(top.get("progress", 0.0)) if top else 0.0,
+            "pending_meeting_summary": pending_ms,
         }
 
     def toggle_mic_async(self) -> bool:
@@ -847,6 +857,13 @@ class JarvisFloatingHUD:
 
         self.bridge.maybe_poll_async()
         st = self.bridge.snapshot()
+        with self.bridge._state_lock:
+            auto_summaries = list(self.bridge._pending_meeting_summaries)
+            self.bridge._pending_meeting_summaries.clear()
+        for ms in auto_summaries:
+            self._sync_drawer_anchor()
+            self.chat_drawer.show()
+            self.chat_drawer._append_msg("assistant", ms)
         self.chat_drawer.set_mic_state(bool(st.mic_active))
         self.chat_drawer.set_visual_mode(st.mode)
         if self._drawer_expanded and self.hud_style == "island":

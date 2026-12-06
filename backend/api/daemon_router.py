@@ -101,6 +101,14 @@ def get_hud_state_endpoint() -> Dict[str, Any]:
             hud_running = bool(ctypes.windll.user32.FindWindowW("UnleashGyroSphereHUDWindow", "Unleash Gyro Sphere HUD"))
         except Exception:
             pass
+    try:
+        from backend.core.meeting_watcher import get_meeting_watch_status, pop_completed_meeting_summary
+        mw_stat = get_meeting_watch_status()
+        pending_ms = pop_completed_meeting_summary()
+    except Exception:
+        mw_stat = {"active": False}
+        pending_ms = None
+
     return {
         "status": "success",
         "hud_running": hud_running,
@@ -116,6 +124,8 @@ def get_hud_state_endpoint() -> Dict[str, Any]:
         "active_tasks_count": len(active_tasks),
         "top_task_progress": float(top_task.get("progress", 0.0)) if top_task else 0.0,
         "top_task_title": str(top_task.get("title", "")) if top_task else "",
+        "meeting_watching": bool(mw_stat.get("active", False)),
+        "pending_meeting_summary": pending_ms,
     }
 
 

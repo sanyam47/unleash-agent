@@ -97,6 +97,11 @@ def is_frontier_mode() -> bool:
     return get_privacy_mode() == "frontier"
 
 
+def is_frontier_allowed() -> bool:
+    """True whenever cloud/frontier inference is permitted by the active privacy mode."""
+    return not is_air_gapped() and bool(get_privacy_status().get("cloud_llm_allowed", False))
+
+
 def get_privacy_status() -> Dict[str, Any]:
     """Returns current privacy mode along with capability enforcement flags."""
     mode = get_privacy_mode()

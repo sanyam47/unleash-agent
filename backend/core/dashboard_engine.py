@@ -22,6 +22,37 @@ DASHBOARD_DIR = Path(__file__).resolve().parent.parent / "data" / "dashboards"
 DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def _sanitize_freeform_html(raw_html: Any, strip_external: bool = True) -> Optional[str]:
+    """Validates freeform HTML output and strips external CDN links so it runs cleanly offline."""
+    if not isinstance(raw_html, str):
+        return None
+    txt = raw_html.strip()
+    if len(txt) < 60:
+        return None
+    low = txt.lower()
+    if not any(tag in low for tag in ("<html", "<body", "<div", "<section", "<main", "<svg", "<style")):
+        return None
+    # Guard against truncated scripts or broken half-written tags
+    if low.count("<script") > low.count("</script>"):
+        return None
+    if low.count("<style") > low.count("</style>"):
+        return None
+    if strip_external:
+        txt = re.sub(
+            r'<script[^>]+src\s*=\s*["\']https?://[^"\']+["\'][^>]*>\s*</script>',
+            "",
+            txt,
+            flags=re.IGNORECASE,
+        )
+        txt = re.sub(
+            r'<link[^>]+href\s*=\s*["\']https?://[^"\']+["\'][^>]*/?>',
+            "",
+            txt,
+            flags=re.IGNORECASE,
+        )
+    return txt.strip()[:250_000]
+
+
 def _normalize_dashboard_spec(raw: Dict[str, Any]) -> Dict[str, Any]:
     """Sanitizes and normalizes any partial/complete LLM dashboard spec cleanly."""
     if not isinstance(raw, dict):
@@ -94,18 +125,25 @@ def _normalize_dashboard_spec(raw: Dict[str, Any]) -> Dict[str, Any]:
                     "type": str(lk.get("type") or "ref")[:20],
                 })
 
-    return {
+    custom_html = _sanitize_freeform_html(raw.get("custom_html") or raw.get("html") or "")
+    mode = "freeform_html" if custom_html else "structured"
+
+    out: Dict[str, Any] = {
         "id": dash_id,
         "created_at": raw.get("created_at") or time.time(),
         "title": title,
         "subtitle": subtitle,
         "category": category,
+        "mode": mode,
         "metrics": metrics,
         "charts": charts,
         "cards": cards,
         "steps": steps,
         "links": links,
     }
+    if custom_html:
+        out["custom_html"] = custom_html
+    return out
 
 
 def save_dashboard_spec(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
@@ -140,10 +178,20 @@ def get_dashboard_spec(dash_id: str) -> Optional[Dict[str, Any]]:
 
 def extract_dashboard_from_text(text: str) -> Tuple[str, Optional[Dict[str, Any]]]:
     """
-    Extracts an LLM-emitted ```dashboard { ... } ``` block from prose reply.
+    Extracts an LLM-emitted ```dashboard { ... } ``` or ```dashboard-html ... ``` block from prose reply.
     Returns `(cleaned_reply_text, parsed_dashboard_dict_or_None)`.
     """
     raw = text or ""
+    html_pattern = re.compile(r"```dashboard-html\s*([\s\S]*?)```", re.IGNORECASE)
+    html_match = html_pattern.search(raw)
+    if html_match:
+        clean_html = _sanitize_freeform_html(html_match.group(1))
+        if clean_html:
+            cleaned = (raw[:html_match.start()] + raw[html_match.end():]).strip()
+            title_match = re.search(r"<title[^>]*>(.*?)</title>", clean_html, re.IGNORECASE | re.DOTALL)
+            t_str = html.unescape(title_match.group(1).strip()) if title_match else "Interactive AI Canvas"
+            return cleaned, {"title": t_str[:140], "category": "interactive", "custom_html": clean_html}
+
     pattern = re.compile(r"```dashboard\s*([\s\S]*?)```", re.IGNORECASE)
     match = pattern.search(raw)
     if not match:
@@ -163,7 +211,9 @@ def extract_dashboard_from_text(text: str) -> Tuple[str, Optional[Dict[str, Any]
             except Exception:
                 parsed = None
 
-    if not isinstance(parsed, dict) or not any(k in parsed for k in ("title", "cards", "metrics", "charts", "steps")):
+    if not isinstance(parsed, dict) or not any(
+        k in parsed for k in ("title", "cards", "metrics", "charts", "steps", "html", "custom_html")
+    ):
         return raw, None
 
     cleaned = (raw[:match.start()] + raw[match.end():]).strip()
@@ -272,8 +322,66 @@ def _parse_json_lenient(raw_text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _extract_freeform_payload(raw_out: str, fallback_title: str) -> Optional[Dict[str, Any]]:
+    """Extracts either JSON {title, html} or raw HTML/fragment from a capable model response."""
+    txt = (raw_out or "").strip()
+    if not txt:
+        return None
+    parsed = _parse_json_lenient(txt)
+    if isinstance(parsed, dict):
+        html_blob = _sanitize_freeform_html(parsed.get("html") or parsed.get("custom_html"))
+        if html_blob:
+            return {
+                "title": str(parsed.get("title") or fallback_title)[:140],
+                "subtitle": str(parsed.get("subtitle") or "Interactive AI Canvas")[:220],
+                "category": str(parsed.get("category") or "interactive")[:32],
+                "custom_html": html_blob,
+            }
+    fence = re.search(r"```(?:html|dashboard-html)?\s*([\s\S]*?)```", txt, re.IGNORECASE)
+    html_candidate = fence.group(1).strip() if fence else txt
+    clean_html = _sanitize_freeform_html(html_candidate)
+    if clean_html:
+        title_match = re.search(r"<title[^>]*>(.*?)</title>", clean_html, re.IGNORECASE | re.DOTALL)
+        t_str = html.unescape(title_match.group(1).strip()) if title_match else fallback_title
+        return {
+            "title": str(t_str)[:140],
+            "subtitle": "Interactive Freeform Canvas",
+            "category": "interactive",
+            "custom_html": clean_html,
+        }
+    return None
+
+
+def _can_model_use_freeform(model_name: Optional[str]) -> Dict[str, Any]:
+    """Queries adaptive_tier.resolve_dashboard_generation_mode cleanly with safe fallback."""
+    try:
+        from backend.core.adaptive_tier import resolve_dashboard_generation_mode
+        return resolve_dashboard_generation_mode(model_name=model_name)
+    except Exception:
+        return {"mode": "structured", "reason": "Adaptive tier unavailable"}
+
+
 def generate_dashboard_for_topic(prompt: str, model: Optional[str] = None) -> Dict[str, Any]:
-    """Generates and saves a rich multi-panel study/research dashboard spec using the active LLM."""
+    """
+    Capability-aware dashboard generator:
+    - Capable Frontier / >=14B models get full freeform single-file HTML/CSS/JS freedom
+      (custom diagrams, interactive quizzes/flashcards, comparison tables, charts, simulations),
+      with automatic fallback to structured JSON if validation fails.
+    - Compact/Edge local models (<=8B) use the fast structured Obsidian JSON schema.
+    """
+    freeform_prompt = (
+        "Design a custom, visually polished, interactive single-file HTML5 dashboard specifically tailored "
+        "to the user's request. You have FULL layout freedom: choose whatever visual components serve the "
+        "topic best (interactive SVG architecture/flow diagrams, comparison tables, clickable tabs, "
+        "flashcards or self-check quizzes, live calculators/sliders, bar/line SVG charts, or structured cards).\n"
+        "Requirements:\n"
+        "- Completely self-contained zero-CDN HTML (inline <style> and vanilla <script> only — no external links).\n"
+        "- Dark Obsidian palette (#090a0d background, #11131a surface cards, #232836 borders, #10b981 emerald & #60a5fa blue accents), responsive layout, readable typography.\n"
+        "- Include a small 'Print / Save PDF' button in the header.\n"
+        "- Output ONLY valid JSON: "
+        '{"title": str, "subtitle": str, "category": str, "html": "<!doctype html>..."}\n'
+    )
+
     sys_prompt = (
         "Generate an interactive multi-panel Study & Research Dashboard JSON for the user's topic. "
         "Output ONLY compact valid JSON with keys:\n"
@@ -289,14 +397,30 @@ def generate_dashboard_for_topic(prompt: str, model: Optional[str] = None) -> Di
 
     spec_dict: Optional[Dict[str, Any]] = None
     try:
-        from backend.core.privacy_mode import is_frontier_allowed
-        if is_frontier_allowed():
+        from backend.core.privacy_mode import is_frontier_allowed, is_frontier_mode
+        req_m = (model or "").strip()
+        is_req_cloud = False
+        try:
+            from backend.core.cloud_llm_client import is_cloud_model
+            is_req_cloud = bool(is_cloud_model(req_m)) or any(t in req_m.lower() for t in ("gemini", "claude", "gpt-"))
+        except Exception:
+            is_req_cloud = any(t in req_m.lower() for t in ("gemini", "claude", "gpt-"))
+
+        should_try_gemini = is_frontier_allowed() and (is_frontier_mode() or not req_m or is_req_cloud)
+        if should_try_gemini:
             from backend.core.gemini_client import gemini_available, _call_gemini
             if gemini_available():
-                out = _call_gemini(f"{sys_prompt}\n\nTopic / Request: {prompt}")
-                parsed = _parse_json_lenient(out)
-                if isinstance(parsed, dict) and (parsed.get("cards") or parsed.get("metrics") or parsed.get("steps")):
-                    spec_dict = parsed
+                dash_gate = _can_model_use_freeform(req_m or "gemini-2.5-flash")
+                if dash_gate.get("mode") == "freeform_html":
+                    out = _call_gemini(f"{freeform_prompt}\nUser Request: {prompt}")
+                    ff = _extract_freeform_payload(out, fallback_title=prompt[:80])
+                    if ff:
+                        spec_dict = ff
+                if spec_dict is None:
+                    out = _call_gemini(f"{sys_prompt}\n\nTopic / Request: {prompt}")
+                    parsed = _parse_json_lenient(out)
+                    if isinstance(parsed, dict) and (parsed.get("cards") or parsed.get("metrics") or parsed.get("steps")):
+                        spec_dict = parsed
     except Exception:
         spec_dict = None
 
@@ -305,30 +429,61 @@ def generate_dashboard_for_topic(prompt: str, model: Optional[str] = None) -> Di
             from backend.core.paths import get_ollama_base_url
             base_url = get_ollama_base_url()
             target_m = _resolve_dashboard_model(base_url, requested_model=model)
-            body = json.dumps({
-                "model": target_m,
-                "messages": [
-                    {"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": prompt},
-                ],
-                "stream": False,
-                "format": "json",
-                "keep_alive": "10m",
-                "options": {"temperature": 0.2, "num_predict": 1200, "repeat_penalty": 1.12},
-            }).encode("utf-8")
-            req = urllib.request.Request(
-                f"{base_url}/api/chat",
-                data=body,
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            dash_gate = _can_model_use_freeform(target_m)
             dash_timeout = float(os.environ.get("UNLEASH_DASHBOARD_TIMEOUT_SEC", "90.0"))
-            with urllib.request.urlopen(req, timeout=dash_timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                txt = (data.get("message") or {}).get("content", "")
-                parsed = _parse_json_lenient(txt)
-                if isinstance(parsed, dict) and (parsed.get("cards") or parsed.get("metrics") or parsed.get("steps")):
-                    spec_dict = parsed
+
+            if dash_gate.get("mode") == "freeform_html":
+                try:
+                    ff_body = json.dumps({
+                        "model": target_m,
+                        "messages": [
+                            {"role": "system", "content": freeform_prompt},
+                            {"role": "user", "content": prompt},
+                        ],
+                        "stream": False,
+                        "format": "json",
+                        "keep_alive": "10m",
+                        "options": {"temperature": 0.3, "num_predict": 2600, "repeat_penalty": 1.08},
+                    }).encode("utf-8")
+                    ff_req = urllib.request.Request(
+                        f"{base_url}/api/chat",
+                        data=ff_body,
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(ff_req, timeout=max(dash_timeout, 120.0)) as ff_resp:
+                        ff_data = json.loads(ff_resp.read().decode("utf-8"))
+                        ff_txt = (ff_data.get("message") or {}).get("content", "")
+                        ff_parsed = _extract_freeform_payload(ff_txt, fallback_title=prompt[:80])
+                        if ff_parsed:
+                            spec_dict = ff_parsed
+                except Exception:
+                    spec_dict = None
+
+            if spec_dict is None:
+                body = json.dumps({
+                    "model": target_m,
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": prompt},
+                    ],
+                    "stream": False,
+                    "format": "json",
+                    "keep_alive": "10m",
+                    "options": {"temperature": 0.2, "num_predict": 1200, "repeat_penalty": 1.12},
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    f"{base_url}/api/chat",
+                    data=body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=dash_timeout) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    txt = (data.get("message") or {}).get("content", "")
+                    parsed = _parse_json_lenient(txt)
+                    if isinstance(parsed, dict) and (parsed.get("cards") or parsed.get("metrics") or parsed.get("steps")):
+                        spec_dict = parsed
         except Exception:
             pass
 
@@ -346,7 +501,23 @@ def generate_dashboard_for_topic(prompt: str, model: Optional[str] = None) -> Di
 
 
 def render_dashboard_html(spec: Dict[str, Any]) -> str:
-    """Renders a standalone self-contained dark Obsidian multi-panel HTML canvas (zero external CDNs)."""
+    """Renders either a capable model's bespoke freeform HTML canvas or the dark Obsidian structured canvas."""
+    custom_html = spec.get("custom_html")
+    if isinstance(custom_html, str) and custom_html.strip():
+        clean = _sanitize_freeform_html(custom_html)
+        if clean:
+            low = clean.lower()
+            if "<html" in low or "<!doctype" in low:
+                return clean
+            title_esc = html.escape(str(spec.get("title") or "Interactive Canvas"))
+            return (
+                f'<!doctype html><html lang="en"><head><meta charset="utf-8"/>'
+                f'<meta name="viewport" content="width=device-width,initial-scale=1"/>'
+                f'<title>{title_esc} — Unleash Canvas</title>'
+                f'<style>body{{margin:0;padding:24px;background:#090a0d;color:#f1f5f9;font-family:Segoe UI,Inter,system-ui,sans-serif;}}</style>'
+                f'</head><body>{clean}</body></html>'
+            )
+
     title = html.escape(str(spec.get("title") or "Interactive Canvas"))
     subtitle = html.escape(str(spec.get("subtitle") or ""))
     cat = html.escape(str(spec.get("category") or "study").upper())

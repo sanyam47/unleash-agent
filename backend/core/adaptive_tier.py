@@ -166,6 +166,13 @@ def probe_active_compute_tier(model_name: Optional[str] = None, user_override: O
         profile["param_profile"] = get_model_parameter_profile(model_name)
     except Exception:
         pass
+    try:
+        profile["dashboard_profile"] = resolve_dashboard_generation_mode(
+            model_name=model_name,
+            tier_profile=profile,
+        )
+    except Exception:
+        profile["dashboard_profile"] = {"mode": "structured", "reason": "Default structured fallback"}
     return profile
 
 
@@ -697,6 +704,62 @@ def get_model_parameter_profile(model_name: Optional[str], ollama_url: Optional[
     }
     _PARAM_PROFILE_CACHE[cache_key] = (now, profile)
     return profile
+
+
+def resolve_dashboard_generation_mode(
+    model_name: Optional[str] = None,
+    ollama_url: Optional[str] = None,
+    tier_profile: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Decides whether a model gets full freeform HTML/CSS/JS dashboard freedom ('freeform_html')
+    or stays on the safe schema-driven dark Obsidian template ('structured').
+    """
+    env_flag = (os.environ.get("UNLEASH_FREEFORM_DASHBOARD") or "").strip().lower()
+    if env_flag in ("1", "true", "yes"):
+        return {"mode": "freeform_html", "reason": "Forced via UNLEASH_FREEFORM_DASHBOARD"}
+    if env_flag in ("0", "false", "no"):
+        return {"mode": "structured", "reason": "Forced structured via UNLEASH_FREEFORM_DASHBOARD=0"}
+
+    prof = tier_profile or {}
+    param_prof = prof.get("param_profile") or get_model_parameter_profile(model_name, ollama_url=ollama_url)
+    param_b = param_prof.get("param_billions")
+    param_tier = str(param_prof.get("param_tier") or "balanced").lower()
+    is_cloud_model_flag = bool(param_prof.get("is_cloud"))
+    low_m = (model_name or "").strip().lower()
+
+    privacy_mode = str(prof.get("privacy_mode") or "").lower()
+    if not privacy_mode:
+        try:
+            from backend.core.privacy_mode import get_privacy_mode
+            privacy_mode = get_privacy_mode()
+        except Exception:
+            privacy_mode = "hybrid"
+
+    exec_tier = str(prof.get("tier") or "")
+    if not exec_tier and (
+        (is_cloud_model_flag and any(tok in low_m for tok in (":free", "/free", "-free")))
+        or low_m.startswith("cloud:groq:")
+    ):
+        exec_tier = ExecutionTier.CLOUD_METERED
+
+    # Guard against tiny compact/vision/embedding weights regardless of GPU VRAM
+    if any(tok in low_m for tok in ("qlora", "moondream", "embed")):
+        return {"mode": "structured", "param_tier": param_tier, "param_billions": param_b, "reason": "Compact/specialized model uses structured template"}
+
+    if privacy_mode == "air_gapped" and is_cloud_model_flag:
+        return {"mode": "structured", "param_tier": param_tier, "param_billions": param_b, "reason": "Air-gapped mode blocks cloud models"}
+
+    if exec_tier == ExecutionTier.CLOUD_METERED:
+        return {"mode": "structured", "param_tier": param_tier, "param_billions": param_b, "reason": "Metered free cloud uses token-lean structured template"}
+
+    if is_cloud_model_flag and param_tier == "frontier":
+        return {"mode": "freeform_html", "param_tier": param_tier, "param_billions": param_b, "reason": "Capable cloud frontier model granted freeform HTML/CSS/JS freedom"}
+
+    if param_b is not None and float(param_b) >= 14.0:
+        return {"mode": "freeform_html", "param_tier": param_tier, "param_billions": param_b, "reason": f"Local {param_b:g}B model >= 14B granted freeform HTML freedom"}
+
+    return {"mode": "structured", "param_tier": param_tier, "param_billions": param_b, "reason": "Compact/edge model (<=8B or unknown) stays on structured template"}
 
 
 def resolve_ollama_num_ctx(

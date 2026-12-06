@@ -111,10 +111,59 @@ def test_dashboard_extraction_api_and_tool_dispatch():
     assert r_html.status_code == 200 and "Transformer Attention Study Canvas" in r_html.text
 
 
+def test_capability_harness_freeform_vs_structured():
+    from backend.core.adaptive_tier import resolve_dashboard_generation_mode
+    from backend.core.dashboard_engine import _sanitize_freeform_html, generate_dashboard_for_topic
+
+    with patch("backend.core.privacy_mode.get_privacy_mode", return_value="hybrid"):
+        assert resolve_dashboard_generation_mode("gemini-2.5-flash")["mode"] == "freeform_html"
+        assert resolve_dashboard_generation_mode("cloud:groq:llama-3.3-70b-versatile")["mode"] == "structured"
+        assert resolve_dashboard_generation_mode("qwen2.5:14b")["mode"] == "freeform_html"
+        assert resolve_dashboard_generation_mode("jarvis-qlora:latest")["mode"] == "structured"
+        assert resolve_dashboard_generation_mode("mistral:7b")["mode"] == "structured"
+
+    with patch("backend.core.privacy_mode.get_privacy_mode", return_value="air_gapped"):
+        assert resolve_dashboard_generation_mode("gemini-2.5-flash")["mode"] == "structured"
+        assert resolve_dashboard_generation_mode("qwen2.5:32b")["mode"] == "freeform_html"
+
+    # External CDN script must be stripped while valid inline script stays
+    dirty_html = (
+        '<!doctype html><html><head><title>Algo Lab</title>'
+        '<script src="https://cdn.example.com/chart.js"></script>'
+        '<style>body{background:#090a0d;color:#fff;}</style></head>'
+        '<body><div id="app">Interactive Graph</div><script>window._ok=1;</script></body></html>'
+    )
+    sanitized = _sanitize_freeform_html(dirty_html)
+    assert sanitized and "cdn.example.com" not in sanitized and "window._ok=1" in sanitized
+
+    # Truncated <script> must be rejected
+    assert _sanitize_freeform_html("<html><body><script>const x = 1;") is None
+
+    # Capable model produces freeform HTML dashboard; broken HTML falls back cleanly to structured JSON
+    with patch("backend.core.privacy_mode.is_frontier_allowed", return_value=True), \
+         patch("backend.core.privacy_mode.get_privacy_mode", return_value="hybrid"), \
+         patch("backend.core.gemini_client.gemini_available", return_value=True), \
+         patch("backend.core.gemini_client._call_gemini", return_value='{"title":"Attention SVG Simulator","subtitle":"Freeform Interactive UI","category":"study","html":' + __import__("json").dumps(dirty_html) + '}'):
+        ff_dash = generate_dashboard_for_topic("interactive attention visualizer")
+        assert ff_dash["mode"] == "freeform_html"
+        assert "Interactive Graph" in render_dashboard_html(ff_dash)
+
+    with patch("backend.core.privacy_mode.is_frontier_allowed", return_value=True), \
+         patch("backend.core.privacy_mode.get_privacy_mode", return_value="hybrid"), \
+         patch("backend.core.gemini_client.gemini_available", return_value=True), \
+         patch("backend.core.gemini_client._call_gemini", side_effect=[
+             "<html><body><script>broken truncated",
+             '{"title":"Fallback Study Canvas","subtitle":"Structured","category":"study","cards":[{"title":"Core Idea","badge":"Fallback","body":"Recovered cleanly","bullets":["Step 1"]}]}',
+         ]):
+        fb_dash = generate_dashboard_for_topic("test fallback on broken freeform")
+        assert fb_dash["mode"] == "structured" and fb_dash["title"] == "Fallback Study Canvas"
+
+
 def main():
     test_agent_tools_expose_webcam_and_dashboard()
     test_webcam_vision_qa_and_semantic_route()
     test_dashboard_extraction_api_and_tool_dispatch()
+    test_capability_harness_freeform_vs_structured()
     print("WEBCAM VISION & DASHBOARD CANVAS VERIFICATION PASSED")
 
 

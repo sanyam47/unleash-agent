@@ -1762,7 +1762,8 @@ AGENT_TOOLS_SCHEMA = [
             "metrics": "Optional list of {label, value, note} KPI cards",
             "charts": "Optional list of {title, type: 'bar'|'progress', labels: [...], values: [...], unit}",
             "cards": "Optional list of {title, badge, body, bullets: [...]} flashcards/panels",
-            "steps": "Optional list of {step, detail} visual roadmap stages"
+            "steps": "Optional list of {step, detail} visual roadmap stages",
+            "custom_html": "Optional bespoke zero-CDN single-file HTML/CSS/JS interactive dashboard (only for Frontier or >=14B models; smaller models use metrics/charts/cards/steps)"
         }
     },
     {

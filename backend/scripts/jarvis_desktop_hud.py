@@ -39,6 +39,8 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.core.gyro_sphere_renderer import GyroSphereRenderer, SphereVisualState
+from backend.core.dynamic_island_renderer import DynamicIslandRenderer
+from backend.scripts.island_chat_drawer import IslandChatDrawer
 
 
 BACKEND_URL = os.getenv("UNLEASH_HUD_BACKEND_URL", "http://127.0.0.1:8001").rstrip("/")
@@ -65,12 +67,15 @@ WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 WM_RBUTTONUP = 0x0205
+WM_DROPFILES = 0x0233
 WM_MOUSELEAVE = 0x02A3
 WM_HOTKEY = 0x0312
 WM_APP = 0x8000
 WM_USER_SHOW = WM_APP + 1
 WM_USER_HIDE = WM_APP + 2
 WM_USER_QUIT = WM_APP + 3
+WM_USER_STYLE_ISLAND = WM_APP + 4
+WM_USER_STYLE_SPHERE = WM_APP + 5
 WM_TRAYICON = WM_APP + 10
 
 NIM_ADD = 0x00000000
@@ -114,8 +119,11 @@ MENU_OPEN_STUDIO = 1003
 MENU_HIDE = 1004
 MENU_QUIT = 1005
 MENU_QUIT_APP = 1006
+MENU_SWITCH_STYLE = 1007
+MENU_TOGGLE_CHAT = 1008
 
 TIMER_FRAME_ID = 1
+TIMER_FULLSCREEN_ID = 2
 FRAME_INTERVAL_MS = 33  # ~30 FPS when visible; stopped completely when hidden
 
 
@@ -274,18 +282,26 @@ def save_hud_prefs(updates: Dict[str, Any]) -> Dict[str, Any]:
         return {}
 
 
-def rgba_to_premultiplied_bgra(img: Image.Image, hit_radius_px: int = 38) -> bytes:
+def rgba_to_premultiplied_bgra(
+    img: Image.Image,
+    hit_radius_px: int = 38,
+    hit_rect: Optional[Tuple[int, int, int, int]] = None,
+) -> bytes:
     """
     Converts an RGBA PIL Image to Windows premultiplied BGRA DIB bytes.
-    Also enforces tiny alpha >= 2 within `hit_radius_px` so clicks inside open gaps
-    between orbital rings still hit the floating sphere cleanly without visible background box.
+    Enforces tiny alpha >= 2 within `hit_rect` (Dynamic Island pill) or `hit_radius_px`
+    (Gyro Sphere) so clicks & drops hit cleanly without visible background boxes.
     """
     arr = np.array(img.convert("RGBA"), dtype=np.uint8)
     h, w, _ = arr.shape
-    cx, cy = (w - 1) / 2.0, (h - 1) / 2.0
     yy, xx = np.mgrid[0:h, 0:w]
-    dist_sq = (xx - cx) ** 2 + (yy - cy) ** 2
-    inside_hit = (dist_sq <= (hit_radius_px ** 2)) & (arr[:, :, 3] < 2)
+    if hit_rect is not None:
+        l, t, r, b = hit_rect
+        inside_hit = (xx >= l) & (xx <= r) & (yy >= t) & (yy <= b) & (arr[:, :, 3] < 2)
+    else:
+        cx, cy = (w - 1) / 2.0, (h - 1) / 2.0
+        dist_sq = (xx - cx) ** 2 + (yy - cy) ** 2
+        inside_hit = (dist_sq <= (hit_radius_px ** 2)) & (arr[:, :, 3] < 2)
     arr[inside_hit, 3] = 2
 
     a = arr[:, :, 3:4].astype(np.uint16)
@@ -499,10 +515,23 @@ class JarvisFloatingHUD:
         self.render_size = int(size)
         self.scale = self._get_dpi_scale()
         self.win_size = max(96, min(148, int(round(96 * self.scale))))
-        self.renderer = GyroSphereRenderer(size=self.render_size)
+        prefs = load_hud_prefs()
+        self.hud_style = str(prefs.get("hud_style") or "sphere").strip().lower()
+        if self.hud_style not in ("sphere", "island"):
+            self.hud_style = "sphere"
+
+        self.win_w, self.win_h = self._dimensions_for_style(self.hud_style)
+        self.renderer = self._build_renderer(self.hud_style)
         self.bridge = BackendBridge()
+        self.chat_drawer = IslandChatDrawer(
+            backend_url=BACKEND_URL,
+            on_toggle_mic=self._drawer_toggle_mic,
+            on_open_studio=lambda: threading.Thread(target=self._open_studio_with_autostart, daemon=True).start(),
+        )
 
         self.visible = False
+        self._user_visible_want = bool(start_visible)
+        self._fullscreen_suppressed = False
         self._start_visible = bool(start_visible)
         self._hwnd: Optional[wintypes.HWND] = None
         self._last_frame_t = time.monotonic()
@@ -513,7 +542,7 @@ class JarvisFloatingHUD:
         self._down_cursor = (0, 0)
         self._down_win_pos = (0, 0)
         self._tracking_hover = False
-        self._pos_x, self._pos_y = self._initial_position()
+        self._pos_x, self._pos_y = self._initial_position(self.hud_style)
 
         # Keep WNDPROC reference alive so GC never frees callback
         self._wndproc_ref = WNDPROC(self._wnd_proc)
@@ -543,7 +572,85 @@ class JarvisFloatingHUD:
         except Exception:
             return 1.0
 
-    def _initial_position(self) -> Tuple[int, int]:
+    def _dimensions_for_style(self, style: str) -> Tuple[int, int]:
+        if style == "island":
+            w = max(210, min(320, int(round(220 * self.scale))))
+            h = max(54, min(88, int(round(58 * self.scale))))
+            return w, h
+        return self.win_size, self.win_size
+
+    def _build_renderer(self, style: str):
+        if style == "island":
+            return DynamicIslandRenderer(width=self.win_w, height=self.win_h)
+        return GyroSphereRenderer(size=self.render_size)
+
+    def _drawer_toggle_mic(self):
+        self.renderer.trigger_click_impulse()
+        self.bridge.toggle_mic_async()
+
+    def _sync_drawer_anchor(self):
+        cx = int(self._pos_x + (self.win_w // 2))
+        by = int(self._pos_y + (self.win_h - 6 if self.hud_style == "island" else self.win_h + 6))
+        self.chat_drawer.set_anchor(cx, by)
+
+    def _is_fullscreen_app_active(self) -> bool:
+        """Detects fullscreen video/games on the active monitor so Dynamic Island auto-hides cleanly."""
+        try:
+            fg = self.user32.GetForegroundWindow()
+            if not fg or fg == self._hwnd:
+                return False
+            cls_buf = ctypes.create_unicode_buffer(128)
+            self.user32.GetClassNameW(fg, cls_buf, 128)
+            if cls_buf.value in ("Progman", "WorkerW", "Shell_TrayWnd"):
+                return False
+
+            rect = wintypes.RECT()
+            if not self.user32.GetWindowRect(fg, ctypes.byref(rect)):
+                return False
+
+            class MONITORINFO(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wintypes.DWORD),
+                    ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD),
+                ]
+
+            hmon = ctypes.windll.user32.MonitorFromWindow(fg, 2)
+            mi = MONITORINFO()
+            mi.cbSize = ctypes.sizeof(MONITORINFO)
+            if not ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                return False
+            m = mi.rcMonitor
+            return (
+                rect.left <= m.left + 2
+                and rect.top <= m.top + 2
+                and rect.right >= m.right - 2
+                and rect.bottom >= m.bottom - 2
+            )
+        except Exception:
+            return False
+
+    def switch_style(self, style: str) -> str:
+        next_style = "island" if str(style).strip().lower() == "island" else "sphere"
+        if next_style == self.hud_style:
+            return self.hud_style
+        self.hud_style = next_style
+        save_hud_prefs({"hud_style": next_style})
+        self.win_w, self.win_h = self._dimensions_for_style(next_style)
+        self.renderer = self._build_renderer(next_style)
+        self._pos_x, self._pos_y = self._initial_position(next_style)
+        if next_style != "island":
+            self.chat_drawer.hide()
+        self._sync_drawer_anchor()
+        if self._hwnd and self.visible:
+            frame = self.renderer.render_frame(self.bridge.snapshot(), dt=1 / 30.0)
+            self._push_frame_to_window(frame)
+            self.user32.SetWindowPos(self._hwnd, HWND_TOPMOST, self._pos_x, self._pos_y, self.win_w, self.win_h, SWP_NOACTIVATE)
+        return self.hud_style
+
+    def _initial_position(self, style: Optional[str] = None) -> Tuple[int, int]:
+        st_mode = style or getattr(self, "hud_style", "sphere")
         vx = self.user32.GetSystemMetrics(76)   # SM_XVIRTUALSCREEN
         vy = self.user32.GetSystemMetrics(77)   # SM_YVIRTUALSCREEN
         vw = self.user32.GetSystemMetrics(78) or self.user32.GetSystemMetrics(0)
@@ -551,6 +658,14 @@ class JarvisFloatingHUD:
         sw = self.user32.GetSystemMetrics(0)
         sh = self.user32.GetSystemMetrics(1)
         prefs = load_hud_prefs()
+        if st_mode == "island":
+            dx = prefs.get("island_dx")
+            base_x = (sw - self.win_w) // 2
+            x = max(8, min(sw - self.win_w - 8, base_x + int(dx))) if isinstance(dx, int) else base_x
+            y = prefs.get("island_y")
+            y_pos = int(y) if isinstance(y, int) and vy <= y <= (vy + vh - 60) else 4
+            return x, y_pos
+
         px = prefs.get("x")
         py = prefs.get("y")
         if isinstance(px, int) and isinstance(py, int) and vx <= px <= (vx + vw - 40) and vy <= py <= (vy + vh - 40):
@@ -577,8 +692,8 @@ class JarvisFloatingHUD:
             WS_POPUP,
             self._pos_x,
             self._pos_y,
-            self.win_size,
-            self.win_size,
+            self.win_w,
+            self.win_h,
             None,
             None,
             hinst,
@@ -586,6 +701,10 @@ class JarvisFloatingHUD:
         )
         if not self._hwnd:
             raise RuntimeError("Failed to create Win32 layered window for Jarvis Gyro Sphere HUD.")
+        try:
+            ctypes.windll.shell32.DragAcceptFiles(self._hwnd, True)
+        except Exception:
+            pass
 
     def _register_hotkeys(self):
         if not self._hwnd:
@@ -607,12 +726,16 @@ class JarvisFloatingHUD:
         """Uploads 32-bit premultiplied BGRA bitmap cleanly to Win32 UpdateLayeredWindow (zero GDI leak)."""
         if not self._hwnd:
             return
-        if rgba_img.size != (self.win_size, self.win_size):
+        if rgba_img.size != (self.win_w, self.win_h):
             resample = getattr(Image, "Resampling", Image).LANCZOS
-            rgba_img = rgba_img.resize((self.win_size, self.win_size), resample)
+            rgba_img = rgba_img.resize((self.win_w, self.win_h), resample)
 
-        hit_r = int(round(38 * (self.win_size / 104.0)))
-        bgra_bytes = rgba_to_premultiplied_bgra(rgba_img, hit_radius_px=hit_r)
+        if self.hud_style == "island" and hasattr(self.renderer, "get_pill_bounds_px"):
+            pill_box = self.renderer.get_pill_bounds_px(self.bridge.snapshot())
+            bgra_bytes = rgba_to_premultiplied_bgra(rgba_img, hit_rect=pill_box)
+        else:
+            hit_r = int(round(38 * (self.win_size / 104.0)))
+            bgra_bytes = rgba_to_premultiplied_bgra(rgba_img, hit_radius_px=hit_r)
 
         screen_dc = None
         mem_dc = None
@@ -628,8 +751,8 @@ class JarvisFloatingHUD:
 
             bmi = BITMAPINFOHEADER()
             bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
-            bmi.biWidth = self.win_size
-            bmi.biHeight = -self.win_size  # Top-down DIB
+            bmi.biWidth = self.win_w
+            bmi.biHeight = -self.win_h  # Top-down DIB
             bmi.biPlanes = 1
             bmi.biBitCount = 32
             bmi.biCompression = DIB_RGB_COLORS
@@ -644,7 +767,7 @@ class JarvisFloatingHUD:
 
             pt_dst = POINT(self._pos_x, self._pos_y)
             pt_src = POINT(0, 0)
-            sz = SIZE(self.win_size, self.win_size)
+            sz = SIZE(self.win_w, self.win_h)
             blend = BLENDFUNCTION(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA)
 
             ok_ulw = self.user32.UpdateLayeredWindow(
@@ -682,36 +805,66 @@ class JarvisFloatingHUD:
 
         self.bridge.maybe_poll_async()
         st = self.bridge.snapshot()
+        self.chat_drawer.set_mic_state(bool(st.mic_active))
         frame = self.renderer.render_frame(st, dt=dt)
         self._push_frame_to_window(frame)
 
-    def show(self):
-        """Summons the floating sphere immediately (<15ms) without blocking on network or disturbing tasks/mic."""
+    def _fullscreen_watch_tick(self):
+        """Auto-hides Dynamic Island during fullscreen YouTube/movies/games and restores smoothly on exit."""
+        if not self._hwnd or self.hud_style != "island" or not self._user_visible_want:
+            return
+        st = self.bridge.snapshot()
+        keep_awake = bool(st.mic_active or st.mode in ("SPEAKING", "THINKING") or self.chat_drawer.visible)
+        is_fs = self._is_fullscreen_app_active()
+        if is_fs and not keep_awake and self.visible:
+            self._fullscreen_suppressed = True
+            self.visible = False
+            self.user32.KillTimer(self._hwnd, TIMER_FRAME_ID)
+            self.user32.ShowWindow(self._hwnd, SW_HIDE)
+        elif (not is_fs or keep_awake) and self._fullscreen_suppressed and not self.visible:
+            self._fullscreen_suppressed = False
+            self.show(from_fs_restore=True)
+
+    def show(self, from_fs_restore: bool = False):
+        """Summons the floating HUD immediately (<15ms) without blocking on network or disturbing tasks/mic."""
         if not self._hwnd:
             return
         if not self._tray_added:
             self._add_tray_icon()
+        if not from_fs_restore:
+            self._user_visible_want = True
+            self._fullscreen_suppressed = False
         self.visible = True
         self._last_frame_t = time.monotonic()
         self.renderer.trigger_click_impulse()
+        self._sync_drawer_anchor()
         # Instant non-blocking local snapshot + async server sync
         frame = self.renderer.render_frame(self.bridge.snapshot(), dt=1 / 30.0)
         self._push_frame_to_window(frame)
         self.user32.ShowWindow(self._hwnd, SW_SHOWNA)
-        self.user32.SetWindowPos(self._hwnd, HWND_TOPMOST, self._pos_x, self._pos_y, self.win_size, self.win_size, SWP_NOACTIVATE)
+        self.user32.SetWindowPos(self._hwnd, HWND_TOPMOST, self._pos_x, self._pos_y, self.win_w, self.win_h, SWP_NOACTIVATE)
         self.user32.SetTimer(self._hwnd, TIMER_FRAME_ID, FRAME_INTERVAL_MS, None)
+        self.user32.SetTimer(self._hwnd, TIMER_FULLSCREEN_ID, 450, None)
         # Immediately schedule non-blocking sync
         self.bridge._last_poll = 0.0
         self.bridge.maybe_poll_async()
 
     def hide(self):
-        """Hides the floating sphere and pauses rendering (`0%` UI CPU) without touching Mic state."""
+        """Hides the floating HUD and pauses rendering (`0%` UI CPU) without touching Mic state."""
         if not self._hwnd:
             return
+        self._user_visible_want = False
+        self._fullscreen_suppressed = False
         self.visible = False
+        self.chat_drawer.hide()
         self.user32.KillTimer(self._hwnd, TIMER_FRAME_ID)
+        self.user32.KillTimer(self._hwnd, TIMER_FULLSCREEN_ID)
         self.user32.ShowWindow(self._hwnd, SW_HIDE)
-        save_hud_prefs({"x": int(self._pos_x), "y": int(self._pos_y)})
+        if self.hud_style == "island":
+            sw = self.user32.GetSystemMetrics(0)
+            save_hud_prefs({"island_dx": int(self._pos_x - (sw - self.win_w) // 2), "island_y": int(self._pos_y)})
+        else:
+            save_hud_prefs({"x": int(self._pos_x), "y": int(self._pos_y)})
 
     def toggle_visibility(self):
         if self.visible:
@@ -753,6 +906,13 @@ class JarvisFloatingHUD:
                 pass
         webbrowser.open(BACKEND_URL)
 
+    def _save_position_prefs(self):
+        if self.hud_style == "island":
+            sw = self.user32.GetSystemMetrics(0)
+            save_hud_prefs({"island_dx": int(self._pos_x - (sw - self.win_w) // 2), "island_y": int(self._pos_y)})
+        else:
+            save_hud_prefs({"x": int(self._pos_x), "y": int(self._pos_y)})
+
     def _show_context_menu(self):
         if not self._hwnd:
             return
@@ -762,10 +922,15 @@ class JarvisFloatingHUD:
         self.user32.AppendMenuW(menu, MF_STRING, MENU_TOGGLE_MIC, mic_label)
         if st.mode == "SPEAKING":
             self.user32.AppendMenuW(menu, MF_STRING, MENU_BARGE_IN, "Stop Speaking")
+        if self.hud_style == "island":
+            chat_label = "Hide Mini Chat" if self.chat_drawer.visible else "Open Mini Chat"
+            self.user32.AppendMenuW(menu, MF_STRING, MENU_TOGGLE_CHAT, chat_label)
+        switch_label = "Switch to Gyro Sphere" if self.hud_style == "island" else "Switch to Dynamic Island"
+        self.user32.AppendMenuW(menu, MF_STRING, MENU_SWITCH_STYLE, switch_label)
         self.user32.AppendMenuW(menu, MF_STRING, MENU_OPEN_STUDIO, "Open Unleash Studio")
-        self.user32.AppendMenuW(menu, MF_STRING, MENU_HIDE, "Hide Sphere (Ctrl+Shift+Space)")
+        self.user32.AppendMenuW(menu, MF_STRING, MENU_HIDE, "Hide HUD (Ctrl+Shift+Space)")
         self.user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-        self.user32.AppendMenuW(menu, MF_STRING, MENU_QUIT, "Quit Sphere Only")
+        self.user32.AppendMenuW(menu, MF_STRING, MENU_QUIT, "Quit HUD Only")
         self.user32.AppendMenuW(menu, MF_STRING, MENU_QUIT_APP, "Quit Unleash App")
 
         pt = POINT()
@@ -779,6 +944,12 @@ class JarvisFloatingHUD:
             self.bridge.toggle_mic_async()
         elif cmd == MENU_BARGE_IN:
             self.bridge.trigger_barge_in_async()
+        elif cmd == MENU_TOGGLE_CHAT:
+            self._sync_drawer_anchor()
+            self.chat_drawer.toggle()
+        elif cmd == MENU_SWITCH_STYLE:
+            nxt = "sphere" if self.hud_style == "island" else "island"
+            self.switch_style(nxt)
         elif cmd == MENU_OPEN_STUDIO:
             threading.Thread(target=self._open_studio_with_autostart, daemon=True).start()
         elif cmd == MENU_HIDE:
@@ -925,7 +1096,12 @@ class JarvisFloatingHUD:
                     with conn:
                         conn.settimeout(0.5)
                         cmd = conn.recv(64).decode("utf-8", errors="ignore").strip().upper()
-                        resp = {"status": "ok", "running": True, "visible": bool(self.visible)}
+                        resp = {
+                            "status": "ok",
+                            "running": True,
+                            "visible": bool(self.visible),
+                            "style": self.hud_style,
+                        }
                         if cmd == "SHOW" and self._hwnd:
                             self.user32.PostMessageW(self._hwnd, WM_USER_SHOW, 0, 0)
                             resp["visible"] = True
@@ -936,6 +1112,21 @@ class JarvisFloatingHUD:
                             nxt = not bool(self.visible)
                             self.user32.PostMessageW(self._hwnd, WM_USER_SHOW if nxt else WM_USER_HIDE, 0, 0)
                             resp["visible"] = nxt
+                        elif cmd == "STYLE ISLAND" and self._hwnd:
+                            self.user32.PostMessageW(self._hwnd, WM_USER_STYLE_ISLAND, 0, 0)
+                            resp["style"] = "island"
+                        elif cmd == "STYLE SPHERE" and self._hwnd:
+                            self.user32.PostMessageW(self._hwnd, WM_USER_STYLE_SPHERE, 0, 0)
+                            resp["style"] = "sphere"
+                        elif cmd == "STYLE TOGGLE" and self._hwnd:
+                            nxt_s = "sphere" if self.hud_style == "island" else "island"
+                            self.user32.PostMessageW(
+                                self._hwnd,
+                                WM_USER_STYLE_ISLAND if nxt_s == "island" else WM_USER_STYLE_SPHERE,
+                                0,
+                                0,
+                            )
+                            resp["style"] = nxt_s
                         elif cmd == "QUIT" and self._hwnd:
                             self.user32.PostMessageW(self._hwnd, WM_USER_QUIT, 0, 0)
                             resp["running"] = False
@@ -957,12 +1148,37 @@ class JarvisFloatingHUD:
     def quit(self):
         if not self._hwnd:
             return
-        save_hud_prefs({"x": int(self._pos_x), "y": int(self._pos_y)})
+        self._save_position_prefs()
+        self.chat_drawer.hide()
         self._stop_ipc_server()
         self.user32.KillTimer(self._hwnd, TIMER_FRAME_ID)
+        self.user32.KillTimer(self._hwnd, TIMER_FULLSCREEN_ID)
         self._unregister_hotkeys()
         self._remove_tray_icon()
         self.user32.DestroyWindow(self._hwnd)
+
+    def _extract_dropped_paths(self, hdrop) -> List[str]:
+        paths: List[str] = []
+        try:
+            shell32 = ctypes.windll.shell32
+            shell32.DragQueryFileW.argtypes = [wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
+            shell32.DragQueryFileW.restype = wintypes.UINT
+            shell32.DragFinish.argtypes = [wintypes.HANDLE]
+            count = shell32.DragQueryFileW(hdrop, 0xFFFFFFFF, None, 0)
+            for idx in range(count):
+                needed = shell32.DragQueryFileW(hdrop, idx, None, 0) + 1
+                buf = ctypes.create_unicode_buffer(needed)
+                shell32.DragQueryFileW(hdrop, idx, buf, needed)
+                if buf.value:
+                    paths.append(buf.value)
+        except Exception:
+            pass
+        finally:
+            try:
+                ctypes.windll.shell32.DragFinish(hdrop)
+            except Exception:
+                pass
+        return paths
 
     def _wnd_proc(self, hwnd, msg, wparam, lparam):
         try:
@@ -976,12 +1192,13 @@ class JarvisFloatingHUD:
         if msg == WM_ENDSESSION:
             if wparam:
                 try:
-                    save_hud_prefs({"x": int(self._pos_x), "y": int(self._pos_y)})
+                    self._save_position_prefs()
                     if self.bridge._standalone_listener_active:
                         from backend.core.wake_word_listener import stop_native_wake_word_daemon
                         stop_native_wake_word_daemon()
                 except Exception:
                     pass
+                self.chat_drawer.hide()
                 self._stop_ipc_server()
                 self._remove_tray_icon()
                 self._unregister_hotkeys()
@@ -1003,11 +1220,30 @@ class JarvisFloatingHUD:
         if msg == WM_USER_HIDE:
             self.hide()
             return 0
+        if msg == WM_USER_STYLE_ISLAND:
+            self.switch_style("island")
+            return 0
+        if msg == WM_USER_STYLE_SPHERE:
+            self.switch_style("sphere")
+            return 0
         if msg == WM_USER_QUIT:
             self.quit()
             return 0
         if msg == WM_TIMER and wparam == TIMER_FRAME_ID:
             self._render_tick()
+            return 0
+        if msg == WM_TIMER and wparam == TIMER_FULLSCREEN_ID:
+            self._fullscreen_watch_tick()
+            return 0
+        if msg == WM_DROPFILES:
+            dropped = self._extract_dropped_paths(wparam)
+            if dropped:
+                if hasattr(self.renderer, "trigger_drop_flash"):
+                    self.renderer.trigger_drop_flash()
+                else:
+                    self.renderer.trigger_click_impulse()
+                self._sync_drawer_anchor()
+                self.chat_drawer.handle_dropped_files(dropped)
             return 0
 
         if msg == WM_LBUTTONDOWN:
@@ -1039,8 +1275,9 @@ class JarvisFloatingHUD:
                     self._pos_y = self._down_win_pos[1] + dy
                     self.user32.SetWindowPos(
                         hwnd, HWND_TOPMOST, self._pos_x, self._pos_y,
-                        self.win_size, self.win_size, SWP_NOSIZE | SWP_NOACTIVATE,
+                        self.win_w, self.win_h, SWP_NOSIZE | SWP_NOACTIVATE,
                     )
+                    self._sync_drawer_anchor()
             return 0
 
         if msg == WM_LBUTTONUP:
@@ -1048,11 +1285,15 @@ class JarvisFloatingHUD:
                 self.user32.ReleaseCapture()
                 self._mouse_down = False
                 if self._drag_moved:
-                    save_hud_prefs({"x": int(self._pos_x), "y": int(self._pos_y)})
+                    self._save_position_prefs()
                 else:
-                    # Short click toggles user Mic ON/OFF independently of visibility
                     self.renderer.trigger_click_impulse()
-                    self.bridge.toggle_mic_async()
+                    if self.hud_style == "island":
+                        self._sync_drawer_anchor()
+                        self.chat_drawer.toggle()
+                    else:
+                        # Short click toggles user Mic ON/OFF independently of visibility
+                        self.bridge.toggle_mic_async()
             return 0
 
         if msg == WM_MOUSELEAVE:

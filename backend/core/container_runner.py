@@ -329,8 +329,15 @@ def execute_in_isolated_container(project_name: str, command: str, timeout: int 
             "error": f"Project workspace '{clean_proj}' does not exist on disk."
         }
 
-    # Step 1: Classify Security Zone
+    # Step 1: Classify Security Zone & Auto-Latch Strict Sandbox on risky commands
     zone, reason, meta = classify_command_security_zone(command)
+    strict_sandbox = False
+    try:
+        from backend.core.permission_controller import LocalPermissionController
+        LocalPermissionController.maybe_latch_strict_sandbox(command_text=command)
+        strict_sandbox = LocalPermissionController.is_strict_sandbox_active()
+    except Exception:
+        strict_sandbox = False
     start_t = time.perf_counter()
 
     # =========================================================================
@@ -343,6 +350,10 @@ def execute_in_isolated_container(project_name: str, command: str, timeout: int 
             "command": command,
             "error": f"SECURITY BLOCK: {reason}"
         }
+
+    # In Strict Sandbox mode, promote Zone 1 commands to air-gapped Docker container isolation
+    if strict_sandbox and zone == SecurityZone.LOCAL_SAFE:
+        zone = SecurityZone.QUARANTINE_AIRGAP
 
     # =========================================================================
     # ZONE 1: LOCAL SAFE COMMANDS (py_compile, ast, git status)
@@ -555,6 +566,18 @@ def execute_in_isolated_container(project_name: str, command: str, timeout: int 
                 }
             except Exception as e:
                 print(f"[CONTAINER RUNNER WARNING]: Docker airgap run failed ({e}). Checking AST safety for fallback...")
+
+        # In Strict Sandbox mode, NEVER fall back to Windows host execution when Docker is offline
+        if strict_sandbox:
+            return {
+                "status": "security_block",
+                "zone": zone.value,
+                "command": command,
+                "error": (
+                    "STRICT SANDBOX ACTIVE: Execution on the Windows host is disabled. "
+                    "Docker Desktop must be online for air-gapped container execution."
+                ),
+            }
 
         # If Docker is unavailable for Zone 3, perform strict AST audit before permitting local test fallback
         parts = shlex.split(command, posix=True)

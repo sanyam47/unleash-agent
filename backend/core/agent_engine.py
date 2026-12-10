@@ -828,6 +828,7 @@ def read_ollama_stream_ndjson(
     and returning `(content, eval_count, eval_duration_ns)`.
     """
     chunks: List[str] = []
+    thinking_chunks: List[str] = []
     eval_count = 0
     eval_dur_ns = 0
     for raw_line in resp:
@@ -840,6 +841,9 @@ def read_ollama_stream_ndjson(
             continue
         msg_obj = obj.get("message") or {}
         delta = str(msg_obj.get("content") or "")
+        think_delta = str(msg_obj.get("thinking") or "")
+        if think_delta:
+            thinking_chunks.append(think_delta)
         if delta:
             chunks.append(delta)
             try:
@@ -853,6 +857,8 @@ def read_ollama_stream_ndjson(
             eval_dur_ns = int(obj.get("eval_duration", 0) or 0)
             if usage_out is not None:
                 usage_out["prompt_tokens"] = int(obj.get("prompt_eval_count", 0) or 0)
+    if usage_out is not None and thinking_chunks:
+        usage_out["thinking_text"] = "".join(thinking_chunks)
     return "".join(chunks), eval_count, eval_dur_ns
 
 
@@ -1261,6 +1267,7 @@ def run_agentic_react_loop(
     resume_checkpoint: Optional[Dict[str, Any]] = None,
     agent_mode: Optional[str] = None,
     token_saver: bool = False,
+    allow_write_exec: bool = True,
     _subagent_depth: int = 0,
 ) -> Dict[str, Any]:
 
@@ -1552,7 +1559,23 @@ def run_agentic_react_loop(
                 lines.append(f"- {t['name']}({{{param_desc}}}): {t['description']}")
             return "\n".join(lines)
 
-        exec_schemas = [t for t in get_all_tool_schemas() if t["name"] in JARVIS_EXECUTIVE_TOOLS]
+        _WRITE_EXEC_BLOCKLIST = {
+            "write_file",
+            "write_project_file",
+            "edit_file",
+            "edit_project_file",
+            "patch_file",
+            "create_file",
+            "delete_file",
+            "run_command",
+            "execute_command",
+            "run_python_script",
+        }
+        exec_schemas = [
+            t for t in get_all_tool_schemas()
+            if t["name"] in JARVIS_EXECUTIVE_TOOLS
+            and (allow_write_exec or t["name"] not in _WRITE_EXEC_BLOCKLIST)
+        ]
         rag_res = retrieve_tools_two_tier(
             user_prompt,
             exec_schemas,
@@ -2348,7 +2371,17 @@ Final Answer: <clear 1-2 sentence spoken response>"""
                     except Exception:
                         pass
 
-                    tool_result = dispatch_tool(action, args or {}, context)
+                    if (not allow_write_exec) and str(action) in {
+                        "write_file", "write_project_file", "edit_file", "edit_project_file",
+                        "patch_file", "create_file", "delete_file",
+                        "run_command", "execute_command", "run_python_script",
+                    }:
+                        tool_result = {
+                            "status": "error",
+                            "error": f"Blocked '{action}': file-write and shell execution tools are disabled while Agentic Mode is OFF.",
+                        }
+                    else:
+                        tool_result = dispatch_tool(action, args or {}, context)
 
                     step_record["observation"] = tool_result
 

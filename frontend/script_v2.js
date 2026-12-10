@@ -4103,6 +4103,11 @@ window.sendChatArenaMessage = async function() {
 
         const dashObj = data.dashboard ? { spec: data.dashboard, url: data.dashboard_url } : null;
         appendMessageElement('assistant', data.reply, data.telemetry, true, null, data.rag_sources, data.active_skills, agenticData, model, data.bake_recommendation, dashObj);
+        if (data.strict_sandbox && window.applyStrictSandboxUI) {
+            window.applyStrictSandboxUI(!!data.strict_sandbox.strict_sandbox, data.strict_sandbox.reason, !!data.strict_sandbox.auto_latched);
+        } else if (window.refreshPermissionsMode) {
+            window.refreshPermissionsMode();
+        }
         if (data.status === 'waiting_async' && data.job_id) {
             pollAsyncJobIntoSession(data.job_id, session, model);
         }
@@ -4911,6 +4916,15 @@ function formatMarkdown(text) {
 }
 
 window.runSandboxFromCode = async function(blockId, b64, lang, btn) {
+    const langLow = String(lang || '').toLowerCase();
+    const isShellLang = ['powershell', 'ps1', 'bash', 'sh', 'zsh', 'cmd', 'bat', 'shell'].includes(langLow);
+    const strictPillText = (document.getElementById('sandboxModeBtn')?.textContent || '').toLowerCase();
+    const isStrictUi = strictPillText.includes('strict') || strictPillText.includes('locked');
+    if (isStrictUi || isShellLang) {
+        const ok = window.confirm(`Run this ${lang || 'code'} block inside the isolated sandbox?`);
+        if (!ok) return;
+    }
+
     const drawer = document.getElementById(`${blockId}_drawer`);
     const badge = document.getElementById(`${blockId}_badge`);
     const meta = document.getElementById(`${blockId}_meta`);
@@ -7972,6 +7986,11 @@ window.confirmEnableAgenticAndRetry = async function(btn) {
 
         const dashObj = data.dashboard ? { spec: data.dashboard, url: data.dashboard_url } : null;
         appendMessageElement('assistant', data.reply, data.telemetry, true, null, data.rag_sources, data.active_skills, agenticData, model, data.bake_recommendation, dashObj);
+        if (data.strict_sandbox && window.applyStrictSandboxUI) {
+            window.applyStrictSandboxUI(!!data.strict_sandbox.strict_sandbox, data.strict_sandbox.reason, !!data.strict_sandbox.auto_latched);
+        } else if (window.refreshPermissionsMode) {
+            window.refreshPermissionsMode();
+        }
         if (data.status === 'waiting_async' && data.job_id) {
             pollAsyncJobIntoSession(data.job_id, session, model);
         }
@@ -9022,8 +9041,61 @@ window.refreshPermissionsMode = async function() {
                 else opt.classList.remove('active');
             }
         });
+        if (window.applyStrictSandboxUI) {
+            window.applyStrictSandboxUI(!!data.strict_sandbox, data.reason || '', !!data.auto_latched);
+        }
     } catch (e) {
         console.error("Error refreshing permissions:", e);
+    }
+};
+
+window.applyStrictSandboxUI = function(enabled, reason, autoLatched) {
+    const chk = document.getElementById('strictSandboxCheckbox');
+    const pill = document.getElementById('btnStrictSandboxPill');
+    const dot = document.getElementById('strictSandboxPillDot');
+    const lbl = document.getElementById('strictSandboxPillLabel');
+    const badge = document.getElementById('strictSandboxBadge');
+    const optRow = document.getElementById('permOptStrictSandbox');
+    const isOn = !!enabled;
+    if (chk) chk.checked = isOn;
+    if (pill) {
+        pill.style.borderColor = isOn ? 'rgba(245, 158, 11, 0.55)' : 'var(--border-subtle)';
+        pill.style.background = isOn ? 'rgba(245, 158, 11, 0.12)' : 'var(--bg-surface-elevated)';
+        pill.style.color = isOn ? '#fbbf24' : 'var(--text-secondary)';
+        pill.title = isOn
+            ? ('Strict Docker Sandbox ACTIVE' + (reason ? ' (' + reason + ')' : '') + ' — click to manually disarm.')
+            : 'Strict Docker Sandbox: auto-latches ON on risk, never auto-OFF. Click to enable manually.';
+    }
+    if (dot) dot.style.background = isOn ? '#f59e0b' : 'var(--text-muted)';
+    if (lbl) lbl.textContent = isOn ? (autoLatched ? 'Sandbox: LATCHED' : 'Sandbox: STRICT') : 'Sandbox: Auto';
+    if (badge) {
+        badge.textContent = isOn ? (autoLatched ? 'Latched ON' : 'Manual ON') : 'Auto-Latch';
+        badge.style.color = isOn ? '#fbbf24' : 'var(--text-muted)';
+        badge.style.background = isOn ? 'rgba(245, 158, 11, 0.18)' : 'rgba(255,255,255,0.08)';
+    }
+    if (optRow) {
+        optRow.style.borderColor = isOn ? 'rgba(245, 158, 11, 0.45)' : 'var(--border-subtle)';
+    }
+};
+
+window.toggleStrictSandboxUI = async function(forceEnabled) {
+    try {
+        let nextVal = forceEnabled;
+        if (typeof nextVal !== 'boolean') {
+            const chk = document.getElementById('strictSandboxCheckbox');
+            nextVal = chk ? !chk.checked : true;
+        }
+        const res = await fetch('/api/chat/permissions/strict_sandbox', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: !!nextVal })
+        });
+        if (res.ok) {
+            const d = await res.json();
+            window.applyStrictSandboxUI(!!d.strict_sandbox, d.reason || '', !!d.auto_latched);
+        }
+    } catch (e) {
+        console.error("Failed to toggle Strict Sandbox:", e);
     }
 };
 

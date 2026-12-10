@@ -536,11 +536,13 @@ def ingest_file_to_vector_kv(file_path: str | Path, title: Optional[str] = None,
 def is_direct_kv_model(model_name: str) -> bool:
     """True for PyTorch HuggingFace / Vector-KV Direct engines; False for Ollama, GGUF, custom personas, and Cloud models."""
     m = (model_name or "").strip().lower()
-    return (
-        m.startswith("vector-kv")
-        or m.startswith("hf:")
-        or "/" in m
-    )
+    if m.startswith("vector-kv") or m.startswith("hf:"):
+        return True
+    # Ollama community/namespaced models (e.g. 'huihui_ai/qwen3-abliterated:14b' or 'hf.co/...')
+    # contain ':' or start with 'hf.co/', whereas HuggingFace PyTorch repo IDs never contain ':'.
+    if "/" in m and ":" not in m and not m.startswith("hf.co/"):
+        return True
+    return False
 
 
 def _cosine_sim(a: List[float], b: List[float]) -> float:

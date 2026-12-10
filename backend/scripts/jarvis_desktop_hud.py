@@ -122,6 +122,7 @@ MENU_QUIT = 1005
 MENU_QUIT_APP = 1006
 MENU_SWITCH_STYLE = 1007
 MENU_TOGGLE_CHAT = 1008
+MENU_TOGGLE_GESTURE = 1009
 
 TIMER_FRAME_ID = 1
 TIMER_FULLSCREEN_ID = 2
@@ -346,6 +347,8 @@ class BackendBridge:
                 task_progress=self._visual_state.task_progress,
                 active_tasks_count=self._visual_state.active_tasks_count,
                 hovered=self._visual_state.hovered,
+                gesture_active=self._visual_state.gesture_active,
+                gesture_state=self._visual_state.gesture_state,
             )
 
     def set_hovered(self, hovered: bool):
@@ -415,6 +418,8 @@ class BackendBridge:
                 self._visual_state.mic_energy = mic_e
                 self._visual_state.active_tasks_count = int(data.get("active_tasks_count", 0) or 0)
                 self._visual_state.task_progress = float(data.get("top_task_progress", 0.0) or 0.0)
+                self._visual_state.gesture_active = bool(data.get("gesture_active", False))
+                self._visual_state.gesture_state = str(data.get("gesture_state", "OFF") or "OFF")
                 if data.get("pending_meeting_summary"):
                     self._pending_meeting_summaries.append(str(data["pending_meeting_summary"]))
         return self.snapshot()
@@ -423,7 +428,7 @@ class BackendBridge:
         """Non-blocking throttled poll: fast (90ms) when active/speaking, gentle (450ms) when idle."""
         now = time.monotonic()
         st = self.snapshot()
-        interval = 0.09 if (st.mode in ("SPEAKING", "THINKING", "LISTENING") or st.mic_active or st.active_tasks_count > 0) else 0.45
+        interval = 0.09 if (st.mode in ("SPEAKING", "THINKING", "LISTENING") or st.mic_active or st.gesture_active or st.active_tasks_count > 0) else 0.45
         if self._poll_in_flight or (now - self._last_poll) < interval:
             return
         self._poll_in_flight = True
@@ -454,7 +459,7 @@ class BackendBridge:
                 mic_active
                 and not self._quitting
                 and os.getenv("UNLEASH_HUD_NO_STANDALONE_MIC") != "1"
-                and (time.monotonic() - self._init_t) > 0.6
+                and (time.monotonic() - self._init_t) > 5.0
                 and not duplex.get("is_listening")
                 and not self._standalone_booting
             ):
@@ -483,6 +488,12 @@ class BackendBridge:
             pending_ms = pop_completed_meeting_summary()
         except Exception:
             pass
+        g_stat = {"active": False, "gesture_state": "OFF"}
+        try:
+            from backend.core.gesture_pilot import get_gesture_status
+            g_stat = get_gesture_status()
+        except Exception:
+            pass
         return {
             "mic_active": mic_active,
             "is_listening": bool(duplex.get("is_listening", False)),
@@ -493,6 +504,8 @@ class BackendBridge:
             "active_tasks_count": len(active_tasks),
             "top_task_progress": float(top.get("progress", 0.0)) if top else 0.0,
             "pending_meeting_summary": pending_ms,
+            "gesture_active": bool(g_stat.get("active", False)),
+            "gesture_state": str(g_stat.get("gesture_state", "OFF")),
         }
 
     def toggle_mic_async(self) -> bool:
@@ -528,6 +541,35 @@ class BackendBridge:
                     self._standalone_listener_active = False
             except Exception as e:
                 print(f"[Gyro HUD Standalone Mic Notice]: {e}")
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return new_state
+
+    def toggle_gesture_async(self) -> bool:
+        """Optimistically flips webcam Hand Gesture mode and syncs cleanly with server or local fallback."""
+        with self._state_lock:
+            new_state = not self._visual_state.gesture_active
+            self._visual_state.gesture_active = new_state
+            self._visual_state.gesture_state = "READY" if new_state else "OFF"
+
+        def _worker():
+            try:
+                res = self._http_json("/api/daemon/gesture/toggle", method="POST", payload={"active": new_state}, timeout=3.0)
+                if isinstance(res, dict) and "active" in res:
+                    with self._state_lock:
+                        self._visual_state.gesture_active = bool(res["active"])
+                        self._visual_state.gesture_state = str(res.get("gesture_state") or ("READY" if res["active"] else "OFF"))
+                return
+            except Exception:
+                pass
+            try:
+                from backend.core.gesture_pilot import toggle_gesture_mode
+                res = toggle_gesture_mode(active=new_state)
+                with self._state_lock:
+                    self._visual_state.gesture_active = bool(res.get("active", False))
+                    self._visual_state.gesture_state = str(res.get("gesture_state") or "OFF")
+            except Exception as e:
+                print(f"[Gyro HUD Standalone Gesture Notice]: {e}")
 
         threading.Thread(target=_worker, daemon=True).start()
         return new_state
@@ -572,6 +614,7 @@ class JarvisFloatingHUD:
         self.chat_drawer = IslandChatDrawer(
             backend_url=BACKEND_URL,
             on_toggle_mic=self._drawer_toggle_mic,
+            on_toggle_gesture=self._drawer_toggle_gesture,
             on_open_studio=lambda: threading.Thread(target=self._open_studio_with_autostart, daemon=True).start(),
             on_expand_change=self._on_drawer_expand_change,
         )
@@ -635,6 +678,10 @@ class JarvisFloatingHUD:
     def _drawer_toggle_mic(self):
         self.renderer.trigger_click_impulse()
         self.bridge.toggle_mic_async()
+
+    def _drawer_toggle_gesture(self):
+        self.renderer.trigger_click_impulse()
+        self.bridge.toggle_gesture_async()
 
     def _on_drawer_expand_change(self, expanded: bool):
         if self._hwnd:
@@ -865,6 +912,7 @@ class JarvisFloatingHUD:
             self.chat_drawer.show()
             self.chat_drawer._append_msg("assistant", ms)
         self.chat_drawer.set_mic_state(bool(st.mic_active))
+        self.chat_drawer.set_gesture_state(bool(st.gesture_active), st.gesture_state)
         self.chat_drawer.set_visual_mode(st.mode)
         if self._drawer_expanded and self.hud_style == "island":
             return
@@ -960,6 +1008,8 @@ class JarvisFloatingHUD:
         menu = self.user32.CreatePopupMenu()
         mic_label = "Turn Mic OFF" if st.mic_active else "Turn Mic ON"
         self.user32.AppendMenuW(menu, MF_STRING, MENU_TOGGLE_MIC, mic_label)
+        gest_label = "Turn Gesture Mode OFF" if st.gesture_active else "Turn Gesture Mode ON"
+        self.user32.AppendMenuW(menu, MF_STRING, MENU_TOGGLE_GESTURE, gest_label)
         if st.mode == "SPEAKING":
             self.user32.AppendMenuW(menu, MF_STRING, MENU_BARGE_IN, "Stop Speaking")
         if self.hud_style == "island":
@@ -982,6 +1032,9 @@ class JarvisFloatingHUD:
         if cmd == MENU_TOGGLE_MIC:
             self.renderer.trigger_click_impulse()
             self.bridge.toggle_mic_async()
+        elif cmd == MENU_TOGGLE_GESTURE:
+            self.renderer.trigger_click_impulse()
+            self.bridge.toggle_gesture_async()
         elif cmd == MENU_BARGE_IN:
             self.bridge.trigger_barge_in_async()
         elif cmd == MENU_TOGGLE_CHAT:

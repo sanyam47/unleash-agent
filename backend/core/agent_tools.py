@@ -1753,6 +1753,14 @@ AGENT_TOOLS_SCHEMA = [
         }
     },
     {
+        "name": "toggle_gesture_mode",
+        "description": "Turn webcam hand-gesture mouse/drag/zoom control ON or OFF so the user can point, click, double-click, drag clips, scroll, and zoom hands-free.",
+        "parameters": {
+            "active": "True to turn gesture mode ON, False to turn OFF, or omit to toggle",
+            "camera_index": "Optional webcam index (defaults to 0)"
+        }
+    },
+    {
         "name": "render_dashboard",
         "description": "Render an interactive multi-panel Study & Research Dashboard canvas (KPI metrics, comparison charts, study cards, and concept roadmap) whenever visual structure significantly helps the user.",
         "parameters": {
@@ -2353,6 +2361,27 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
 
     tool_name = tool_name.strip()
 
+    try:
+        from backend.core.permission_controller import LocalPermissionController
+        if LocalPermissionController.is_strict_sandbox_active():
+            host_bypass_tools = (
+                "run_host_cli", "host_cli", "run_host_command", "execute_host_command",
+                "gui_computer_use", "computer_use",
+                "desktop_click", "mouse_click", "click_desktop",
+                "desktop_type", "keyboard_type", "type_desktop",
+                "desktop_hotkey", "press_hotkey", "send_hotkey", "keyboard_shortcut",
+                "desktop_move", "mouse_move", "move_cursor",
+                "desktop_scroll", "scroll_desktop",
+            )
+            if tool_name in host_bypass_tools:
+                return {
+                    "status": "security_block",
+                    "strict_sandbox": True,
+                    "error": f"STRICT SANDBOX ACTIVE: Host OS/shell tool '{tool_name}' is blocked. Run isolated scripts via run_in_sandbox or run_terminal_command inside Docker.",
+                }
+    except Exception:
+        pass
+
     if tool_name in ("write_project_file", "write_file", "create_file", "overwrite_file"):
         path = args.get("file_path") or args.get("path") or args.get("filename")
         content = args.get("content", "")
@@ -2801,6 +2830,16 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
             prompt=q_p,
             camera_index=int(cam_idx) if cam_idx is not None else None,
         )
+
+    elif tool_name in ("toggle_gesture_mode", "gesture_mode", "hand_gesture_control"):
+        from backend.core.gesture_pilot import start_gesture_mode, stop_gesture_mode, toggle_gesture_mode
+        active_val = args.get("active")
+        cam_idx = args.get("camera_index")
+        if active_val is None:
+            return toggle_gesture_mode()
+        if str(active_val).strip().lower() in ("true", "1", "yes", "on"):
+            return start_gesture_mode(camera_index=int(cam_idx) if cam_idx is not None else None)
+        return stop_gesture_mode()
 
     elif tool_name in ("render_dashboard", "create_dashboard", "build_study_dashboard"):
         from backend.core.dashboard_engine import save_dashboard_spec

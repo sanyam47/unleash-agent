@@ -1338,6 +1338,10 @@
                                         <span id="chatSpeechIcon" style="width:6px;height:6px;border-radius:50%;background:var(--text-muted);display:inline-block;"></span>
                                         <span id="chatSpeechText">Chat Speech: OFF</span>
                                     </button>
+                                    <button type="button" id="btnToggleGestureMode" onclick="toggleGestureControlMode()" class="btn-quiet" style="font-size: 0.73rem; font-family: var(--font-mono); padding: 6px 10px; display: flex; align-items: center; gap: 6px; color: var(--text-secondary); border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated); cursor: pointer; width: 100%; justify-content: flex-start;" title="Toggle webcam hand-gesture mouse, drag, &amp; zoom control">
+                                        <span id="gestureMenuDot" style="width:6px;height:6px;border-radius:50%;background:var(--text-muted);display:inline-block;"></span>
+                                        <span id="gestureMenuText">Hand Gestures: OFF</span>
+                                    </button>
                                     <button type="button" id="btnLaunchHUD" onclick="launchDesktopHUD()" class="btn-quiet" style="font-size: 0.73rem; font-family: var(--font-mono); padding: 6px 10px; display: flex; align-items: center; gap: 6px; color: var(--text-primary); border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated); cursor: pointer; width: 100%; justify-content: flex-start;" title="Show / Hide Floating Gyro Sphere (Ctrl+Shift+Space)">
                                         <span id="hudLaunchMenuDot" style="width:6px;height:6px;border-radius:50%;background:#60a5fa;display:inline-block;"></span>
                                         <span>Gyro Sphere (Ctrl+Shift+Space)</span>
@@ -1352,6 +1356,15 @@
                                     </label>
                                 </div>
                             </div>
+
+                            <button type="button" id="btnHeaderGestureMode" onclick="toggleGestureControlMode()" class="btn-quiet" style="width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated); cursor: pointer;" title="Hand Gesture Control (Point=Move, Tap=Click/2x, Pinch=Drag, 2-Hand=Zoom)">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v0"/>
+                                    <path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v6"/>
+                                    <path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/>
+                                    <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.9-2.5L3.3 16a2 2 0 0 1 2.9-2.8L8 15"/>
+                                </svg>
+                            </button>
 
                             <button type="button" id="btnHeaderGyroSphere" onclick="launchDesktopHUD()" class="btn-quiet" style="width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated);" title="Summon Floating Gyro Sphere (Ctrl+Shift+Space)">
                                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -1627,9 +1640,28 @@
                                                         <span style="font-size: 0.7rem; color: var(--text-muted); margin-top: 2px;">Run all commands without restrictions.</span>
                                                     </div>
                                                 </div>
+
+                                                <div style="height: 1px; background: var(--border-subtle); margin: 4px 0;"></div>
+
+                                                <label id="permOptStrictSandbox" style="display: flex; align-items: flex-start; gap: 10px; padding: 7px 9px; border-radius: 6px; cursor: pointer; background: rgba(255,255,255,0.02); border: 1px solid var(--border-subtle);" title="Locks execution inside Docker; auto-latches ON when risk is detected and never turns OFF automatically.">
+                                                    <input type="checkbox" id="strictSandboxCheckbox" onchange="toggleStrictSandboxUI(this.checked)" style="margin-top: 3px; cursor: pointer;">
+                                                    <div style="flex: 1; display: flex; flex-direction: column;">
+                                                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+                                                            <span style="font-weight: 600; color: var(--text-primary); font-size: 0.78rem;">Strict Docker Sandbox</span>
+                                                            <span id="strictSandboxBadge" style="font-size: 0.62rem; color: var(--text-muted); background: rgba(255,255,255,0.08); padding: 1px 5px; border-radius: 4px;">Auto-Latch</span>
+                                                        </div>
+                                                        <span id="strictSandboxDesc" style="font-size: 0.69rem; color: var(--text-muted); margin-top: 2px;">Forces risky/agentic code into Docker; never auto-OFF.</span>
+                                                    </div>
+                                                </label>
                                             </div>
                                         </div>
                                     </div>
+
+                                    <!-- Strict Docker Sandbox Status / Manual Switch Pill -->
+                                    <button type="button" id="btnStrictSandboxPill" onclick="toggleStrictSandboxUI()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; color: var(--text-secondary); border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated); cursor: pointer;" title="Strict Docker Sandbox: auto-latches ON on risk, never auto-OFF. Click to toggle manually.">
+                                        <span id="strictSandboxPillDot" style="width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); display: inline-block;"></span>
+                                        <span id="strictSandboxPillLabel" style="font-weight: 500;">Sandbox: Auto</span>
+                                    </button>
 
                                     <!-- Compute Tier Pill (Monochrome) -->
                                     <div style="position: relative; display: inline-block;">
@@ -1836,6 +1868,65 @@
                                     hdrBtn.style.color = 'var(--text-secondary)';
                                 }
                             }
+
+                            function applyGestureModeUI(active, gestureState) {
+                                var btnHdr = document.getElementById('btnHeaderGestureMode');
+                                var dot = document.getElementById('gestureMenuDot');
+                                var txt = document.getElementById('gestureMenuText');
+                                var btnMenu = document.getElementById('btnToggleGestureMode');
+                                var stLabel = gestureState && gestureState !== 'OFF' ? gestureState : 'ON';
+                                if (btnHdr) {
+                                    btnHdr.style.color = active ? (stLabel === 'DRAG' ? '#fbbf24' : '#22d3ee') : 'var(--text-secondary)';
+                                    btnHdr.style.borderColor = active ? (stLabel === 'DRAG' ? 'rgba(251, 191, 36, 0.55)' : 'rgba(34, 211, 238, 0.55)') : 'var(--border-subtle)';
+                                    btnHdr.style.background = active ? 'rgba(34, 211, 238, 0.12)' : 'var(--bg-surface-elevated)';
+                                }
+                                if (dot) {
+                                    dot.style.background = active ? (stLabel === 'DRAG' ? '#fbbf24' : '#22d3ee') : 'var(--text-muted)';
+                                }
+                                if (txt) {
+                                    txt.textContent = active ? ('Hand Gestures: ' + stLabel) : 'Hand Gestures: OFF';
+                                }
+                                if (btnMenu) {
+                                    btnMenu.style.color = active ? '#22d3ee' : 'var(--text-secondary)';
+                                    btnMenu.style.borderColor = active ? 'rgba(34, 211, 238, 0.4)' : 'var(--border-subtle)';
+                                }
+                            }
+
+                            async function refreshGestureControlUI() {
+                                try {
+                                    var r = await fetch('/api/daemon/gesture/status');
+                                    if (!r.ok) return;
+                                    var d = await r.json();
+                                    applyGestureModeUI(!!(d && d.active), d && d.gesture_state);
+                                } catch(_) {}
+                            }
+
+                            async function toggleGestureControlMode(forceActive) {
+                                var btnHdr = document.getElementById('btnHeaderGestureMode');
+                                if (btnHdr) btnHdr.disabled = true;
+                                try {
+                                    var payload = (typeof forceActive === 'boolean') ? { active: forceActive } : {};
+                                    var r = await fetch('/api/daemon/gesture/toggle', {
+                                        method: 'POST',
+                                        headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify(payload)
+                                    });
+                                    if (r.ok) {
+                                        var d = await r.json();
+                                        applyGestureModeUI(!!(d && d.active), d && d.gesture_state);
+                                    }
+                                } catch(_) {
+                                } finally {
+                                    if (btnHdr) btnHdr.disabled = false;
+                                }
+                            }
+
+                            document.addEventListener('DOMContentLoaded', function() {
+                                refreshGestureControlUI();
+                                setInterval(function() {
+                                    if (!document.hidden) refreshGestureControlUI();
+                                }, 3500);
+                            });
 
                             async function quitUnleashApplication() {
                                 var btn = document.getElementById('btnQuitUnleashApp');

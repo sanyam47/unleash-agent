@@ -129,6 +129,12 @@ def get_hud_state_endpoint() -> Dict[str, Any]:
         mw_stat = {"active": False}
         pending_ms = None
 
+    try:
+        from backend.core.gesture_pilot import get_gesture_status
+        g_stat = get_gesture_status()
+    except Exception:
+        g_stat = {"active": False, "gesture_state": "OFF"}
+
     return {
         "status": "success",
         "hud_running": hud_running,
@@ -146,7 +152,31 @@ def get_hud_state_endpoint() -> Dict[str, Any]:
         "top_task_title": str(top_task.get("title", "")) if top_task else "",
         "meeting_watching": bool(mw_stat.get("active", False)),
         "pending_meeting_summary": pending_ms,
+        "gesture_active": bool(g_stat.get("active", False)),
+        "gesture_state": str(g_stat.get("gesture_state", "OFF")),
     }
+
+
+class GestureToggleRequest(BaseModel):
+    active: Optional[bool] = Field(default=None, description="True to turn on, False to turn off, None to toggle")
+    camera_index: Optional[int] = Field(default=None, description="Optional webcam index override")
+
+
+@router.get("/gesture/status")
+def get_gesture_status_endpoint() -> Dict[str, Any]:
+    """Returns live hand-gesture mouse/editing control status."""
+    from backend.core.gesture_pilot import get_gesture_status
+    res = get_gesture_status()
+    return {"status": "success", **res}
+
+
+@router.post("/gesture/toggle")
+def toggle_gesture_endpoint(req: Optional[GestureToggleRequest] = None) -> Dict[str, Any]:
+    """Starts, stops, or toggles webcam hand-gesture OS control."""
+    from backend.core.gesture_pilot import start_gesture_mode, stop_gesture_mode, toggle_gesture_mode
+    if req is None or req.active is None:
+        return toggle_gesture_mode()
+    return start_gesture_mode(camera_index=req.camera_index) if req.active else stop_gesture_mode()
 
 
 @router.post("/hud/toggle")
@@ -228,6 +258,11 @@ def cleanup_all_runtime_processes() -> None:
     try:
         from backend.core.voice_pilot import stop_speaking
         stop_speaking()
+    except Exception:
+        pass
+    try:
+        from backend.core.gesture_pilot import stop_gesture_mode
+        stop_gesture_mode()
     except Exception:
         pass
     try:

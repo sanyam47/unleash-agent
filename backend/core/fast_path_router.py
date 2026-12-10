@@ -54,6 +54,16 @@ _FAST_OS_INTENT_PROTOS: Dict[str, str] = {
         "Look through my camera to identify what I am holding or showing you",
         "Check via webcam what is in front of the camera right now",
     ],
+    "gesture_on": [
+        "Turn on hand gesture mode so I can control my laptop with my hand",
+        "Enable handsfree gesture control and track my hand with the camera",
+        "Start air mouse gesture control mode",
+    ],
+    "gesture_off": [
+        "Turn off hand gesture mode and release the camera",
+        "Stop gesture control and disable hand tracking",
+        "Exit air mouse handsfree gesture mode",
+    ],
     "battery_check": "Check laptop battery percentage, power status, and AC charging level",
     "ram_telemetry": "Check RAM memory usage, utilization percentage, and top memory processes",
     "hardware_telemetry": "Check CPU load, system hardware thermals, GPU temperature, and diagnostics",
@@ -119,6 +129,31 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
     words = [w for w in re.findall(r"[a-zA-Z0-9_\.-]+", clean)]
     sem = match_semantic_intent(clean, _FAST_OS_INTENT_PROTOS, min_score=0.56, min_margin=0.07)
 
+    # Explicit offline fallback for gesture mode toggles even before embeddings warm up
+    if re.search(r"\b(?:gesture|hand\s+control|air\s+mouse)\b", clean):
+        if re.search(r"\b(?:off|stop|disable|exit|close|quit|band)\b", clean):
+            from backend.core.gesture_pilot import stop_gesture_mode
+            g_res = stop_gesture_mode()
+            return {
+                "fast_path": True,
+                "tier": 1,
+                "action": "gesture_off",
+                "reply": g_res.get("message") or "Hand gesture mode stopped.",
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                "data": g_res,
+            }
+        if re.search(r"\b(?:on|start|enable|activate|chalu)\b", clean) or len(words) <= 4:
+            from backend.core.gesture_pilot import start_gesture_mode
+            g_res = start_gesture_mode()
+            return {
+                "fast_path": True,
+                "tier": 1,
+                "action": "gesture_on",
+                "reply": g_res.get("message") or g_res.get("error") or "Hand gesture mode enabled.",
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                "data": g_res,
+            }
+
     # Dynamic OS App / Browser Launch (runs via semantic match OR offline launch fallback when Ollama isn't up yet)
     is_launch_req = (sem is not None and sem[0] == "launch_app") or (
         sem is None and 2 <= len(words) <= 4 and words[0] in ("open", "launch", "start")
@@ -181,6 +216,32 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
             "confidence": confidence,
             "data": s_res,
+        }
+
+    if intent_name == "gesture_on":
+        from backend.core.gesture_pilot import start_gesture_mode
+        g_res = start_gesture_mode()
+        return {
+            "fast_path": True,
+            "tier": 1,
+            "action": "gesture_on",
+            "reply": g_res.get("message") or g_res.get("error") or "Hand gesture mode enabled.",
+            "latency_ms": latency_ms,
+            "confidence": confidence,
+            "data": g_res,
+        }
+
+    if intent_name == "gesture_off":
+        from backend.core.gesture_pilot import stop_gesture_mode
+        g_res = stop_gesture_mode()
+        return {
+            "fast_path": True,
+            "tier": 1,
+            "action": "gesture_off",
+            "reply": g_res.get("message") or "Hand gesture mode stopped.",
+            "latency_ms": latency_ms,
+            "confidence": confidence,
+            "data": g_res,
         }
 
     if intent_name == "inspect_webcam":

@@ -64,11 +64,13 @@ class IslandChatDrawer:
         self,
         backend_url: str = "http://127.0.0.1:8001",
         on_toggle_mic: Optional[Callable[[], None]] = None,
+        on_toggle_gesture: Optional[Callable[[], None]] = None,
         on_open_studio: Optional[Callable[[], None]] = None,
         on_expand_change: Optional[Callable[[bool], None]] = None,
     ):
         self.backend_url = backend_url.rstrip("/")
         self.on_toggle_mic = on_toggle_mic
+        self.on_toggle_gesture = on_toggle_gesture
         self.on_open_studio = on_open_studio
         self.on_expand_change = on_expand_change
 
@@ -82,6 +84,8 @@ class IslandChatDrawer:
         self._busy = False
         self._thinking = False
         self._mic_active = False
+        self._gesture_active = False
+        self._gesture_state = "OFF"
         self._mode = "IDLE"
         self._thumb_photo = None
         self._bg_photo = None
@@ -110,6 +114,14 @@ class IslandChatDrawer:
         if norm != self._mode:
             self._mode = norm
             self._q.put(("mode", norm))
+
+    def set_gesture_state(self, active: bool, state: str = "OFF") -> None:
+        act = bool(active)
+        st = str(state or ("READY" if act else "OFF")).upper()
+        if act != self._gesture_active or st != self._gesture_state:
+            self._gesture_active = act
+            self._gesture_state = st
+            self._q.put(("gesture", (act, st)))
 
     def show(self) -> None:
         self._visible = True
@@ -439,6 +451,28 @@ class IslandChatDrawer:
                     outline=(52, 59, 74, 140),
                     width=2,
                 )
+                right_anchor_x = sx0 - 7
+            else:
+                right_anchor_x = mx0 - 7
+
+            if self.on_toggle_gesture:
+                gw = 54
+                gx1 = right_anchor_x
+                gx0 = gx1 - gw
+                ui_boxes["gesture"] = (gx0, my0, gx1, my1)
+                if self._gesture_active:
+                    g_fill = (16, 48, 58, 255) if hover_zone[0] == "gesture" else (12, 38, 47, 255)
+                    g_out = (251, 191, 36, 200) if self._gesture_state == "DRAG" else (34, 211, 238, 190)
+                else:
+                    g_fill = (30, 35, 46, 255) if hover_zone[0] == "gesture" else (21, 25, 34, 255)
+                    g_out = (52, 59, 74, 140)
+                d.rounded_rectangle(
+                    [gx0 * 2, my0 * 2, gx1 * 2, my1 * 2],
+                    radius=mic_h,
+                    fill=g_fill,
+                    outline=g_out,
+                    width=2,
+                )
 
             # Optional dropped photo/file rounded card
             if has_preview:
@@ -495,6 +529,11 @@ class IslandChatDrawer:
             if self.on_open_studio and "studio" in ui_boxes:
                 sx0_u, _, sx1_u, _ = ui_boxes["studio"]
                 cv.create_text((sx0_u + sx1_u) // 2, cy_hdr, text="Studio", fill="#d1d5db", font=("Segoe UI", 8), tags=("chrome_lbl",))
+            if self.on_toggle_gesture and "gesture" in ui_boxes:
+                gx0_u, _, gx1_u, _ = ui_boxes["gesture"]
+                g_txt = "Hand ON" if self._gesture_active else "Hand"
+                g_fg = "#fbbf24" if (self._gesture_active and self._gesture_state == "DRAG") else ("#22d3ee" if self._gesture_active else "#9ca3af")
+                cv.create_text((gx0_u + gx1_u) // 2, cy_hdr, text=g_txt, fill=g_fg, font=("Segoe UI", 8, "bold" if self._gesture_active else "normal"), tags=("chrome_lbl",))
 
             send_txt = "·" if self._busy else "↑"
             cv.create_text(scx, scy - 1, text=send_txt, fill="#090a0d", font=("Segoe UI", 11, "bold"), tags=("chrome_lbl",))
@@ -680,7 +719,7 @@ class IslandChatDrawer:
         def _on_canvas_motion(ev):
             hz = _hit_zone(ev.x, ev.y)
             cv.configure(cursor=("hand2" if hz else ""))
-            if hz in ("close", "mic", "studio", "send") or hover_zone[0] in ("close", "mic", "studio", "send"):
+            if hz in ("close", "mic", "studio", "gesture", "send") or hover_zone[0] in ("close", "mic", "studio", "gesture", "send"):
                 if hz != hover_zone[0]:
                     hover_zone[0] = hz
                     if self._visible:
@@ -692,6 +731,8 @@ class IslandChatDrawer:
                 self.hide()
             elif hz == "mic" and self.on_toggle_mic:
                 self.on_toggle_mic()
+            elif hz == "gesture" and self.on_toggle_gesture:
+                self.on_toggle_gesture()
             elif hz == "studio" and self.on_open_studio:
                 self.on_open_studio()
             elif hz == "send":
@@ -773,7 +814,7 @@ class IslandChatDrawer:
                     elif kind == "anchor":
                         if self._visible:
                             _refresh_size()
-                    elif kind in ("mode", "mic"):
+                    elif kind in ("mode", "mic", "gesture"):
                         dirty_chrome = True
                     elif kind == "msg":
                         _write_log(val[0], val[1])

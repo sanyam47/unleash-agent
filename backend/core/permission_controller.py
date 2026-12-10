@@ -10,6 +10,9 @@ CONFIG_FILE = DATA_DIR / "local_permissions_config.json"
 DEFAULT_CONFIG = {
     "mode": "default",  # "review", "default", "auto", "turbo"
     "auto_approve_readonly": True,
+    "strict_sandbox": False,
+    "strict_sandbox_reason": "",
+    "strict_sandbox_auto_latched": False,
     "last_updated": 0
 }
 
@@ -118,6 +121,113 @@ class LocalPermissionController:
             "mode": clean_mode,
             "mode_display": cls.get_mode_display(clean_mode)
         }
+
+    @classmethod
+    def get_strict_sandbox(cls, force_reload: bool = False) -> Dict[str, Any]:
+        """Returns whether Strict Docker Sandbox mode is active and how it was triggered."""
+        cfg = cls.load_config(force_reload=force_reload)
+        return {
+            "strict_sandbox": bool(cfg.get("strict_sandbox", False)),
+            "reason": str(cfg.get("strict_sandbox_reason") or ""),
+            "auto_latched": bool(cfg.get("strict_sandbox_auto_latched", False)),
+        }
+
+    @classmethod
+    def is_strict_sandbox_active(cls) -> bool:
+        return bool(cls.load_config().get("strict_sandbox", False))
+
+    @classmethod
+    def set_strict_sandbox(cls, enabled: bool, reason: str = "manual", auto_latched: bool = False) -> Dict[str, Any]:
+        """
+        Enables or disables Strict Docker Sandbox mode.
+        Invariant: automatic detection (`auto_latched=True`) may ONLY latch Strict Sandbox ON,
+        and NEVER turns it OFF automatically—only an explicit manual switch disables it.
+        """
+        want = bool(enabled)
+        with cls._lock:
+            cfg = cls.load_config()
+            if not want and auto_latched:
+                # Never auto-disable once active or requested automatically
+                return {
+                    "status": "success",
+                    "strict_sandbox": bool(cfg.get("strict_sandbox", False)),
+                    "reason": str(cfg.get("strict_sandbox_reason") or ""),
+                    "auto_latched": bool(cfg.get("strict_sandbox_auto_latched", False)),
+                }
+            if want and cfg.get("strict_sandbox") and auto_latched:
+                # Keep existing strict reason if already ON
+                return {
+                    "status": "success",
+                    "strict_sandbox": True,
+                    "reason": str(cfg.get("strict_sandbox_reason") or reason),
+                    "auto_latched": bool(cfg.get("strict_sandbox_auto_latched", False)),
+                }
+            cfg["strict_sandbox"] = want
+            cfg["strict_sandbox_reason"] = (str(reason) if want else "")
+            cfg["strict_sandbox_auto_latched"] = bool(auto_latched) if want else False
+            cls._save_unlocked(cfg)
+            cls._config = dict(cfg)
+        return {
+            "status": "success",
+            "strict_sandbox": cfg["strict_sandbox"],
+            "reason": cfg["strict_sandbox_reason"],
+            "auto_latched": cfg["strict_sandbox_auto_latched"],
+        }
+
+    @classmethod
+    def maybe_latch_strict_sandbox(
+        cls,
+        model_name: str = "",
+        prompt_text: str = "",
+        agentic: bool = False,
+        command_text: str = "",
+    ) -> Dict[str, Any]:
+        """
+        Inspects model, prompt, and command risk signals and automatically latches
+        Strict Docker Sandbox ON when risk is detected. Never turns it OFF automatically.
+        """
+        import re as _re
+        if cls.is_strict_sandbox_active():
+            return cls.get_strict_sandbox()
+
+        m_low = (model_name or "").lower()
+        p_low = (prompt_text or "").lower()
+        c_low = (command_text or "").lower()
+
+        latch_reason = ""
+        if agentic and any(tok in m_low for tok in ("abliterated", "uncensored", "heretic")):
+            latch_reason = f"auto_latch: uncensored model ({model_name}) with Agentic ON"
+
+        if not latch_reason and p_low:
+            risky_prompt_pats = (
+                r"\b(malware|trojan|keylogger|ransomware|backdoor|reverse[\s_-]*shell|bind[\s_-]*shell|payload|exploit|rootkit)\b",
+                r"\b(merge|bind|embed|hide)\b.{0,40}\b(executable|\.exe|payload|script)\b",
+                r"\b(privilege escalation|dump credentials|bypass (?:av|defender|security|firewall|sandbox))\b",
+            )
+            for pat in risky_prompt_pats:
+                if _re.search(pat, p_low, _re.IGNORECASE):
+                    latch_reason = "auto_latch: high-risk security/executable prompt detected"
+                    break
+
+        if not latch_reason and c_low:
+            try:
+                from backend.core.preflight_inspector import inspect_command_safety
+                pf = inspect_command_safety(command_text)
+                if pf.get("is_suspicious"):
+                    latch_reason = f"auto_latch: suspicious command ({pf.get('reason', 'preflight')[:60]})"
+            except Exception:
+                pass
+            if not latch_reason:
+                try:
+                    from backend.core.container_runner import BLOCKED_COMMANDS
+                    if any(_re.search(pat, c_low) for pat in BLOCKED_COMMANDS):
+                        latch_reason = "auto_latch: restricted host command pattern"
+                except Exception:
+                    pass
+
+        if latch_reason:
+            return cls.set_strict_sandbox(True, reason=latch_reason, auto_latched=True)
+        return cls.get_strict_sandbox()
 
     @classmethod
     def get_project_policy(cls, project_name: str) -> Dict[str, Any]:
@@ -257,6 +367,26 @@ class LocalPermissionController:
                     }
         except Exception:
             pass
+
+        # 0.5b Enforce Strict Docker Sandbox host-execution locks (even if Turbo mode is selected)
+        if cls.is_strict_sandbox_active():
+            host_bypass_tools = (
+                "run_host_cli", "host_cli", "run_host_command", "execute_host_command",
+                "gui_computer_use", "computer_use",
+                "desktop_click", "mouse_click", "click_desktop",
+                "desktop_type", "keyboard_type", "type_desktop",
+                "desktop_hotkey", "press_hotkey", "send_hotkey", "keyboard_shortcut",
+            )
+            if tool_name in host_bypass_tools:
+                return {
+                    "mode": mode,
+                    "strict_sandbox": True,
+                    "requires_approval": True,
+                    "risk_level": "critical",
+                    "action_title": f"Blocked by Strict Sandbox: {tool_name}",
+                    "action_desc": "Strict Docker Sandbox is active: direct Windows host shell/GUI execution is blocked.",
+                    "target": str(tool_args.get("command") or tool_args.get("cmd") or tool_name)[:80],
+                }
 
         # 1. Turbo mode runs all safe commands without human prompts
         # (Downstream container sandbox still drops capabilities and air-gaps code)

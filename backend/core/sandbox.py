@@ -640,9 +640,18 @@ def execute_in_sandbox(
 
     # 2. Docker Isolation:
     # - Always use Docker if already running.
-    # - If code is HIGH/MEDIUM risk (`requires_docker`), lazily start Docker on demand & fail closed if unavailable.
+    # - If Strict Sandbox mode is active OR code is HIGH/MEDIUM risk (`requires_docker`),
+    #   lazily start Docker on demand & fail closed if unavailable.
+    strict_sandbox = False
+    try:
+        from backend.core.permission_controller import LocalPermissionController
+        strict_sandbox = LocalPermissionController.is_strict_sandbox_active()
+    except Exception:
+        strict_sandbox = False
+
+    must_docker = bool(safety_check.get("requires_docker") or strict_sandbox)
     docker_ready = is_docker_available()
-    if not docker_ready and safety_check.get("requires_docker"):
+    if not docker_ready and must_docker:
         docker_ready = ensure_docker_ready(timeout_sec=20.0)
         if not docker_ready:
             return {
@@ -650,7 +659,7 @@ def execute_in_sandbox(
                 "status": "blocked",
                 "exit_code": -1,
                 "stdout": "",
-                "stderr": "SECURITY POLICY BLOCK: High-risk script requires Docker container isolation, but Docker Desktop is unavailable or failed to initialize.",
+                "stderr": "SECURITY POLICY BLOCK: Strict/High-Risk Docker isolation is required, but Docker Desktop is unavailable or failed to initialize.",
                 "execution_time_ms": 0,
                 "language": language,
                 "risk_level": safety_check["risk_level"],
@@ -678,6 +687,22 @@ def execute_in_sandbox(
                 "sandboxed": True,
                 "engine": docker_result["engine"],
                 "engine_detail": docker_result["engine_detail"],
+                "timestamp": time.time()
+            }
+        elif strict_sandbox:
+            return {
+                "run_id": run_id,
+                "status": "blocked",
+                "exit_code": -1,
+                "stdout": "",
+                "stderr": f"SECURITY POLICY BLOCK: Strict Sandbox requires Docker Linux container execution (language '{language}' cannot fall back to host Windows).",
+                "execution_time_ms": 0,
+                "language": language,
+                "risk_level": safety_check["risk_level"],
+                "created_files": [],
+                "sandboxed": True,
+                "engine": "security_gate",
+                "engine_detail": "Strict Sandbox Fail-Closed",
                 "timestamp": time.time()
             }
 

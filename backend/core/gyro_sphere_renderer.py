@@ -38,6 +38,8 @@ class SphereVisualState:
     task_progress: float = 0.0      # [0.0 .. 100.0] active background task %
     active_tasks_count: int = 0
     hovered: bool = False
+    gesture_active: bool = False    # Webcam hand-gesture OS control ON/OFF
+    gesture_state: str = "OFF"      # OFF | READY | MOVE | CLICK | DBL_CLICK | DRAG | SCROLL | ZOOM_IN | ZOOM_OUT | PAUSED
 
 
 class GyroSphereRenderer:

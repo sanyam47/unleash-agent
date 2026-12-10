@@ -191,6 +191,13 @@ def capture_camera_photo(
         fname += ".jpg"
     abs_path = str((photos_dir / fname).resolve())
 
+    paused_gestures = False
+    try:
+        from backend.core.gesture_pilot import pause_gesture_camera_for_capture
+        paused_gestures = pause_gesture_camera_for_capture()
+    except Exception:
+        pass
+
     cap = None
     try:
         backend_flag = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
@@ -231,6 +238,12 @@ def capture_camera_photo(
         if cap is not None:
             try:
                 cap.release()
+            except Exception:
+                pass
+        if paused_gestures:
+            try:
+                from backend.core.gesture_pilot import resume_gesture_camera_after_capture
+                resume_gesture_camera_after_capture()
             except Exception:
                 pass
 

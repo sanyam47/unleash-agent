@@ -24,6 +24,7 @@ def get_ollama_base_url() -> str:
         return os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 
 OLLAMA_BASE_URL = get_ollama_base_url()
+_MODEL_THINKING_CACHE: Dict[str, bool] = {}
 
 
 def sanitize_executive_response(reply: str) -> str:
@@ -689,8 +690,20 @@ def send_chat_message(req: ChatRequest):
     from backend.core.intent_gate import classify_user_action_intent_adaptive, is_daemon_task_request
     is_actionable, intent_type = classify_user_action_intent_adaptive(latest_prompt, is_frontier_tier=is_frontier_tier)
 
-    # Phase 7: Autonomous Background Daemon Mode Interception
-    if is_daemon_task_request(latest_prompt):
+    # Auto-latch Strict Docker Sandbox ON (never auto-OFF) if model/prompt carries risk
+    strict_sandbox_state: Dict[str, Any] = {"strict_sandbox": False, "reason": "", "auto_latched": False}
+    try:
+        from backend.core.permission_controller import LocalPermissionController
+        strict_sandbox_state = LocalPermissionController.maybe_latch_strict_sandbox(
+            model_name=req.model,
+            prompt_text=latest_prompt,
+            agentic=bool(req.agentic),
+        )
+    except Exception:
+        pass
+
+    # Phase 7: Autonomous Background Daemon Mode Interception (only when Agentic Mode is ON)
+    if req.agentic and is_daemon_task_request(latest_prompt):
         from backend.core.task_daemon import spawn_daemon_task
         task_info = spawn_daemon_task(title=latest_prompt[:80], description=latest_prompt, project_name=req.project_name or "default_project")
         ack_message = (
@@ -1098,6 +1111,7 @@ def send_chat_message(req: ChatRequest):
                     context_window=req.context_window or 8192,
                     chat_history=recent_history,
                     token_saver=bool(req.token_saver),
+                    allow_write_exec=bool(req.agentic),
                 )
 
             agent_reply = agent_res["reply"]
@@ -1248,9 +1262,19 @@ def send_chat_message(req: ChatRequest):
     tier_chat_tok = int(chat_profile.get("num_predict_chat", 512))
     tier_action_tok = int(chat_profile.get("num_predict_action", 2048))
 
+    model_low = (req.model or "").lower()
+    is_thinking_model = bool(
+        _MODEL_THINKING_CACHE.get(req.model, False)
+        or any(tok in model_low for tok in ("qwen3", "deepseek-r1", "qwq", "gpt-oss"))
+    )
+
     if tier_profile.get("tier") in ("cpu_safe", "lite_edge"):
         ctx_window = min(req.context_window or tier_ctx_cap, tier_ctx_cap)
-        if not is_actionable:
+        if is_thinking_model:
+            # Thinking models count hidden <think> reasoning toward num_predict; 512 starves final content
+            num_predict = max(req.max_tokens or 3072, 3072)
+            ctx_window = min(max(ctx_window, 4096), tier_ctx_cap if tier_ctx_cap >= 4096 else 4096)
+        elif not is_actionable:
             num_predict = min(req.max_tokens or tier_chat_tok, tier_chat_tok)
             ctx_window = min(ctx_window, 2048 if tier_profile.get("tier") == "cpu_safe" else 4096)
         else:
@@ -1258,7 +1282,10 @@ def send_chat_message(req: ChatRequest):
     else:
         # Cloud Balanced / Frontier Ultra / High-VRAM GPU: unlock deep context and generous output tokens
         ctx_window = max(req.context_window or tier_ctx_cap, min(tier_ctx_cap, 32768))
-        num_predict = max(req.max_tokens or tier_chat_tok, tier_action_tok if is_actionable else tier_chat_tok)
+        base_np = max(req.max_tokens or tier_chat_tok, tier_action_tok if is_actionable else tier_chat_tok)
+        num_predict = max(base_np, 3072) if is_thinking_model else base_np
+
+    ollama_timeout = 360 if is_thinking_model else 120
 
     _ollama_tok_cb = None
     try:
@@ -1287,17 +1314,51 @@ def send_chat_message(req: ChatRequest):
             headers={"Content-Type": "application/json"}
         )
 
+        msg: Dict[str, Any] = {"role": "assistant"}
+        usage_meta: Dict[str, Any] = {}
         start_time = time.time()
-        with urllib.request.urlopen(api_req, timeout=120) as resp:
-            if ollama_payload["stream"] and callable(_ollama_tok_cb):
-                from backend.core.agent_engine import read_ollama_stream_ndjson
-                reply_content, eval_count, eval_duration_ns = read_ollama_stream_ndjson(resp, _ollama_tok_cb)
-            else:
-                res_data = json.loads(resp.read().decode("utf-8"))
-                msg = res_data.get("message", {})
-                eval_count = res_data.get("eval_count", 0)
-                eval_duration_ns = res_data.get("eval_duration", 0)
-                reply_content = msg.get("content", "")
+
+        def _run_ollama_once(np_limit: int, req_timeout: int):
+            ollama_payload["options"]["num_predict"] = int(np_limit)
+            raw_bytes = json.dumps(ollama_payload).encode("utf-8")
+            req_obj = urllib.request.Request(
+                f"{get_ollama_base_url()}/api/chat",
+                data=raw_bytes,
+                headers={"Content-Type": "application/json"},
+            )
+            loc_msg: Dict[str, Any] = {"role": "assistant"}
+            loc_usage: Dict[str, Any] = {}
+            with urllib.request.urlopen(req_obj, timeout=req_timeout) as resp_obj:
+                if ollama_payload["stream"] and callable(_ollama_tok_cb):
+                    from backend.core.agent_engine import read_ollama_stream_ndjson
+                    rc, ec, ed = read_ollama_stream_ndjson(
+                        resp_obj,
+                        _ollama_tok_cb,
+                        usage_out=loc_usage,
+                    )
+                else:
+                    res_data = json.loads(resp_obj.read().decode("utf-8"))
+                    loc_msg = res_data.get("message", {})
+                    ec = res_data.get("eval_count", 0)
+                    ed = res_data.get("eval_duration", 0)
+                    rc = loc_msg.get("content", "")
+            return loc_msg, rc, ec, ed, loc_usage
+
+        msg, reply_content, eval_count, eval_duration_ns, usage_meta = _run_ollama_once(num_predict, ollama_timeout)
+        thinking_txt = str(msg.get("thinking") or usage_meta.get("thinking_text") or "").strip()
+
+        # Name-independent auto-detection: if ANY custom/new model spent a small num_predict inside `thinking`
+        # and returned blank `content`, remember it dynamically and retry once with full 3072-token budget.
+        if thinking_txt:
+            _MODEL_THINKING_CACHE[req.model] = True
+            if not (reply_content or "").strip() and num_predict < 3072:
+                num_predict = max(req.max_tokens or 3072, 3072)
+                ollama_timeout = 360
+                msg, reply_content, eval_count, eval_duration_ns, usage_meta = _run_ollama_once(num_predict, ollama_timeout)
+                thinking_txt = str(msg.get("thinking") or usage_meta.get("thinking_text") or "").strip()
+
+        if not (reply_content or "").strip() and thinking_txt:
+            reply_content = f"[Model reached token limit while reasoning]\n\n{thinking_txt}"
         elapsed = time.time() - start_time
         
         # Calculate tokens/second
@@ -1339,7 +1400,7 @@ def send_chat_message(req: ChatRequest):
                     data=obs_post_data,
                     headers={"Content-Type": "application/json"}
                 )
-                with urllib.request.urlopen(obs_api_req, timeout=120) as obs_resp:
+                with urllib.request.urlopen(obs_api_req, timeout=ollama_timeout) as obs_resp:
                     obs_res_data = json.loads(obs_resp.read().decode("utf-8"))
                     second_msg = obs_res_data.get("message", {})
                     if second_msg.get("content"):
@@ -1399,6 +1460,7 @@ def send_chat_message(req: ChatRequest):
             "active_skills": active_skills_names,
             "bake_recommendation": bake_recommendation,
             "knowledge_proposal": knowledge_proposal,
+            "strict_sandbox": strict_sandbox_state,
             "telemetry": {
                 "eval_tokens": eval_count,
                 "tokens_per_second": tok_per_sec,
@@ -2910,6 +2972,11 @@ def get_execution_status_endpoint(project_name: str):
 class PermissionModeUpdateRequest(BaseModel):
     mode: str = Field(..., description="'review', 'default', 'auto', or 'turbo'")
 
+
+class StrictSandboxUpdateRequest(BaseModel):
+    enabled: bool = Field(..., description="True to enforce Strict Docker Sandbox; False to manually disarm")
+
+
 class ActionApprovalRequest(BaseModel):
     project_name: str = Field(..., description="Project workspace name")
     approved: bool = Field(..., description="True to approve execution, False to reject")
@@ -2922,7 +2989,8 @@ def get_permission_mode_endpoint():
     mode = LocalPermissionController.get_mode()
     return {
         "mode": mode,
-        "mode_display": LocalPermissionController.get_mode_display(mode)
+        "mode_display": LocalPermissionController.get_mode_display(mode),
+        **LocalPermissionController.get_strict_sandbox(),
     }
 
 
@@ -2931,6 +2999,20 @@ def set_permission_mode_endpoint(req: PermissionModeUpdateRequest):
     """Sets Antigravity local permission mode: 'review', 'default', 'auto', or 'turbo'."""
     from backend.core.permission_controller import LocalPermissionController
     return LocalPermissionController.set_mode(req.mode)
+
+
+@router.get("/permissions/strict_sandbox")
+def get_strict_sandbox_endpoint():
+    """Returns whether Strict Docker Sandbox mode is latched/enabled."""
+    from backend.core.permission_controller import LocalPermissionController
+    return {"status": "success", **LocalPermissionController.get_strict_sandbox()}
+
+
+@router.post("/permissions/strict_sandbox")
+def set_strict_sandbox_endpoint(req: StrictSandboxUpdateRequest):
+    """Manually enables or disables Strict Docker Sandbox mode."""
+    from backend.core.permission_controller import LocalPermissionController
+    return LocalPermissionController.set_strict_sandbox(enabled=req.enabled, reason="manual", auto_latched=False)
 
 
 @router.post("/execution/approve")

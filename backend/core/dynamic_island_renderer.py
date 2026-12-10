@@ -47,6 +47,7 @@ class DynamicIslandRenderer:
         expanded = (
             state.hovered
             or state.mode in ("LISTENING", "THINKING", "SPEAKING", "WARMING_UP")
+            or state.gesture_active
             or state.active_tasks_count > 0
             or self._drop_flash > 0.05
         )
@@ -71,6 +72,7 @@ class DynamicIslandRenderer:
         is_awake = (
             state.hovered
             or state.mode in ("LISTENING", "THINKING", "SPEAKING", "WARMING_UP")
+            or state.gesture_active
             or state.active_tasks_count > 0
             or self._drop_flash > 0.05
         )
@@ -134,11 +136,21 @@ class DynamicIslandRenderer:
         )
 
         # Hairline status rim
+        g_state = str(getattr(state, "gesture_state", "OFF") or "OFF").upper()
         if self._drop_flash > 0.1 or state.mode == "SPEAKING":
             rim_col = (110, 247, 198, 175)
         elif state.mode == "WARMING_UP":
             pulse = int(110 + 95 * (0.5 + 0.5 * math.sin(self._phase * 2.8)))
             rim_col = (56, 189, 248, pulse)
+        elif state.gesture_active:
+            if g_state == "DRAG":
+                rim_col = (251, 191, 36, 200)   # Amber while grabbing/dragging clip
+            elif g_state.startswith("ZOOM"):
+                rim_col = (167, 139, 250, 190)  # Violet while two-hand zooming
+            elif g_state == "PAUSED":
+                rim_col = (148, 163, 184, 130)  # Muted slate when fist-paused
+            else:
+                rim_col = (34, 211, 238, 185)   # Crisp cyan while tracking hand
         elif state.mode == "LISTENING":
             rim_col = (16, 185, 129, 155)
         elif state.mode == "THINKING":
@@ -159,6 +171,7 @@ class DynamicIslandRenderer:
         eye_sep = int(round(24 + 10 * t))
         is_sleeping = (
             state.mode == "IDLE"
+            and not state.gesture_active
             and state.active_tasks_count == 0
             and self._drop_flash < 0.08
         )
@@ -312,6 +325,18 @@ class DynamicIslandRenderer:
                 dot_r = 7
                 dx = left + 24
                 draw.ellipse([dx - dot_r, cy - dot_r, dx + dot_r, cy + dot_r], fill=(96, 165, 250, 235))
+
+            # Right-side hand-tracking indicator dot when Gesture Mode is active
+            if state.gesture_active and state.mode != "LISTENING":
+                gx = right - 24
+                g_col = (
+                    (251, 191, 36, 240) if g_state == "DRAG"
+                    else (167, 139, 250, 235) if g_state.startswith("ZOOM")
+                    else (148, 163, 184, 190) if g_state == "PAUSED"
+                    else (34, 211, 238, 235)
+                )
+                draw.ellipse([gx - 6, cy - 6, gx + 6, cy + 6], fill=g_col)
+                draw.ellipse([gx - 10, cy - 10, gx + 10, cy + 10], outline=(g_col[0], g_col[1], g_col[2], 105), width=2)
 
         resample = getattr(Image, "Resampling", Image).LANCZOS
         return img.resize((self.width, self.height), resample)

@@ -685,6 +685,54 @@ def _pcm_float32_to_wav_bytes(samples, sample_rate: int = 16000) -> bytes:
     return buf.getvalue()
 
 
+_WHISPER_PHANTOM_EXACT = {
+    "thank you",
+    "thank you very much",
+    "thanks for watching",
+    "thank you all so much for being here today",
+    "outro music",
+    "music",
+    "subtitles by",
+    "bye",
+    "you",
+    "i",
+    "and",
+}
+
+
+def is_whisper_hallucination(text: str) -> bool:
+    """Detects Whisper silence/noise hallucinations (repetition loops & outro artifacts)."""
+    import re
+    clean = re.sub(r"[^\w\s]", " ", (text or "").lower())
+    clean = re.sub(r"\s+", " ", clean).strip()
+    if not clean:
+        return True
+    if clean in _WHISPER_PHANTOM_EXACT:
+        return True
+
+    words = clean.split()
+    if len(words) >= 4:
+        streak = 1
+        for idx in range(1, len(words)):
+            if words[idx] == words[idx - 1]:
+                streak += 1
+                if streak >= 4:
+                    return True
+            else:
+                streak = 1
+
+    if len(words) >= 6 and (len(set(words)) / float(len(words))) < 0.38:
+        return True
+
+    if len(words) >= 8:
+        # Catch 2-word / 3-word phrase loops (e.g. "look at that look at that look at that")
+        bigrams = [f"{words[i]} {words[i+1]}" for i in range(len(words) - 1)]
+        if bigrams and max(bigrams.count(bg) for bg in set(bigrams)) >= 3:
+            return True
+
+    return False
+
+
 def _transcribe_pcm16_samples(pcm_bytes: bytes) -> str:
     """Runs AEC + Silero VAD + PCM conditioning, then dispatches to Cloud STT (if configured) or local faster-whisper."""
     import numpy as np
@@ -731,17 +779,19 @@ def _transcribe_pcm16_samples(pcm_bytes: bytes) -> str:
             temperature=0.0,
             vad_filter=False,
             condition_on_previous_text=False,
-            compression_ratio_threshold=2.2,
-            no_speech_threshold=0.55,
+            compression_ratio_threshold=1.85,
+            no_speech_threshold=0.52,
             log_prob_threshold=-0.85,
             hotwords=active_hw,
         )
         text = " ".join(
             seg.text.strip()
             for seg in segments
-            if seg.text and getattr(seg, "no_speech_prob", 0.0) < 0.65
+            if seg.text
+            and getattr(seg, "no_speech_prob", 0.0) < 0.55
+            and getattr(seg, "compression_ratio", 0.0) < 1.9
         ).strip()
-        if text:
+        if text and not is_whisper_hallucination(text):
             return text
     return ""
 
@@ -855,7 +905,7 @@ def match_wake_word(transcribed_text: str, wake_words: Optional[list] = None) ->
     import re
     clean_words = re.sub(r"[^\w\s]", " ", (transcribed_text or "").lower())
     clean_words = re.sub(r"\s+", " ", clean_words).strip()
-    if not clean_words:
+    if not clean_words or is_whisper_hallucination(clean_words):
         return None, ""
 
     candidates = [w.strip().lower() for w in (wake_words or load_wake_words()) if w and w.strip()]
@@ -979,8 +1029,9 @@ def listen_for_wake_words(
                 print(f"[WakeWord]: Mic calibrated (energy_threshold={recognizer.energy_threshold:.1f})")
             except Exception:
                 pass
-            t_whisper.join(timeout=45.0)
-            t_vad.join(timeout=15.0)
+            # Enter listening immediately instead of blocking 45s on Whisper CUDA warmup;
+            # Silero VAD loads in ~0.4s and Whisper finishes warming in the background daemon thread.
+            t_vad.join(timeout=2.0)
             _DUPLEX_STATE = "IDLE"
 
             while stop_event is None or not stop_event.is_set():
@@ -1358,7 +1409,11 @@ def handle_wake_activation(initial_command: str, recognizer, source):
         try:
             print(f"[WakeWord Replying]: '{reply[:120]}'")
             speak_aloud(reply)
-            if str(reply or "").strip().endswith("?"):
+            # Only open wake-word-free follow-up when a pending HIL confirmation exists;
+            # never open hot-mic follow-up just because a chatty reply ended with '?'
+            with _APPROVAL_LOCK:
+                has_pending = _PENDING_VOICE_APPROVAL is not None
+            if has_pending:
                 _open_voice_followup_window()
         finally:
             _DUPLEX_STATE = "IDLE"
@@ -1383,7 +1438,7 @@ def handle_wake_activation(initial_command: str, recognizer, source):
         cmd_audio = recognizer.listen(source, timeout=6.0, phrase_time_limit=20.0)
         cmd_text = transcribe_audio_local_or_cloud(recognizer, cmd_audio)
         print(f"[WakeWord Directive Captured]: '{cmd_text}'")
-        if cmd_text:
+        if cmd_text and not is_whisper_hallucination(cmd_text):
             _execute_directive(cmd_text)
     except Exception as e:
         print(f"[WakeWord Notice]: {e}")

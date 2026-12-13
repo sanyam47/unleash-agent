@@ -553,15 +553,22 @@ class BackendBridge:
             self._visual_state.gesture_state = "READY" if new_state else "OFF"
 
         def _worker():
+            server_reachable = False
             try:
-                res = self._http_json("/api/daemon/gesture/toggle", method="POST", payload={"active": new_state}, timeout=3.0)
+                res = self._http_json("/api/daemon/gesture/toggle", method="POST", payload={"active": new_state}, timeout=6.0)
+                server_reachable = True
                 if isinstance(res, dict) and "active" in res:
                     with self._state_lock:
                         self._visual_state.gesture_active = bool(res["active"])
                         self._visual_state.gesture_state = str(res.get("gesture_state") or ("READY" if res["active"] else "OFF"))
                 return
-            except Exception:
-                pass
+            except Exception as http_err:
+                # Only fall back to in-process gesture worker if the backend server is genuinely offline
+                err_txt = str(http_err).lower()
+                if "timed out" in err_txt:
+                    server_reachable = True
+            if server_reachable:
+                return
             try:
                 from backend.core.gesture_pilot import toggle_gesture_mode
                 res = toggle_gesture_mode(active=new_state)

@@ -1014,7 +1014,9 @@ def send_chat_message(req: ChatRequest):
             should_execute_agentic = True
         else:
             print(f"[Intent Gate]: Non-actionable inquiry detected ('{latest_prompt[:50]}'). Fast-routing directly to conversational chat without workspace overhead.")
-    elif is_actionable and intent_type == "jarvis_os_action":
+    elif is_actionable and intent_type == "jarvis_os_action" and not re.search(
+        r"\b(?:chat\s*gpt|gpt|gemini|claude)\s+said\b", latest_prompt, re.IGNORECASE
+    ):
         # Jarvis OS Executive Actions: seamlessly execute host tools (launch app, telemetry, volume, browser)
         # without forcing the user to manually flip on the heavy multi-file coding agent mode.
         should_execute_agentic = True

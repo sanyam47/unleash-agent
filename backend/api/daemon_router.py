@@ -581,3 +581,61 @@ def get_async_job_endpoint(job_id: str) -> Dict[str, Any]:
     if not job:
         raise HTTPException(status_code=404, detail=f"Async job '{job_id}' not found.")
     return {"status": "success", "job": job}
+
+
+# ---------------------------------------------------------------------------
+# Autonomous Simulation Lab Endpoints (Build -> Mock -> Simulate -> Fix -> Report)
+# ---------------------------------------------------------------------------
+
+class SimLabStartRequest(BaseModel):
+    goal: str = Field(..., description="App, website, or defensive security tool to build and simulate")
+    max_rounds: int = Field(default=5, ge=1, le=100)
+    max_minutes: float = Field(default=15.0, ge=0.5, le=720.0)
+    model: str = Field(default="jarvis-qlora:latest")
+    personas: Optional[List[str]] = Field(default=None)
+    strict_sandbox: bool = Field(default=False)
+
+
+@router.post("/sim-lab/start")
+def start_sim_lab_endpoint(req: SimLabStartRequest) -> Dict[str, Any]:
+    """Starts an isolated Simulation Lab run asynchronously in a background worker."""
+    from backend.core.sim_lab import start_simulation_lab_async
+    res = start_simulation_lab_async(
+        goal=req.goal,
+        max_rounds=req.max_rounds,
+        max_minutes=req.max_minutes,
+        model=req.model,
+        personas=req.personas,
+        strict_sandbox=req.strict_sandbox,
+    )
+    if res.get("status") == "blocked":
+        raise HTTPException(status_code=403, detail=res.get("error", "Simulation goal blocked by safety policy."))
+    return res
+
+
+@router.get("/sim-lab/runs")
+def list_sim_lab_runs_endpoint(limit: int = 20) -> Dict[str, Any]:
+    """Lists recent Simulation Lab runs and their pass scores."""
+    from backend.core.sim_lab import list_sim_runs
+    runs = list_sim_runs(limit=limit)
+    return {"status": "success", "count": len(runs), "runs": runs}
+
+
+@router.get("/sim-lab/{sim_id}")
+def get_sim_lab_run_endpoint(sim_id: str) -> Dict[str, Any]:
+    """Gets live status, round traces, mock files, and final report for a Simulation Lab run."""
+    from backend.core.sim_lab import load_sim_state
+    st = load_sim_state(sim_id)
+    if not st:
+        raise HTTPException(status_code=404, detail=f"Simulation '{sim_id}' not found.")
+    return {"status": "success", "simulation": st}
+
+
+@router.post("/sim-lab/{sim_id}/cancel")
+def cancel_sim_lab_run_endpoint(sim_id: str) -> Dict[str, Any]:
+    """Cancels an active Simulation Lab run cleanly."""
+    from backend.core.sim_lab import cancel_sim_run
+    res = cancel_sim_run(sim_id)
+    if res.get("status") == "error":
+        raise HTTPException(status_code=404, detail=res.get("error", "Simulation not found."))
+    return res

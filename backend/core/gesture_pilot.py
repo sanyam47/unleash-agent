@@ -278,8 +278,10 @@ class GestureStateEngine:
     TAP_MIN_DURATION = 0.025
     TAP_MAX_DURATION = 0.45
     DOUBLE_TAP_WINDOW = 0.48
-    POST_CLICK_FREEZE_SEC = 0.14
+    POST_CLICK_FREEZE_SEC = 0.15
     FIST_HOLD_SEC = 0.24
+    HAND_DROP_GRACE_SEC = 0.16
+    HAND_DROP_HOLD_GRACE_SEC = 0.26
 
     RIGHT_CLICK_HOLD_SEC = 0.36
     RIGHT_CLICK_COOLDOWN_SEC = 0.80
@@ -288,7 +290,7 @@ class GestureStateEngine:
 
     # Finger-only gain (screen pixels per 1.0 palm_size unit of index tip tilt relative to knuckle)
     POINT_GAIN_X = 2250.0
-    POINT_GAIN_Y = 1900.0
+    POINT_GAIN_Y = 1650.0
     DRAG_GAIN_X = 1550.0
     DRAG_GAIN_Y = 1200.0
 
@@ -306,8 +308,10 @@ class GestureStateEngine:
         self.roi_y = roi_y
         self.mirror_x = bool(mirror_x)
 
-        self._fx = OneEuroFilter(min_cutoff=1.35, beta=0.10, d_cutoff=1.0)
-        self._fy = OneEuroFilter(min_cutoff=1.35, beta=0.10, d_cutoff=1.0)
+        self._fx = OneEuroFilter(min_cutoff=2.10, beta=0.22, d_cutoff=1.0)
+        self._fy = OneEuroFilter(min_cutoff=2.10, beta=0.22, d_cutoff=1.0)
+        self._aim_fx = OneEuroFilter(min_cutoff=5.50, beta=0.45, d_cutoff=1.2)
+        self._aim_fy = OneEuroFilter(min_cutoff=5.50, beta=0.45, d_cutoff=1.2)
 
         self._cursor: Tuple[int, int] = (self.screen_w // 2, self.screen_h // 2)
         self._cur_fx: float = float(self._cursor[0])
@@ -315,6 +319,7 @@ class GestureStateEngine:
         self._cursor_hist: List[Tuple[float, int, int]] = []
         self._smooth_palm: Optional[float] = None
         self._last_palm_center: Optional[Tuple[float, float]] = None
+        self._last_hand_seen_t: float = -10.0
 
         # Relative Point & Drag incremental anchors (works anywhere in camera view, zero jump!)
         self._prev_point_aim: Optional[Tuple[float, float]] = None
@@ -366,6 +371,8 @@ class GestureStateEngine:
     def _reset_point_tracking(self) -> None:
         self._prev_point_aim = None
         self._point_confirm_frames = 0
+        self._aim_fx.reset()
+        self._aim_fy.reset()
 
     def _reset_mid_zoom(self) -> None:
         self._mid_zooming = False
@@ -391,11 +398,11 @@ class GestureStateEngine:
         gain_x: float,
         gain_y: float,
         t: float,
-        deadband_norm: float = 0.011,
+        deadband_norm: float = 0.0055,
     ) -> Tuple[bool, Tuple[int, int]]:
         """
-        Integrates normalized relative delta with FPS-independent velocity scaling & 1-Euro smoothing.
-        Slow deliberate tilts give tight precision; fast flicks accelerate across the full screen.
+        Integrates normalized relative delta with soft-knee deadband, FPS-independent velocity scaling,
+        and 1-Euro smoothing so slow micro-aims glide without stutter and fast flicks sweep cleanly.
         """
         mag = math.hypot(dx_norm, dy_norm)
         if mag < deadband_norm:
@@ -405,8 +412,8 @@ class GestureStateEngine:
         self._last_move_eval_t = float(t)
         vel = mag / dt_eval  # palm_units per second
 
-        # Smooth velocity-adaptive acceleration curve: 0.65x surgical aim -> 2.40x fast flick
-        accel = 0.65 + 1.75 * min(1.0, max(0.0, (vel - 0.30) / 2.60))
+        # Smooth velocity-adaptive acceleration curve: 0.65x surgical aim -> 2.35x fast flick
+        accel = 0.65 + 1.70 * min(1.0, max(0.0, (vel - 0.28) / 2.45))
         scale_x = gain_x * (self.screen_w / 1920.0)
         scale_y = gain_y * (self.screen_h / 1080.0)
 
@@ -417,7 +424,7 @@ class GestureStateEngine:
         sy = self._fy.filter(self._cur_fy, t=t)
         cx = int(round(_clamp(sx, 0, self.screen_w - 1)))
         cy = int(round(_clamp(sy, 0, self.screen_h - 1)))
-        if math.hypot(cx - self._cursor[0], cy - self._cursor[1]) < 1.5:
+        if math.hypot(cx - self._cursor[0], cy - self._cursor[1]) < 1.0:
             return True, self._cursor
         return True, (cx, cy)
 
@@ -475,15 +482,27 @@ class GestureStateEngine:
         )
         if (
             mid_span_ok
-            and (not feat.ring_up)
+            and (self._mid_zooming or feat.middle_up)
+            and (self._mid_zooming or not feat.ring_up)
             and (not feat.pinky_up)
             and (not strict_single_index)
         ):
             return ("MID_ZOOM", 0.90)
 
-        # Pinch / Drag check (OK pose OR explicit thumb-index contact)
-        if (mlp_cls == "PINCH" and mlp_conf >= 0.65 and feat.pinch_ratio < self.PINCH_OFF_RATIO) or (
-            feat.pinch_ratio < pinch_thresh and not (strict_three_open and feat.pinch_ratio > 0.19)
+        # Pinch / Drag check (OK pose OR explicit thumb-index contact; guard away from FIST curl noise)
+        fist_blocking_pinch = (
+            (not self._pinching)
+            and (
+                (ext_cls in ("Closed_Fist", "Open_Palm") and ext_score >= 0.45)
+                or (mlp_cls == "FIST" and mlp_conf >= 0.55 and feat.pinch_ratio >= 0.19)
+            )
+        )
+        if not fist_blocking_pinch and (
+            (mlp_cls == "PINCH" and mlp_conf >= 0.65 and feat.pinch_ratio < self.PINCH_OFF_RATIO)
+            or (
+                feat.pinch_ratio < pinch_thresh
+                and not (strict_three_open and feat.pinch_ratio > 0.19)
+            )
         ):
             return ("PINCH", max(0.85, probs.get("PINCH", 0.0)))
 
@@ -567,6 +586,16 @@ class GestureStateEngine:
         act = GestureAction(state="READY")
 
         if not hands_landmarks:
+            grace = (
+                self.HAND_DROP_HOLD_GRACE_SEC
+                if (self._dragging or self._pinching or self._dip_active or self._mid_zooming)
+                else self.HAND_DROP_GRACE_SEC
+            )
+            if self._last_hand_seen_t > 0 and (now - self._last_hand_seen_t) <= grace:
+                hold_state = self.current_state if self.current_state in ("MOVE", "DRAG", "PINCH", "ZOOM", "SCROLL") else "READY"
+                act.state = hold_state
+                self.current_state = hold_state
+                return act
             rel = self.release_drag_if_held()
             self._reset_point_tracking()
             self._reset_mid_zoom()
@@ -577,6 +606,7 @@ class GestureStateEngine:
             self.current_state = "READY"
             return rel if rel else act
 
+        self._last_hand_seen_t = now
         feats = [extract_hand_features(hl) for hl in hands_landmarks]
 
         # 1. Strict Two-Hand Pinch In / Pinch Out -> Zoom (requires BOTH hands actively pinching thumb+index for 2+ frames)
@@ -629,7 +659,7 @@ class GestureStateEngine:
         self._zoom_arm_frames = 0
 
         # Lock onto active control hand (never jitter between left and right hands)
-        _, feat, pose_cls, pose_conf = self._select_primary_hand(feats, external_poses)
+        _pri_idx, feat, pose_cls, pose_conf = self._select_primary_hand(feats, external_poses)
         if self._smooth_palm is None:
             self._smooth_palm = feat.palm_size
         else:
@@ -670,8 +700,20 @@ class GestureStateEngine:
             return act
         self._reset_mid_zoom()
 
+        # Pre-compute index tap velocity so fast downward clicks don't accidentally hijack into PINCH
+        dip_vel_preview = 0.0
+        if self._dip_prev is not None:
+            dt_dip_p = max(0.015, now - self._dip_prev_t)
+            dip_vel_preview = (feat.index_dip_metric - self._dip_prev) / dt_dip_p
+
         # 2. Pinch & Hold -> Seamless Drag & Drop (thumb + index pinch with hysteresis)
-        if pose_cls == "PINCH":
+        pinch_blocked_by_tap = (
+            (not self._pinching)
+            and self.current_state in ("MOVE", "CLICK", "DBL_CLICK")
+            and feat.pinch_ratio >= 0.21
+            and (self._dip_active or dip_vel_preview >= 0.72)
+        )
+        if pose_cls == "PINCH" and not pinch_blocked_by_tap:
             self._reset_point_tracking()
             self._reset_tap_and_scroll()
             self._tap_freeze_anchor = None
@@ -740,9 +782,17 @@ class GestureStateEngine:
         recently_pointing = self.current_state in ("MOVE", "CLICK", "DBL_CLICK") and (
             (now - self._last_move_t) <= 0.45 or (now <= self._tap_freeze_until)
         )
+        ext_top = (
+            external_poses[_pri_idx]
+            if external_poses and _pri_idx < len(external_poses)
+            else ("", 0.0)
+        )
+        # Do not let an explicit Closed_Fist clutch trigger an accidental index click
+        is_explicit_closed_fist = ext_top[0] == "Closed_Fist" and ext_top[1] >= 0.55
         if (
             (not self._dip_active)
             and recently_pointing
+            and (not is_explicit_closed_fist)
             and pose_cls not in ("PEACE", "THREE", "OPEN")
             and (not feat.middle_up)
             and (not feat.ring_up)
@@ -758,7 +808,7 @@ class GestureStateEngine:
             if self._tap_freeze_anchor is None or now > self._tap_freeze_until:
                 rewound = self._cursor
                 for ht, hx, hy in self._cursor_hist:
-                    if ht <= (now - 0.11):
+                    if ht <= (now - 0.13):
                         rewound = (hx, hy)
                 self._tap_freeze_anchor = rewound
                 self._cursor = rewound
@@ -796,9 +846,8 @@ class GestureStateEngine:
                 self.current_state = "MOVE"
                 return act
 
-        # 4. Closed Fist -> Pause / Freeze Cursor Clutch
+        # 4. Closed Fist -> Pause / Freeze Cursor Clutch (only reset pointer anchor once hold engages!)
         if pose_cls == "FIST":
-            self._reset_point_tracking()
             self._scroll_prev_y = None
             self._scroll_accum = 0.0
             self._scroll_dir = 0
@@ -810,6 +859,7 @@ class GestureStateEngine:
                 self._fist_start_t = now
             hold_needed = self.FIST_HOLD_SEC if (self.current_state == "MOVE" and recently_pointing) else 0.0
             if (now - self._fist_start_t) >= hold_needed:
+                self._reset_point_tracking()
                 act.state = "PAUSED"
                 self.current_state = "PAUSED"
                 return act
@@ -823,7 +873,7 @@ class GestureStateEngine:
             self._three_start_t = None
             self._three_anchor = None
             self._three_swiped = False
-            cur_y = feat.index_mcp[1] / feat.palm_size
+            cur_y = feat.palm_center[1] / palm
             if self._scroll_prev_y is None:
                 self._scroll_prev_y = cur_y
                 self._scroll_accum = 0.0
@@ -917,14 +967,17 @@ class GestureStateEngine:
         self._three_anchor = None
         self._three_swiped = False
 
-        # 7. Intentional Index Point ONLY -> Pure Knuckle-Relative Finger Cursor (ignores whole-hand motion)
+        # 7. Intentional Index Point ONLY -> Smooth Knuckle-Relative Finger Cursor (ignores whole-hand motion)
         if pose_cls == "POINT":
             self._point_confirm_frames += 1
             if pose_conf >= 0.72 or self._point_confirm_frames >= 2:
                 self._last_move_t = now
-                aim_now = feat.pointer_anchor
-                if now <= self._post_click_freeze_until:
-                    # Re-anchor smoothly after air-tap rebound so lifting finger doesn't pull cursor up
+                aim_now = (
+                    self._aim_fx.filter(feat.pointer_anchor[0], t=now),
+                    self._aim_fy.filter(feat.pointer_anchor[1], t=now),
+                )
+                if now <= self._post_click_freeze_until or (dip_vel >= 0.85 and dip_delta >= 0.075):
+                    # Re-anchor smoothly during tap onset or rebound so clicking stays dead-on target
                     self._prev_point_aim = aim_now
                     act.state = "MOVE"
                     self.current_state = "MOVE"
@@ -947,7 +1000,7 @@ class GestureStateEngine:
                         self.POINT_GAIN_X,
                         self.POINT_GAIN_Y,
                         t=now,
-                        deadband_norm=0.011,
+                        deadband_norm=0.0055,
                     )
                     if moved:
                         self._prev_point_aim = aim_now
@@ -1092,6 +1145,7 @@ class GesturePilotService:
         self._active = False
         self._paused_for_external = False
         self._stop_evt = threading.Event()
+        self._frame_ready_evt: Optional[threading.Event] = None
         self._cam_released_evt = threading.Event()
         self._cam_released_evt.set()
         self._thread: Optional[threading.Thread] = None
@@ -1099,6 +1153,8 @@ class GesturePilotService:
         self._last_error: Optional[str] = None
         self._hands_detected = 0
         self._fps = 0.0
+        self._last_pose = ""
+        self._frames_processed = 0
         self._engine: Optional[GestureStateEngine] = None
 
     def get_status(self) -> Dict[str, Any]:
@@ -1108,14 +1164,25 @@ class GesturePilotService:
                 "gesture_state": self._last_state if self._active else "OFF",
                 "hands_detected": self._hands_detected if self._active else 0,
                 "fps": round(self._fps, 1) if self._active else 0.0,
+                "last_pose": self._last_pose if self._active else "",
+                "frames_processed": self._frames_processed if self._active else 0,
                 "paused_for_camera": bool(self._paused_for_external),
                 "error": self._last_error,
             }
 
     def start(self, camera_index: Optional[int] = None) -> Dict[str, Any]:
+        prev_thread = None
         with self._lock:
             if self._active and self._thread and self._thread.is_alive():
                 return {"status": "success", "active": True, "gesture_state": self._last_state, "message": "Gesture mode is already active."}
+            if self._thread and self._thread.is_alive():
+                prev_thread = self._thread
+        if prev_thread is not None:
+            self._stop_evt.set()
+            if self._frame_ready_evt is not None:
+                self._frame_ready_evt.set()
+            prev_thread.join(timeout=2.5)
+        with self._lock:
             self._stop_evt.clear()
             self._paused_for_external = False
             self._last_error = None
@@ -1150,14 +1217,18 @@ class GesturePilotService:
 
     def stop(self) -> Dict[str, Any]:
         t_ref = None
+        evt_ref = None
         with self._lock:
             was_active = self._active
             self._active = False
             self._paused_for_external = False
             self._stop_evt.set()
             t_ref = self._thread
+            evt_ref = self._frame_ready_evt
+        if evt_ref is not None:
+            evt_ref.set()
         if t_ref and t_ref.is_alive():
-            t_ref.join(timeout=2.5)
+            t_ref.join(timeout=0.8)
         if self._engine is not None:
             rel = self._engine.release_drag_if_held()
             if rel:
@@ -1166,6 +1237,8 @@ class GesturePilotService:
             self._last_state = "OFF"
             self._hands_detected = 0
             self._fps = 0.0
+            self._last_pose = ""
+            self._frames_processed = 0
         return {
             "status": "success",
             "active": False,
@@ -1239,10 +1312,12 @@ class GesturePilotService:
                 gui_pilot._ensure_desktop_station()
                 u32 = gui_pilot.user32
             except Exception:
+                gui_pilot = None
                 u32 = None
             if u32 is None or os.name != "nt":
                 return
-            while not self._stop_evt.is_set() and not grab_stop.is_set():
+            logged_move_err = False
+            while self._active and not self._stop_evt.is_set() and not grab_stop.is_set():
                 if not self._paused_for_external:
                     do_move = None
                     with glide_lock:
@@ -1250,8 +1325,9 @@ class GesturePilotService:
                             dx = glide_state["tx"] - glide_state["cx"]
                             dy = glide_state["ty"] - glide_state["cy"]
                             dist = math.hypot(dx, dy)
-                            if dist >= 0.75:
-                                alpha = 0.42 if dist < 80.0 else 0.55
+                            if dist >= 0.50:
+                                # Continuous glide across ~33ms frame interval (avoids stop-start burst per frame)
+                                alpha = 0.22 if dist < 45.0 else (0.30 if dist < 160.0 else 0.44)
                                 glide_state["cx"] += dx * alpha
                                 glide_state["cy"] += dy * alpha
                                 do_move = (int(round(glide_state["cx"])), int(round(glide_state["cy"])))
@@ -1260,7 +1336,13 @@ class GesturePilotService:
                                 glide_state["cy"] = glide_state["ty"]
                     if do_move is not None:
                         try:
-                            u32.SetCursorPos(do_move[0], do_move[1])
+                            ok_mv = u32.SetCursorPos(do_move[0], do_move[1])
+                            if not ok_mv and gui_pilot is not None:
+                                gui_pilot._ensure_desktop_station()
+                                ok_mv = u32.SetCursorPos(do_move[0], do_move[1])
+                                if not ok_mv and not logged_move_err:
+                                    logged_move_err = True
+                                    print(f"[Gesture] SetCursorPos({do_move[0]}, {do_move[1]}) failed (err={ctypes.GetLastError()})", flush=True)
                         except Exception:
                             pass
                 time.sleep(0.008)
@@ -1268,6 +1350,15 @@ class GesturePilotService:
         grab_state = {"fails": 0, "opened_at": 0.0, "frames": 0, "black_streak": 0}
         msmf_retried = False
         used_dshow = False
+        frame_ready_evt = threading.Event()
+        self._frame_ready_evt = frame_ready_evt
+        winmm_period_set = False
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.winmm.timeBeginPeriod(1)
+                winmm_period_set = True
+            except Exception:
+                pass
 
         def _grab_loop(cap_obj):
             while not grab_stop.is_set() and not self._stop_evt.is_set() and not self._paused_for_external:
@@ -1277,6 +1368,7 @@ class GesturePilotService:
                     grab_state["frames"] += 1
                     with grab_lock:
                         latest_frame[0] = f_g
+                    frame_ready_evt.set()
                 else:
                     grab_state["fails"] += 1
                     time.sleep(0.01)
@@ -1292,9 +1384,9 @@ class GesturePilotService:
                     base_options=mp_python.BaseOptions(model_asset_path=str(g_model_path)),
                     running_mode=mp_vision.RunningMode.VIDEO,
                     num_hands=2,
-                    min_hand_detection_confidence=0.38,
-                    min_hand_presence_confidence=0.38,
-                    min_tracking_confidence=0.38,
+                    min_hand_detection_confidence=0.30,
+                    min_hand_presence_confidence=0.25,
+                    min_tracking_confidence=0.25,
                 )
                 detector = mp_vision.GestureRecognizer.create_from_options(g_opts)
                 use_gesture_recognizer = True
@@ -1304,9 +1396,9 @@ class GesturePilotService:
                     base_options=mp_python.BaseOptions(model_asset_path=str(model_path)),
                     running_mode=mp_vision.RunningMode.VIDEO,
                     num_hands=2,
-                    min_hand_detection_confidence=0.40,
-                    min_hand_presence_confidence=0.40,
-                    min_tracking_confidence=0.40,
+                    min_hand_detection_confidence=0.32,
+                    min_hand_presence_confidence=0.26,
+                    min_tracking_confidence=0.26,
                 )
                 detector = mp_vision.HandLandmarker.create_from_options(opts)
                 use_gesture_recognizer = False
@@ -1317,8 +1409,12 @@ class GesturePilotService:
             # On Windows 11, Media Foundation (CAP_MSMF) delivers locked ~30 FPS whereas DirectShow
             # frequently throttles USB UVC webcams down to 1 FPS sample timeouts.
             backend_flag = cv2.CAP_MSMF if sys.platform == "win32" else cv2.CAP_ANY
-            t0 = time.monotonic()
+            t0 = time.perf_counter()
             last_t = t0
+            last_ts_ms = 0
+            frames_processed = 0
+            logged_first_frame = False
+            prev_log_state = "READY"
             last_state_hold_until = 0.0
             held_flash_state = ""
 
@@ -1401,6 +1497,7 @@ class GesturePilotService:
                 with grab_lock:
                     frame_bgr = latest_frame[0]
                     latest_frame[0] = None
+                    frame_ready_evt.clear()
                 if frame_bgr is None:
                     no_frame_age = time.monotonic() - grab_state["opened_at"]
                     # Recover immediately if CAP_MSMF isOpened()==True yet OnReadSample returns errors (0xC00D3704)
@@ -1427,10 +1524,10 @@ class GesturePilotService:
                             self._active = False
                             self._last_state = "OFF"
                         break
-                    time.sleep(0.005)
+                    frame_ready_evt.wait(timeout=0.05)
                     continue
 
-                now = time.monotonic()
+                now = time.perf_counter()
                 dt = max(0.001, now - last_t)
                 last_t = now
                 fps_inst = 1.0 / dt
@@ -1450,27 +1547,30 @@ class GesturePilotService:
                 else:
                     grab_state["black_streak"] = 0
 
-                if frame_bgr.shape[1] > 320:
-                    frame_bgr = cv2.resize(frame_bgr, (320, 240), interpolation=cv2.INTER_LINEAR)
+                if frame_bgr.shape[1] > 480:
+                    frame_bgr = cv2.resize(frame_bgr, (480, 360), interpolation=cv2.INTER_LINEAR)
 
-                # Automatic low-light gain + gamma LUT (<2ms) so dim rooms still expose hands clearly
+                # Automatic low-light gain + gamma LUT (<2ms) strictly when both scene mean and highlights are dark
                 try:
                     import numpy as _np
-                    if float(frame_bgr[::8, ::8].mean()) < 62.0:
-                        hi_val = max(8.0, float(_np.percentile(frame_bgr[::4, ::4], 99.0)))
-                        gain_s = min(22.0, 225.0 / hi_val)
-                        lut = _np.clip(
-                            (_np.arange(256, dtype=_np.float32) * gain_s / 255.0) ** 0.65 * 255.0,
-                            0,
-                            255,
-                        ).astype(_np.uint8)
-                        frame_bgr = cv2.LUT(frame_bgr, lut)
+                    if float(frame_bgr[::8, ::8].mean()) < 34.0:
+                        hi_val = float(_np.percentile(frame_bgr[::4, ::4], 99.0))
+                        if hi_val < 135.0:
+                            gain_s = min(14.0, 210.0 / max(12.0, hi_val))
+                            lut = _np.clip(
+                                (_np.arange(256, dtype=_np.float32) * gain_s / 255.0) ** 0.72 * 255.0,
+                                0,
+                                255,
+                            ).astype(_np.uint8)
+                            frame_bgr = cv2.LUT(frame_bgr, lut)
                 except Exception:
                     pass
 
                 frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
                 mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
-                ts_ms = max(1, int((now - t0) * 1000.0))
+                raw_ts_ms = max(1, int((now - t0) * 1000.0))
+                ts_ms = raw_ts_ms if raw_ts_ms > last_ts_ms else (last_ts_ms + 1)
+                last_ts_ms = ts_ms
                 if use_gesture_recognizer:
                     res = detector.recognize_for_video(mp_img, ts_ms)
                     external_poses = [
@@ -1486,6 +1586,15 @@ class GesturePilotService:
                     for hl in (getattr(res, "hand_landmarks", None) or [])
                 ]
                 act = self._engine.step(hands_lms, t=now, external_poses=external_poses)
+                frames_processed += 1
+                if not logged_first_frame:
+                    logged_first_frame = True
+                    print(
+                        f"[Gesture] Stream active ({'DSHOW' if used_dshow else 'MSMF'}, "
+                        f"{frame_bgr.shape[1]}x{frame_bgr.shape[0]}, "
+                        f"detector={'GestureRecognizer' if use_gesture_recognizer else 'HandLandmarker'})",
+                        flush=True,
+                    )
 
                 # Feed 120Hz cursor glide target smoothly; dispatch discrete clicks/drags/zoom immediately
                 if act.move_to is not None:
@@ -1532,17 +1641,37 @@ class GesturePilotService:
                     last_state_hold_until = now + 0.45
 
                 vis_state = held_flash_state if now < last_state_hold_until else act.state
+                pose_tag = (
+                    f"{external_poses[0][0]}:{external_poses[0][1]:.2f}"
+                    if external_poses and external_poses[0][0]
+                    else ""
+                )
+                if act.state != prev_log_state:
+                    prev_log_state = act.state
+                    print(
+                        f"[Gesture] state={act.state} hands={len(hands_lms)} ext={pose_tag or 'none'} move={act.move_to}",
+                        flush=True,
+                    )
                 with self._lock:
                     self._hands_detected = len(hands_lms)
                     self._fps = 0.85 * self._fps + 0.15 * fps_inst if self._fps > 0 else fps_inst
                     self._last_state = vis_state
+                    self._last_pose = pose_tag
+                    self._frames_processed = frames_processed
         except Exception as exc:
+            print(f"[Gesture] Worker stopped with error: {exc}", flush=True)
             with self._lock:
                 self._last_error = str(exc)
                 self._active = False
                 self._last_state = "OFF"
         finally:
             grab_stop.set()
+            frame_ready_evt.set()
+            if winmm_period_set:
+                try:
+                    ctypes.windll.winmm.timeEndPeriod(1)
+                except Exception:
+                    pass
             if grab_thread is not None and grab_thread.is_alive():
                 grab_thread.join(timeout=1.0)
             if glide_thread is not None and glide_thread.is_alive():

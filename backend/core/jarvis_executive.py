@@ -1735,6 +1735,10 @@ _COMPACT_SEMANTIC_BACKUP_PROTOS: Dict[str, Any] = {
         "Look up pricing, tutorial, documentation, how-to setup guide, or latest news online",
     ],
     "open_url": "Open a single website URL, navigate to youtube or google, or search a site in browser like search youtube for music",
+    "create_dashboard": [
+        "Create an interactive study dashboard, visual learning board, comparison charts, or study guide dashboard for a topic",
+        "Help me study or learn a concept using an interactive visual dashboard",
+    ],
     "auxiliary_task": [
         "Open an app, find a local file or PDF on disk, read and summarize its contents, or ask confirmation before editing a file",
         "Send or mail an email or message to someone saying I am late",
@@ -1811,12 +1815,12 @@ def _resolve_compact_backup_intent(prompt: str) -> Optional[str]:
             recall_vec_score = dict(scored).get("recall_memory", 0.0)
         res = match_semantic_intent(prompt, _COMPACT_SEMANTIC_BACKUP_PROTOS, min_score=0.56, min_margin=0.07)
         if res:
-            if res[0] in ("web_lookup", "open_url", "auxiliary_task", "manage_reminder", "recall_memory", "inspect_screen", "brainstorm_start", "brainstorm_end"):
+            if res[0] in ("web_lookup", "open_url", "create_dashboard", "auxiliary_task", "manage_reminder", "recall_memory", "inspect_screen", "brainstorm_start", "brainstorm_end"):
                 decision = res[0]
         elif scored:
-            # Even at tight margins, block DB entity hijack if web_lookup/open_url/auxiliary_task/manage_reminder leads.
+            # Even at tight margins, block DB entity hijack if web_lookup/open_url/create_dashboard/auxiliary_task/manage_reminder leads.
             if len(scored) >= 2 and scored[0][1] >= 0.50 and (
-                (scored[0][0] in ("web_lookup", "open_url", "auxiliary_task", "manage_reminder") and (scored[0][1] - scored[1][1]) >= 0.01)
+                (scored[0][0] in ("web_lookup", "open_url", "create_dashboard", "auxiliary_task", "manage_reminder") and (scored[0][1] - scored[1][1]) >= 0.01)
                 or (scored[0][0] == "recall_memory" and (scored[0][1] - scored[1][1]) >= 0.07)
             ):
                 decision = scored[0][0]
@@ -2705,7 +2709,7 @@ def dispatch_semantic_executive_action(
                     parsed["action"] = "web_lookup"
                     parsed["query"] = clean
                     fallback_override = "harness_web_lookup"
-                elif backup_intent in ("open_url", "auxiliary_task", "manage_reminder"):
+                elif backup_intent in ("open_url", "create_dashboard", "auxiliary_task", "manage_reminder"):
                     parsed["action"] = backup_intent
                     parsed["query"] = clean
                     fallback_override = f"harness_{backup_intent}"
@@ -2718,7 +2722,7 @@ def dispatch_semantic_executive_action(
                     except Exception:
                         allow_bs = False
                 if not allow_bs:
-                    if backup_intent in ("web_lookup", "recall_memory", "open_url", "auxiliary_task", "manage_reminder"):
+                    if backup_intent in ("web_lookup", "recall_memory", "open_url", "create_dashboard", "auxiliary_task", "manage_reminder"):
                         parsed["action"] = backup_intent
                         parsed["query"] = clean
                         fallback_override = f"harness_{backup_intent}"
@@ -2726,10 +2730,14 @@ def dispatch_semantic_executive_action(
                         parsed["action"] = "web_lookup"
                         parsed["query"] = clean
                         fallback_override = "harness_web_lookup"
-            elif cur_action == "web_lookup" and backup_intent in ("recall_memory", "manage_reminder"):
+            elif cur_action == "web_lookup" and backup_intent in ("create_dashboard", "recall_memory", "manage_reminder"):
                 parsed["action"] = backup_intent
                 parsed["query"] = clean
-                fallback_override = "harness_memory_pull" if backup_intent == "recall_memory" else "harness_manage_reminder"
+                fallback_override = "harness_memory_pull" if backup_intent == "recall_memory" else f"harness_{backup_intent}"
+            elif cur_action == "auxiliary_task" and backup_intent == "create_dashboard":
+                parsed["action"] = "create_dashboard"
+                parsed["query"] = clean
+                fallback_override = "harness_create_dashboard"
             elif cur_action == "open_url" and backup_intent == "auxiliary_task":
                 parsed["action"] = "auxiliary_task"
                 parsed["query"] = clean

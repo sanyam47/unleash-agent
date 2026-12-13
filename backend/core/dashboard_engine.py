@@ -221,13 +221,13 @@ def extract_dashboard_from_text(text: str) -> Tuple[str, Optional[Dict[str, Any]
 
 
 def _resolve_dashboard_model(ollama_base_url: str, requested_model: Optional[str] = None) -> str:
-    """Dynamically picks the strongest installed local chat model for structured JSON dashboards."""
+    """Respects the active requested chat model (including QLoRA) without swapping VRAM unless missing/non-chat."""
     env_m = (os.environ.get("UNLEASH_DASHBOARD_MODEL") or "").strip()
     if env_m:
         return env_m
 
     req = (requested_model or "").strip()
-    if req and not any(tok in req.lower() for tok in ("qlora", "embed", "moondream", "llava")):
+    if req and not any(tok in req.lower() for tok in ("embed", "moondream", "llava", "bakllava")):
         return req
 
     try:

@@ -1761,6 +1761,17 @@ AGENT_TOOLS_SCHEMA = [
         }
     },
     {
+        "name": "run_simulation_lab",
+        "description": "Launch an isolated Build -> Mock Environment -> Multi-Persona Simulate -> Auto-Fix -> Report run in Docker/sandbox for apps, websites, or defensive hardening tools.",
+        "parameters": {
+            "goal": "What app, website, or defensive security tool to build and test in simulation",
+            "max_rounds": "Optional maximum fix iterations (1-100, default 5)",
+            "max_minutes": "Optional wall-clock budget in minutes (default 15, up to 720 for overnight runs)",
+            "model": "Optional local Ollama model (default 'jarvis-qlora:latest')",
+            "strict_sandbox": "Optional bool: require Docker container isolation and fail closed if Docker is offline"
+        }
+    },
+    {
         "name": "render_dashboard",
         "description": "Render an interactive multi-panel Study & Research Dashboard canvas (KPI metrics, comparison charts, study cards, and concept roadmap) whenever visual structure significantly helps the user.",
         "parameters": {
@@ -2840,6 +2851,16 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         if str(active_val).strip().lower() in ("true", "1", "yes", "on"):
             return start_gesture_mode(camera_index=int(cam_idx) if cam_idx is not None else None)
         return stop_gesture_mode()
+
+    elif tool_name in ("run_simulation_lab", "simulation_lab", "sim_lab"):
+        from backend.core.sim_lab import start_simulation_lab_async
+        return start_simulation_lab_async(
+            goal=str(args.get("goal") or ""),
+            max_rounds=int(args.get("max_rounds") or 5),
+            max_minutes=float(args.get("max_minutes") or 15.0),
+            model=str(args.get("model") or "jarvis-qlora:latest"),
+            strict_sandbox=str(args.get("strict_sandbox") or "").strip().lower() in ("true", "1", "yes"),
+        )
 
     elif tool_name in ("render_dashboard", "create_dashboard", "build_study_dashboard"):
         from backend.core.dashboard_engine import save_dashboard_spec

@@ -103,6 +103,11 @@ scratch/
 backend/data/execution_checkpoints/
 backend/data/browser_screenshots/
 backend/data/browser_profile/
+backend/data/photos/
+backend/data/screenshots/
+backend/data/memory/
+backend/data/knowledge_base/
+backend/data/*.jsonl
 **/decision_trace.json
 
 # Voice Audio Cache & Large Binary Models

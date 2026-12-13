@@ -426,6 +426,39 @@ class TestGesturePilot(unittest.TestCase):
             tool_res = dispatch_tool("toggle_gesture_mode", {"active": True}, {})
             self.assertTrue(tool_res["active"])
 
+    def test_dropout_grace_and_brief_fist_flicker_stability(self):
+        eng = GestureStateEngine(screen_w=1920, screen_h=1080)
+        t = 30.0
+        # Engage active DRAG via pinch
+        for _ in range(6):
+            act = eng.step([make_hand(0.55, 0.55, index_up=True, pinch=True, pinch_ratio_target=0.18)], t=t)
+            t += 0.035
+        self.assertEqual(act.state, "DRAG")
+
+        # 2-frame camera dropout (< 0.26s) must NOT drop the dragged item!
+        drop1 = eng.step([], t=t)
+        self.assertEqual(drop1.state, "DRAG")
+        self.assertFalse(drop1.left_up)
+        t += 0.04
+        drop2 = eng.step([], t=t)
+        self.assertEqual(drop2.state, "DRAG")
+        self.assertFalse(drop2.left_up)
+
+        # Prolonged loss (> 0.26s) cleanly releases drag
+        t += 0.30
+        rel = eng.step([], t=t)
+        self.assertTrue(rel.left_up)
+
+        # Brief 1-frame FIST flicker during active POINT must NOT engage PAUSED or reset aim anchor
+        t += 0.10
+        h0 = make_hand(0.50, 0.55, index_up=True)
+        m0 = eng.step([h0], t=t, external_poses=[("Pointing_Up", 0.88)])
+        self.assertEqual(m0.state, "MOVE")
+        t += 0.033
+        flick = eng.step([make_hand(0.50, 0.55, index_up=False)], t=t, external_poses=[("Closed_Fist", 0.85)])
+        self.assertNotEqual(flick.state, "PAUSED")
+        self.assertIsNotNone(eng._prev_point_aim)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1357,6 +1357,10 @@
                                 </div>
                             </div>
 
+                            <button type="button" id="btnHeaderSimLab" onclick="openSimLabModal()" class="btn-quiet" style="font-size: 0.72rem; height: 28px; padding: 0 9px; display: inline-flex; align-items: center; gap: 5px; color: #34d399; border-radius: 6px; border: 1px solid rgba(52, 211, 153, 0.35); background: rgba(16, 185, 129, 0.08); cursor: pointer;" title="Open Autonomous Simulation Lab (Build -> Mock -> Simulate -> Fix -> Report)">
+                                <span>Sim Lab</span>
+                            </button>
+
                             <button type="button" id="btnHeaderGestureMode" onclick="toggleGestureControlMode()" class="btn-quiet" style="width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated); cursor: pointer;" title="Hand Gesture Control (Point=Move, Tap=Click/2x, Pinch=Drag, 2-Hand=Zoom)">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                                     <path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v0"/>
@@ -1869,26 +1873,31 @@
                                 }
                             }
 
-                            function applyGestureModeUI(active, gestureState) {
+                            window._gestureModeActive = false;
+                            function applyGestureModeUI(active, gestureState, errMsg) {
+                                window._gestureModeActive = !!active;
                                 var btnHdr = document.getElementById('btnHeaderGestureMode');
                                 var dot = document.getElementById('gestureMenuDot');
                                 var txt = document.getElementById('gestureMenuText');
                                 var btnMenu = document.getElementById('btnToggleGestureMode');
                                 var stLabel = gestureState && gestureState !== 'OFF' ? gestureState : 'ON';
+                                var defaultTitle = 'Hand Gesture Control (Point=Move, Tap=Click/2x, Pinch=Drag, Thumb+Middle=Zoom)';
                                 if (btnHdr) {
-                                    btnHdr.style.color = active ? (stLabel === 'DRAG' ? '#fbbf24' : '#22d3ee') : 'var(--text-secondary)';
-                                    btnHdr.style.borderColor = active ? (stLabel === 'DRAG' ? 'rgba(251, 191, 36, 0.55)' : 'rgba(34, 211, 238, 0.55)') : 'var(--border-subtle)';
+                                    btnHdr.style.color = active ? (stLabel === 'DRAG' ? '#fbbf24' : '#22d3ee') : (errMsg ? '#f87171' : 'var(--text-secondary)');
+                                    btnHdr.style.borderColor = active ? (stLabel === 'DRAG' ? 'rgba(251, 191, 36, 0.55)' : 'rgba(34, 211, 238, 0.55)') : (errMsg ? 'rgba(248, 113, 113, 0.55)' : 'var(--border-subtle)');
                                     btnHdr.style.background = active ? 'rgba(34, 211, 238, 0.12)' : 'var(--bg-surface-elevated)';
+                                    btnHdr.title = errMsg ? ('Gesture Error: ' + errMsg) : defaultTitle;
                                 }
                                 if (dot) {
-                                    dot.style.background = active ? (stLabel === 'DRAG' ? '#fbbf24' : '#22d3ee') : 'var(--text-muted)';
+                                    dot.style.background = active ? (stLabel === 'DRAG' ? '#fbbf24' : '#22d3ee') : (errMsg ? '#f87171' : 'var(--text-muted)');
                                 }
                                 if (txt) {
-                                    txt.textContent = active ? ('Hand Gestures: ' + stLabel) : 'Hand Gestures: OFF';
+                                    txt.textContent = active ? ('Hand Gestures: ' + stLabel) : (errMsg ? 'Hand Gestures: ERR' : 'Hand Gestures: OFF');
                                 }
                                 if (btnMenu) {
-                                    btnMenu.style.color = active ? '#22d3ee' : 'var(--text-secondary)';
+                                    btnMenu.style.color = active ? '#22d3ee' : (errMsg ? '#f87171' : 'var(--text-secondary)');
                                     btnMenu.style.borderColor = active ? 'rgba(34, 211, 238, 0.4)' : 'var(--border-subtle)';
+                                    btnMenu.title = errMsg ? ('Gesture Error: ' + errMsg) : defaultTitle;
                                 }
                             }
 
@@ -1897,27 +1906,30 @@
                                     var r = await fetch('/api/daemon/gesture/status');
                                     if (!r.ok) return;
                                     var d = await r.json();
-                                    applyGestureModeUI(!!(d && d.active), d && d.gesture_state);
+                                    applyGestureModeUI(!!(d && d.active), d && d.gesture_state, d && d.error);
                                 } catch(_) {}
                             }
 
                             async function toggleGestureControlMode(forceActive) {
                                 var btnHdr = document.getElementById('btnHeaderGestureMode');
+                                var btnMenu = document.getElementById('btnToggleGestureMode');
                                 if (btnHdr) btnHdr.disabled = true;
+                                if (btnMenu) btnMenu.disabled = true;
                                 try {
-                                    var payload = (typeof forceActive === 'boolean') ? { active: forceActive } : {};
+                                    var nextActive = (typeof forceActive === 'boolean') ? forceActive : !window._gestureModeActive;
                                     var r = await fetch('/api/daemon/gesture/toggle', {
                                         method: 'POST',
                                         headers: { 'Content-Type': 'application/json' },
-                                        body: JSON.stringify(payload)
+                                        body: JSON.stringify({ active: nextActive })
                                     });
                                     if (r.ok) {
                                         var d = await r.json();
-                                        applyGestureModeUI(!!(d && d.active), d && d.gesture_state);
+                                        applyGestureModeUI(!!(d && d.active), d && d.gesture_state, d && d.error);
                                     }
                                 } catch(_) {
                                 } finally {
                                     if (btnHdr) btnHdr.disabled = false;
+                                    if (btnMenu) btnMenu.disabled = false;
                                 }
                             }
 
@@ -1942,6 +1954,90 @@
                                     }
                                 } catch(_) {
                                     if (btn) btn.textContent = 'Stopped';
+                                }
+                            }
+
+                            var _simLabPollTimer = null;
+                            function openSimLabModal() {
+                                var el = document.getElementById('simLabModalOverlay');
+                                if (!el) {
+                                    el = document.createElement('div');
+                                    el.id = 'simLabModalOverlay';
+                                    el.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.68);z-index:9600;display:flex;align-items:center;justify-content:center;padding:16px;';
+                                    el.innerHTML = ''
+                                        + '<div style="width:min(680px,96vw);max-height:88vh;overflow:auto;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:12px;padding:18px;box-shadow:0 20px 60px rgba(0,0,0,0.45);color:var(--text-primary);font-family:var(--font-sans);">'
+                                        + '  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">'
+                                        + '    <strong style="font-size:0.98rem;">Autonomous Simulation Lab (Sandbox Build → Test → Fix → Report)</strong>'
+                                        + '    <button type="button" onclick="closeSimLabModal()" class="btn-quiet" style="padding:4px 8px;">Close</button>'
+                                        + '  </div>'
+                                        + '  <textarea id="simLabGoalInput" rows="3" placeholder="e.g. Build a rate-limited FastAPI file sanitizer and test with simulated users + path-traversal checks" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--border-subtle);background:var(--bg-surface-elevated);color:var(--text-primary);font-size:0.84rem;resize:vertical;"></textarea>'
+                                        + '  <div style="display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap;">'
+                                        + '    <label style="font-size:0.78rem;color:var(--text-secondary);">Max Rounds <input id="simLabRoundsInput" type="number" min="1" max="100" value="5" style="width:64px;margin-left:4px;padding:4px;border-radius:6px;border:1px solid var(--border-subtle);background:var(--bg-surface-elevated);color:var(--text-primary);"></label>'
+                                        + '    <label style="font-size:0.78rem;color:var(--text-secondary);">Budget (min) <input id="simLabMinsInput" type="number" min="1" max="720" value="15" style="width:72px;margin-left:4px;padding:4px;border-radius:6px;border:1px solid var(--border-subtle);background:var(--bg-surface-elevated);color:var(--text-primary);"></label>'
+                                        + '    <button type="button" id="btnStartSimLab" onclick="startSimLabFromModal()" style="margin-left:auto;padding:7px 14px;border-radius:8px;border:none;background:#10b981;color:#052e16;font-weight:600;cursor:pointer;">Start Simulation</button>'
+                                        + '  </div>'
+                                        + '  <pre id="simLabOutputBox" style="margin-top:14px;padding:12px;border-radius:8px;background:var(--bg-surface-elevated);border:1px solid var(--border-subtle);font-size:0.75rem;white-space:pre-wrap;max-height:320px;overflow:auto;">Ready. Enter a niche app or defensive tool goal to simulate.</pre>'
+                                        + '</div>';
+                                    document.body.appendChild(el);
+                                }
+                                el.style.display = 'flex';
+                                refreshSimLabRunsList();
+                            }
+                            function closeSimLabModal() {
+                                var el = document.getElementById('simLabModalOverlay');
+                                if (el) el.style.display = 'none';
+                                if (_simLabPollTimer) { clearInterval(_simLabPollTimer); _simLabPollTimer = null; }
+                            }
+                            async function refreshSimLabRunsList() {
+                                var box = document.getElementById('simLabOutputBox');
+                                try {
+                                    var r = await fetch('/api/daemon/sim-lab/runs?limit=5');
+                                    if (!r.ok || !box) return;
+                                    var d = await r.json();
+                                    if (d.runs && d.runs.length) {
+                                        box.textContent = 'Recent runs:\n' + d.runs.map(function(x){
+                                            return '- ' + x.sim_id + ' [' + x.status + '] ' + Math.round((x.best_score || 0)*100) + '% (' + x.rounds_completed + '/' + x.max_rounds + ') — ' + x.goal;
+                                        }).join('\n');
+                                    }
+                                } catch(_) {}
+                            }
+                            async function startSimLabFromModal() {
+                                var goal = (document.getElementById('simLabGoalInput') || {}).value || '';
+                                var maxRounds = parseInt((document.getElementById('simLabRoundsInput') || {}).value || '5', 10);
+                                var maxMins = parseFloat((document.getElementById('simLabMinsInput') || {}).value || '15');
+                                var box = document.getElementById('simLabOutputBox');
+                                var btn = document.getElementById('btnStartSimLab');
+                                if (!goal.trim()) { if (box) box.textContent = 'Please enter a simulation goal first.'; return; }
+                                if (btn) btn.disabled = true;
+                                try {
+                                    var r = await fetch('/api/daemon/sim-lab/start', {
+                                        method: 'POST',
+                                        headers: {'Content-Type': 'application/json'},
+                                        body: JSON.stringify({goal: goal.trim(), max_rounds: maxRounds, max_minutes: maxMins})
+                                    });
+                                    var d = await r.json();
+                                    if (!r.ok) { if (box) box.textContent = 'Blocked / Error: ' + (d.detail || JSON.stringify(d)); return; }
+                                    var sid = d.sim_id;
+                                    if (box) box.textContent = 'Started ' + sid + '... Polling live simulation rounds...';
+                                    if (_simLabPollTimer) clearInterval(_simLabPollTimer);
+                                    _simLabPollTimer = setInterval(async function() {
+                                        try {
+                                            var sr = await fetch('/api/daemon/sim-lab/' + encodeURIComponent(sid));
+                                            if (!sr.ok) return;
+                                            var sd = (await sr.json()).simulation;
+                                            if (box && sd) {
+                                                box.textContent = sd.report_markdown || ('[' + sd.status + '] Rounds: ' + sd.rounds_completed + '/' + sd.max_rounds + ' · Best: ' + Math.round((sd.best_score || 0)*100) + '%');
+                                                if (sd.status !== 'running' && sd.status !== 'queued' && sd.status !== 'cancelling') {
+                                                    clearInterval(_simLabPollTimer);
+                                                    _simLabPollTimer = null;
+                                                }
+                                            }
+                                        } catch(_) {}
+                                    }, 1500);
+                                } catch(err) {
+                                    if (box) box.textContent = 'Error starting Simulation Lab: ' + err;
+                                } finally {
+                                    if (btn) btn.disabled = false;
                                 }
                             }
 
@@ -4258,10 +4354,6 @@ window.executeConcurrentJarvisExecutive = async function(commandText) {
         const reply = data.reply || "Directive executed.";
 
         window.showJarvisExecutiveHUD("Jarvis Executive", reply, 8000);
-
-        if (typeof window.activateJarvisConversationalWindow === 'function') {
-            window.activateJarvisConversationalWindow(15000);
-        }
     } catch (err) {
         console.error("[Jarvis Concurrent Executive Error]:", err);
         window.showJarvisExecutiveHUD("Jarvis Alert", `Voice query error: ${err.message}`, 4000);
@@ -4389,12 +4481,14 @@ function startWakeWordListening() {
             // 0.2 Check for negative context or explanations (e.g. "i never told to stop", "why did you stop", "don't stop")
             const isNegatedStop = /\b(never|didn['’]?t|did\s+not|don['’]?t|do\s+not|haven['’]?t|have\s+not|why|who|not|without|stop\s+repeating)\b/i.test(cleanSpeech);
 
-            // Emergency Task Abort directive
-            const isTaskHaltCmd = !isNegatedStop && (
+            const hasExplicitWakeWord = jarvisWakeWords.some(w => cleanSpeech.includes(w));
+
+            // Emergency Task Abort directive (require wake word unless a task/speech is actively running)
+            const isTaskHaltCmd = !isNegatedStop && (hasExplicitWakeWord || window.isChatGenerating || window.jarvisIsSpeaking) && (
                 /\b(abort\s+mission|terminate\s+process|stop\s+execution|cancel\s+execution|stop\s+the\s+process|cancel\s+the\s+process)\b/i.test(cleanSpeech)
             );
-            // Voice Mute directive (stop speaking audio without cancelling workspace tasks)
-            const isVoiceMuteCmd = !isNegatedStop && (
+            // Voice Mute directive (only mute without wake word when Jarvis is actively speaking)
+            const isVoiceMuteCmd = !isNegatedStop && (hasExplicitWakeWord || window.jarvisIsSpeaking) && (
                 /^(?:hey\s+)?(?:jarvis\s+)?(?:stop(?:\s+talking|\s+speaking|\s+audio)?|shut\s+up|quiet|silence|be\s+quiet|hush|pause)[.?!]*$/i.test(cleanSpeech)
             );
 
@@ -4466,8 +4560,8 @@ function startWakeWordListening() {
                     }
                 }
 
-                if (isExec || (hasWake && cmdAfterWake.length > 2)) {
-                    const targetCmd = (hasWake && cmdAfterWake.length > 2) ? cmdAfterWake : cleanSpeech;
+                if (hasWake && cmdAfterWake.length > 2) {
+                    const targetCmd = cmdAfterWake;
                     clearTimeout(jarvisSilenceTimer);
                     jarvisSilenceTimer = setTimeout(() => {
                         window.executeConcurrentJarvisExecutive(targetCmd);
@@ -4568,15 +4662,8 @@ function startWakeWordListening() {
                 return;
             }
 
-            // If no wake word, but user directly asked an executive query (e.g. "what's the weather", "are you listening")
-            if (isJarvisExecutiveQuery(cleanSpeech) && cleanSpeech.length > 3) {
-                if (inputArea) inputArea.value = rawSpeech.trim();
-                clearTimeout(jarvisSilenceTimer);
-                jarvisSilenceTimer = setTimeout(() => {
-                    _executeJarvisVoiceCommand(cleanSpeech);
-                }, 1200);
-                return;
-            }
+            // Strictly ignore ambient speech when in Standby without an explicit wake word!
+            return;
         };
 
         jarvisWakeRecognizer.onerror = (e) => {

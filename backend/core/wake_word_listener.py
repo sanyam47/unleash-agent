@@ -338,17 +338,19 @@ def _get_silero_vad_model():
     """Lazy-loads bundled offline Silero VAD ONNX model cleanly with zero downloads."""
     global _VAD_MODEL
     if _VAD_MODEL is not None:
-        return _VAD_MODEL
-    with _VAD_LOCK:
+        return _VAD_MODEL if _VAD_MODEL is not False else None
+    # Share _WHISPER_LOCK so faster_whisper and faster_whisper.vad never race on Python's _ModuleLock
+    with _WHISPER_LOCK:
         if _VAD_MODEL is not None:
-            return _VAD_MODEL
+            return _VAD_MODEL if _VAD_MODEL is not False else None
         try:
             from faster_whisper.vad import get_vad_model
             _VAD_MODEL = get_vad_model()
         except Exception as e:
             print(f"[WakeWord VAD Notice]: Silero VAD unavailable ({e}).")
-            _VAD_MODEL = False
-    return _VAD_MODEL if _VAD_MODEL is not False else None
+            if "deadlock" not in str(e).lower() and "_modulelock" not in str(e).lower():
+                _VAD_MODEL = False
+    return _VAD_MODEL if (_VAD_MODEL is not None and _VAD_MODEL is not False) else None
 
 
 def has_human_speech(samples_f32) -> bool:
@@ -645,8 +647,9 @@ def _get_local_whisper_model():
                         continue
         except Exception as e:
             print(f"[WakeWord STT]: Local faster-whisper unavailable ({e}).")
-            _WHISPER_MODEL = False
-    return _WHISPER_MODEL if _WHISPER_MODEL is not False else None
+            if "deadlock" not in str(e).lower() and "_modulelock" not in str(e).lower():
+                _WHISPER_MODEL = False
+    return _WHISPER_MODEL if (_WHISPER_MODEL is not None and _WHISPER_MODEL is not False) else None
 
 
 def _condition_pcm_for_whisper(samples):
@@ -977,22 +980,29 @@ def listen_for_wake_words(
     Continuous background loop that listens to the default Windows microphone
     for configured wake words with minimal CPU footprint.
     """
-    global _IS_LISTENING, _DUPLEX_STATE, _BARGE_IN_COUNT, _LAST_BARGE_IN, _BRAINSTORM_LAST_ACTIVE
+    global _IS_LISTENING, _DUPLEX_STATE, _BARGE_IN_COUNT, _LAST_BARGE_IN, _BRAINSTORM_LAST_ACTIVE, _FOLLOWUP_LISTEN_UNTIL
     try:
         import speech_recognition as sr
     except ImportError:
         print("[WakeWord]: speech_recognition not installed. Wake-word listener disabled.")
         return
 
-    # Signal WARMING_UP while Whisper, Silero VAD, and mic calibration initialize
+    # Signal WARMING_UP while Silero VAD, Whisper, and mic calibration initialize sequentially (no import lock race)
     _DUPLEX_STATE = "WARMING_UP"
-    t_whisper = threading.Thread(target=_get_local_whisper_model, daemon=True)
-    t_vad = threading.Thread(target=_get_silero_vad_model, daemon=True)
+    vad_ready_evt = threading.Event()
+
+    def _prewarm_vad_then_whisper():
+        try:
+            _get_silero_vad_model()
+        finally:
+            vad_ready_evt.set()
+        _get_local_whisper_model()
+
+    t_stt = threading.Thread(target=_prewarm_vad_then_whisper, daemon=True)
     t_oww = threading.Thread(target=_get_openwakeword_model, daemon=True)
     t_llm = threading.Thread(target=_prewarm_executive_llm, daemon=True)
     t_tts = threading.Thread(target=_prewarm_local_tts, daemon=True)
-    t_whisper.start()
-    t_vad.start()
+    t_stt.start()
     t_oww.start()
     t_llm.start()
     t_tts.start()
@@ -1005,8 +1015,8 @@ def listen_for_wake_words(
     recognizer = sr.Recognizer()
     recognizer.energy_threshold = 75
     recognizer.dynamic_energy_threshold = True
-    recognizer.pause_threshold = 0.85
-    recognizer.non_speaking_duration = 0.5
+    recognizer.pause_threshold = 1.30
+    recognizer.non_speaking_duration = 0.65
 
     try:
         mic = sr.Microphone()
@@ -1031,7 +1041,7 @@ def listen_for_wake_words(
                 pass
             # Enter listening immediately instead of blocking 45s on Whisper CUDA warmup;
             # Silero VAD loads in ~0.4s and Whisper finishes warming in the background daemon thread.
-            t_vad.join(timeout=2.0)
+            vad_ready_evt.wait(timeout=2.0)
             _DUPLEX_STATE = "IDLE"
 
             while stop_event is None or not stop_event.is_set():
@@ -1162,35 +1172,43 @@ def listen_for_wake_words(
                         _DUPLEX_STATE = _handle_brainstorm_utterance(text, wake_words)
                         continue
 
-                    # Active voice follow-up / HIL confirmation window (no wake word required)
+                    # Active voice follow-up / HIL confirmation window (only valid while HIL approval is pending)
                     if time.monotonic() < _FOLLOWUP_LISTEN_UNTIL:
-                        hil_reply = _handle_pending_voice_approval(text)
-                        if hil_reply is not None:
-                            print(f"[Voice HIL]: '{hil_reply}'")
-                            _DUPLEX_STATE = "SPEAKING"
-                            speak_aloud(hil_reply)
-                            _DUPLEX_STATE = "LISTENING"
-                            continue
-                        matched_word, command_part = match_wake_word(text, wake_words)
-                        followup_cmd = command_part if matched_word else text
-                        if followup_cmd:
-                            print(f"[Voice Follow-Up Direct]: '{followup_cmd}'")
-                            if on_wake_callback:
-                                on_wake_callback(followup_cmd)
-                            else:
-                                handle_wake_activation(followup_cmd, recognizer, source)
-                            _DUPLEX_STATE = "LISTENING"
-                            continue
+                        with _APPROVAL_LOCK:
+                            has_pending_hil = _PENDING_VOICE_APPROVAL is not None
+                        if not has_pending_hil:
+                            _FOLLOWUP_LISTEN_UNTIL = 0.0
+                        else:
+                            hil_reply = _handle_pending_voice_approval(text)
+                            if hil_reply is not None:
+                                print(f"[Voice HIL]: '{hil_reply}'")
+                                _DUPLEX_STATE = "SPEAKING"
+                                speak_aloud(hil_reply)
+                                _DUPLEX_STATE = "LISTENING"
+                                continue
+                            matched_word, command_part = match_wake_word(text, wake_words)
+                            followup_cmd = command_part if matched_word else text
+                            if followup_cmd:
+                                print(f"[Voice Follow-Up Direct]: '{followup_cmd}'")
+                                if on_wake_callback:
+                                    on_wake_callback(followup_cmd)
+                                else:
+                                    handle_wake_activation(followup_cmd, recognizer, source)
+                                _DUPLEX_STATE = "LISTENING"
+                                continue
 
                     matched_word, command_part = match_wake_word(text, wake_words)
                     if matched_word:
                         print(f"[WakeWord Detected]: Matched '{matched_word}'! Command: '{command_part}'")
                         _DUPLEX_STATE = "LISTENING"
 
-                        if on_wake_callback:
-                            on_wake_callback(command_part)
-                        else:
-                            handle_wake_activation(command_part, recognizer, source)
+                        try:
+                            if on_wake_callback:
+                                on_wake_callback(command_part)
+                            else:
+                                handle_wake_activation(command_part, recognizer, source)
+                        except Exception as wake_exc:
+                            print(f"[WakeWord Directive Error]: {wake_exc}")
 
                         _DUPLEX_STATE = "LISTENING"
 
@@ -1391,13 +1409,20 @@ def handle_wake_activation(initial_command: str, recognizer, source):
             try:
                 res = dispatch_jarvis_executive_action(text, model=_get_active_voice_model())
                 if isinstance(res, dict) and res.get("action") == "brainstorm_start":
-                    start_brainstorm_session()
-                    _append_brainstorm_turn("user", text)
-                    reply = res.get("reply") or "Live brainstorming mode is on."
-                    _append_brainstorm_turn("assistant", reply)
+                    if _detect_brainstorm_enter(text):
+                        start_brainstorm_session()
+                        _append_brainstorm_turn("user", text)
+                        reply = res.get("reply") or "Live brainstorming mode is on."
+                        _append_brainstorm_turn("assistant", reply)
+                    else:
+                        reply = _fallback_voice_reply(text)
                 elif isinstance(res, dict) and res.get("reply"):
                     cand_r = str(res["reply"]).strip()
-                    if "not sure how to respond" not in cand_r.lower():
+                    low_r = cand_r.lower()
+                    if (
+                        "not sure how to respond" not in low_r
+                        and "couldn't find verified information" not in low_r
+                    ):
                         reply = cand_r
             except Exception as e:
                 print(f"[WakeWord Directive Error]: {e}")
@@ -1487,9 +1512,12 @@ def _release_wakeword_os_mutex() -> None:
 def start_native_wake_word_daemon(in_background: bool = True):
     """Starts the native OS wake-word listener thread."""
     global _LISTENER_THREAD, _STOP_EVENT
-    if _LISTENER_THREAD and _LISTENER_THREAD.is_alive() and not _STOP_EVENT.is_set():
-        print("[WakeWord]: Daemon is already running.")
-        return
+    if _LISTENER_THREAD and _LISTENER_THREAD.is_alive():
+        if not _STOP_EVENT.is_set():
+            print("[WakeWord]: Daemon is already running.")
+            return
+        # Wait briefly for a stopping previous thread to release the microphone before spawning a new one
+        _LISTENER_THREAD.join(timeout=3.2)
     if not _acquire_wakeword_os_mutex():
         print("[WakeWord]: Another process already owns the wake-word mutex. Skipping duplicate listener.")
         return

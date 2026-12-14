@@ -239,47 +239,7 @@ def install_desktop_shortcuts() -> dict:
     return {"status": "success", "icon": str(ico_path), "shortcuts": created}
 
 
-def ensure_perryagent_running() -> bool:
-    """Starts Perryagent.exe in the system tray if it is not already running."""
-    if os.name != "nt":
-        return False
-
-    try:
-        # Check the exact single-instance mutex used by Perryagent.exe to avoid its duplicate-instance popup.
-        handle = ctypes.windll.kernel32.OpenMutexW(0x00100000, False, "PerryagentWindowsReceiverMutex")
-        if handle:
-            ctypes.windll.kernel32.CloseHandle(handle)
-            return True
-    except Exception:
-        pass
-
-    candidates = []
-    local_app = os.environ.get("LOCALAPPDATA") or ""
-    if local_app:
-        candidates.append(Path(local_app) / "Perryagent" / "Perryagent.exe")
-    candidates.append(PROJECT_ROOT.parent / "perryagent-windows" / "Perryagent.exe")
-
-    exe_path = next((p for p in candidates if p.exists()), None)
-    if not exe_path:
-        return False
-
-    try:
-        flags = subprocess.DETACHED_PROCESS
-        subprocess.Popen(
-            [str(exe_path)],
-            cwd=str(exe_path.parent),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=flags,
-        )
-        return True
-    except Exception:
-        return False
-
-
 def launch_all(open_browser: bool = False, show_sphere: bool = True):
-    ensure_perryagent_running()
     ensure_gyro_sphere_armed(start_visible=show_sphere)
     ensure_backend_running()
     if open_browser:

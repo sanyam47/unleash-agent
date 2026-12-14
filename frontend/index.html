@@ -150,7 +150,7 @@
 
                 <!-- Auto-filled notice banner when arriving from Chat Arena [Bake Now] -->
                 <div id="personaUpgradeBanner" style="display: none; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; margin-bottom: 16px; background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.28); border-radius: 8px; font-size: 0.8rem; color: var(--text-primary);">
-                    <span id="personaUpgradeBannerText">Telemetry upgrade ready — pre-filled with base weights and Jarvis Harness Rules.</span>
+                    <span id="personaUpgradeBannerText">Telemetry upgrade ready — pre-filled with base weights and Unleash Harness Rules.</span>
                     <button type="button" onclick="const b = document.getElementById('personaUpgradeBanner'); if (b) b.style.display='none';" class="btn-quiet" style="padding: 2px 8px; font-size: 0.78rem; color: var(--text-muted);">×</button>
                 </div>
 
@@ -306,8 +306,8 @@
                         <label for="chkBakeHarnessRules" style="display: flex; align-items: flex-start; gap: 10px; cursor: pointer; margin: 0;">
                             <input type="checkbox" id="chkBakeHarnessRules" checked style="margin-top: 3px; width: 15px; height: 15px; accent-color: #10b981; cursor: pointer;">
                             <div>
-                                <div style="font-size: 0.8rem; font-weight: 600; color: var(--text-primary);">Bake Jarvis Harness Rules</div>
-                                <div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">Embeds Jarvis executive OS/voice routing rules into the Modelfile and mixes a balanced ~25% slice of routing &amp; telemetry rescues into QLoRA training.</div>
+                                <div style="font-size: 0.8rem; font-weight: 600; color: var(--text-primary);">Bake Unleash Harness Rules</div>
+                                <div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">Embeds Unleash executive OS/voice routing rules into the Modelfile and mixes a balanced ~25% slice of routing &amp; telemetry rescues into QLoRA training.</div>
                             </div>
                         </label>
                     </div>
@@ -1975,6 +1975,7 @@
                                         + '    <label style="font-size:0.78rem;color:var(--text-secondary);">Max Rounds <input id="simLabRoundsInput" type="number" min="1" max="100" value="5" style="width:64px;margin-left:4px;padding:4px;border-radius:6px;border:1px solid var(--border-subtle);background:var(--bg-surface-elevated);color:var(--text-primary);"></label>'
                                         + '    <label style="font-size:0.78rem;color:var(--text-secondary);">Budget (min) <input id="simLabMinsInput" type="number" min="1" max="720" value="15" style="width:72px;margin-left:4px;padding:4px;border-radius:6px;border:1px solid var(--border-subtle);background:var(--bg-surface-elevated);color:var(--text-primary);"></label>'
                                         + '    <button type="button" id="btnStartSimLab" onclick="startSimLabFromModal()" style="margin-left:auto;padding:7px 14px;border-radius:8px;border:none;background:#10b981;color:#052e16;font-weight:600;cursor:pointer;">Start Simulation</button>'
+                                        + '    <button type="button" id="btnStopSimLab" onclick="stopSimLabFromModal()" style="display:none;padding:7px 12px;border-radius:8px;border:1px solid rgba(248,113,113,0.45);background:rgba(239,68,68,0.14);color:#fca5a5;font-weight:600;cursor:pointer;">Stop</button>'
                                         + '  </div>'
                                         + '  <pre id="simLabOutputBox" style="margin-top:14px;padding:12px;border-radius:8px;background:var(--bg-surface-elevated);border:1px solid var(--border-subtle);font-size:0.75rem;white-space:pre-wrap;max-height:320px;overflow:auto;">Ready. Enter a niche app or defensive tool goal to simulate.</pre>'
                                         + '</div>';
@@ -2001,12 +2002,24 @@
                                     }
                                 } catch(_) {}
                             }
+                            var _activeSimLabId = null;
+                            async function stopSimLabFromModal() {
+                                if (!_activeSimLabId) return;
+                                var stopBtn = document.getElementById('btnStopSimLab');
+                                var box = document.getElementById('simLabOutputBox');
+                                if (stopBtn) stopBtn.disabled = true;
+                                try {
+                                    var r = await fetch('/api/daemon/sim-lab/' + encodeURIComponent(_activeSimLabId) + '/cancel', { method: 'POST' });
+                                    if (box && r.ok) box.textContent += '\n[Cancelling simulation ' + _activeSimLabId + '...]';
+                                } catch(_) {}
+                            }
                             async function startSimLabFromModal() {
                                 var goal = (document.getElementById('simLabGoalInput') || {}).value || '';
                                 var maxRounds = parseInt((document.getElementById('simLabRoundsInput') || {}).value || '5', 10);
                                 var maxMins = parseFloat((document.getElementById('simLabMinsInput') || {}).value || '15');
                                 var box = document.getElementById('simLabOutputBox');
                                 var btn = document.getElementById('btnStartSimLab');
+                                var stopBtn = document.getElementById('btnStopSimLab');
                                 if (!goal.trim()) { if (box) box.textContent = 'Please enter a simulation goal first.'; return; }
                                 if (btn) btn.disabled = true;
                                 try {
@@ -2018,6 +2031,8 @@
                                     var d = await r.json();
                                     if (!r.ok) { if (box) box.textContent = 'Blocked / Error: ' + (d.detail || JSON.stringify(d)); return; }
                                     var sid = d.sim_id;
+                                    _activeSimLabId = sid;
+                                    if (stopBtn) { stopBtn.style.display = 'inline-block'; stopBtn.disabled = false; }
                                     if (box) box.textContent = 'Started ' + sid + '... Polling live simulation rounds...';
                                     if (_simLabPollTimer) clearInterval(_simLabPollTimer);
                                     _simLabPollTimer = setInterval(async function() {
@@ -2030,6 +2045,8 @@
                                                 if (sd.status !== 'running' && sd.status !== 'queued' && sd.status !== 'cancelling') {
                                                     clearInterval(_simLabPollTimer);
                                                     _simLabPollTimer = null;
+                                                    _activeSimLabId = null;
+                                                    if (stopBtn) stopBtn.style.display = 'none';
                                                 }
                                             }
                                         } catch(_) {}
@@ -2774,7 +2791,7 @@
         <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-subtle); padding-bottom: 12px;">
             <div style="display: flex; align-items: center; gap: 8px;">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: var(--accent);"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-                <h3 style="margin: 0; font-size: 1.05rem; font-weight: 700;">Standard Settings & Jarvis Preferences</h3>
+                <h3 style="margin: 0; font-size: 1.05rem; font-weight: 700;">Standard Settings & Assistant Preferences</h3>
             </div>
             <button onclick="closeChatSettingsModal()" style="background: transparent; border: none; font-size: 1.3rem; cursor: pointer; color: var(--text-muted); line-height: 1;">&times;</button>
         </div>
@@ -2870,7 +2887,7 @@
                     <div style="margin-top: 4px; padding: 10px 12px; background: rgba(56, 189, 248, 0.04); border: 1px dashed rgba(56, 189, 248, 0.3); border-radius: 8px;">
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
                             <div style="font-size: 0.78rem; font-weight: 600; color: var(--text-primary);">
-                                Custom Jarvis Voice Model (.wav, .onnx, .bin, .mp3)
+                                Custom Assistant Voice Model (.wav, .onnx, .bin, .mp3)
                             </div>
                             <span id="customVoiceUploadStatus" style="font-size: 0.70rem; color: #38bdf8; font-weight: 500;"></span>
                         </div>
@@ -2896,7 +2913,7 @@
                                 <span>Always-Listening Wake Word</span>
                                 <span style="font-size: 0.65rem; background: rgba(16, 185, 129, 0.15); color: #10b981; padding: 1px 5px; border-radius: 4px; border: 1px solid rgba(16, 185, 129, 0.3);">Hands-Free</span>
                             </div>
-                            <div style="font-size: 0.71rem; color: var(--text-muted);">Listen in the background for "Hey Jarvis" to trigger commands</div>
+                            <div style="font-size: 0.71rem; color: var(--text-muted);">Listen in the background for your wake phrase to trigger commands</div>
                         </div>
                         <input type="checkbox" id="chatWakeWordToggle" onchange="toggleWakeWordListening(this.checked)" style="width: 16px; height: 16px; cursor: pointer;">
                     </div>
@@ -2906,11 +2923,11 @@
                         <label style="font-size: 0.76rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px; display: block;">
                             Trigger Words / Phrases (comma-separated):
                         </label>
-                        <input type="text" id="chatWakeWordsInput" placeholder="e.g. hey jarvis, jarvis, computer, friday" 
-                               value="hey jarvis, jarvis" onchange="saveWakeWordsFromInput()"
+                        <input type="text" id="chatWakeWordsInput" placeholder="e.g. hey unleash, assistant, computer" 
+                               value="hey unleash, unleash" onchange="saveWakeWordsFromInput()"
                                style="width: 100%; font-size: 0.8rem; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-medium); background: var(--bg-surface); color: var(--text-primary); box-sizing: border-box;">
                         <div style="font-size: 0.67rem; color: var(--text-muted); margin-top: 4px;">
-                            Jarvis activates whenever any of these phrases are spoken (case-insensitive).
+                            Unleash activates whenever any of these phrases are spoken (case-insensitive).
                         </div>
                     </div>
 
@@ -2920,7 +2937,7 @@
                     <div style="display: flex; justify-content: space-between; align-items: center;">
                         <div>
                             <div style="font-size: 0.82rem; font-weight: 600; color: var(--text-primary);">Wake-Up Sci-Fi Chime</div>
-                            <div style="font-size: 0.71rem; color: var(--text-muted);">Play audio tone when Jarvis hears the wake word</div>
+                            <div style="font-size: 0.71rem; color: var(--text-muted);">Play audio tone when the wake word is heard</div>
                         </div>
                         <input type="checkbox" id="chatWakeSoundToggle" checked onchange="saveVoiceSettings()" style="width: 16px; height: 16px; cursor: pointer;">
                     </div>
@@ -2931,7 +2948,7 @@
                     <div style="display: flex; justify-content: space-between; align-items: center;">
                         <div>
                             <div style="font-size: 0.82rem; font-weight: 600; color: var(--text-primary);">Auto-Send After Command</div>
-                            <div style="font-size: 0.71rem; color: var(--text-muted);">Automatically send prompt to Jarvis when you finish speaking</div>
+                            <div style="font-size: 0.71rem; color: var(--text-muted);">Automatically send prompt to Unleash when you finish speaking</div>
                         </div>
                         <input type="checkbox" id="chatAutoSubmitSpeechToggle" checked onchange="saveVoiceSettings()" style="width: 16px; height: 16px; cursor: pointer;">
                     </div>
@@ -2942,7 +2959,7 @@
                     <div style="display: flex; justify-content: space-between; align-items: center;">
                         <div>
                             <div style="font-size: 0.82rem; font-weight: 600; color: var(--text-primary);">Speak Replies Aloud (Text Chat)</div>
-                            <div style="font-size: 0.71rem; color: var(--text-muted);">When enabled, Jarvis reads typed chat answers aloud. Wake-to-speak always speaks aloud.</div>
+                            <div style="font-size: 0.71rem; color: var(--text-muted);">When enabled, Unleash reads typed chat answers aloud. Wake-to-speak always speaks aloud.</div>
                         </div>
                         <input type="checkbox" id="chatSpeakRepliesToggle" onchange="toggleChatSpeech(this.checked)" style="width: 16px; height: 16px; cursor: pointer;">
                     </div>
@@ -3040,7 +3057,7 @@
 
                     <!-- Quick Add Memory -->
                     <div style="display: flex; gap: 6px; align-items: center; border-top: 1px solid var(--border-subtle); padding-top: 10px;">
-                        <input type="text" id="inputNewFact" placeholder="Teach Jarvis (e.g. 'FastAPI auth backend runs on port 8001' or 'Dad is Suresh')" 
+                        <input type="text" id="inputNewFact" placeholder="Teach Unleash (e.g. 'FastAPI auth backend runs on port 8001' or 'Dad is Suresh')" 
                                onkeydown="if(event.key==='Enter') submitQuickFact()"
                                style="flex: 1; font-size: 0.76rem; padding: 5px 9px; border-radius: 6px; border: 1px solid var(--border-medium); background: var(--bg-surface); color: var(--text-primary);">
                         <button type="button" onclick="submitQuickFact()" class="btn-quiet" style="font-size: 0.74rem; padding: 5px 10px; color: #34d399; border-color: rgba(16, 185, 129, 0.3);">
@@ -4226,7 +4243,7 @@ function _cancelFollowUpListening() {
     if (jarvisFollowUpTimer) { clearTimeout(jarvisFollowUpTimer); jarvisFollowUpTimer = null; }
     if (jarvisSilenceTimer) { clearTimeout(jarvisSilenceTimer); jarvisSilenceTimer = null; }
     const inputArea = document.getElementById('chatInputMessage');
-    if (inputArea && inputArea.placeholder && inputArea.placeholder.includes('Jarvis is listening')) {
+    if (inputArea && inputArea.placeholder && inputArea.placeholder.includes('listening... speak your command now')) {
         inputArea.placeholder = 'Type an instruction, question, or command...';
     }
     const micBtn = document.getElementById('btnJarvisMic');
@@ -4239,7 +4256,7 @@ window.activateJarvisConversationalWindow = function(durationMs = 20000) {
         startWakeWordListening();
     }
     jarvisAwaitingFollowUp = true;
-    updateWakeWordBadge(true, 'Jarvis Attentive (Hands-free)');
+    updateWakeWordBadge(true, 'Voice Attentive (Hands-free)');
     const inputArea = document.getElementById('chatInputMessage');
     if (inputArea) {
         inputArea.placeholder = 'Listening... (speak hands-free)';
@@ -4591,10 +4608,10 @@ function startWakeWordListening() {
                     if (micBtn) micBtn.style.color = '#10b981';
                     if (inputArea) {
                         inputArea.value = '';
-                        inputArea.placeholder = 'Jarvis is listening... speak your command now';
+                        inputArea.placeholder = 'Unleash is listening... speak your command now';
                         inputArea.focus();
                     }
-                    updateWakeWordBadge(true, 'Jarvis Listening...');
+                    updateWakeWordBadge(true, 'Voice Listening...');
                     return;
                 }
 
@@ -4650,10 +4667,10 @@ function startWakeWordListening() {
                     jarvisAwaitingFollowUp = true;
                     if (inputArea) {
                         inputArea.value = '';
-                        inputArea.placeholder = 'Jarvis is listening... speak your command now';
+                        inputArea.placeholder = 'Unleash is listening... speak your command now';
                         inputArea.focus();
                     }
-                    updateWakeWordBadge(true, 'Jarvis Listening...');
+                    updateWakeWordBadge(true, 'Voice Listening...');
                     clearTimeout(jarvisFollowUpTimer);
                     jarvisFollowUpTimer = setTimeout(() => {
                         _cancelFollowUpListening();
@@ -4816,7 +4833,7 @@ async function _startMediaRecorderFallback(micBtn, inputArea) {
                 const blob = new Blob(jarvisAudioChunks, { type: 'audio/mp3' });
                 const formData = new FormData();
                 formData.append('file', blob, 'recording.mp3');
-                if (inputArea) inputArea.placeholder = 'Transcribing voice via Jarvis AI...';
+                if (inputArea) inputArea.placeholder = 'Transcribing voice...';
                 try {
                     const res = await fetch('/api/voice/transcribe', { method: 'POST', body: formData });
                     const data = await res.json();
@@ -5120,7 +5137,7 @@ function _renderNeuralFrame() {
         ctx.fillStyle = '#71717a';
         ctx.font = '12px Inter, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('No entities in this filter yet. Chat or teach Jarvis to grow nodes.', w * 0.5, h * 0.5);
+        ctx.fillText('No entities in this filter yet. Chat or teach Unleash to grow nodes.', w * 0.5, h * 0.5);
         ctx.restore();
         _neuralGraph.rafId = requestAnimationFrame(_renderNeuralFrame);
         return;
@@ -5492,7 +5509,7 @@ function renderMemoryCards(data, filterText = '') {
     });
 
     if (cards.length === 0) {
-        container.innerHTML = `<div style="font-size:0.73rem; color:var(--text-muted); text-align:center; padding:12px;">No memories match "${filterText}". Teach Jarvis something below!</div>`;
+        container.innerHTML = `<div style="font-size:0.73rem; color:var(--text-muted); text-align:center; padding:12px;">No memories match "${filterText}". Teach Unleash something below!</div>`;
     } else {
         container.innerHTML = cards.join('');
     }
@@ -5983,7 +6000,7 @@ async function launchPersonaKaggle() {
     }
 
     const payload = buildPersonaForgePayload({
-        defaultName: 'Jarvis',
+        defaultName: 'Unleash',
         defaultAddressing: '',
         defaultCreator: 'Sanyam',
         includeVoiceAndBase: true,
@@ -6052,9 +6069,9 @@ async function packagePersonaCloudBundle() {
         consoleBox.innerHTML = `<div><strong>Packaging 1-Click Cloud Bundle (.zip)...</strong></div>`;
     }
 
-    const agentName = document.getElementById('forgeAgentName')?.value.trim() || 'Jarvis';
+    const agentName = document.getElementById('forgeAgentName')?.value.trim() || 'Unleash';
     const payload = buildPersonaForgePayload({
-        defaultName: 'Jarvis',
+        defaultName: 'Unleash',
         defaultAddressing: '',
         defaultCreator: 'Sanyam',
         includeVoiceAndBase: true,

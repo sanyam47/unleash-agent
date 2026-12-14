@@ -4131,7 +4131,7 @@ window.sendChatArenaMessage = async function() {
             window.jarvisIsSpeaking = true;
             window.jarvisCurrentSpeechTranscript = (data.reply || '').toLowerCase();
             if (typeof updateWakeWordBadge === 'function') {
-                updateWakeWordBadge(true, 'Jarvis Speaking...');
+                updateWakeWordBadge(true, 'Voice Speaking...');
             }
 
             if (!data.spoken && shouldSpeak && data.reply) {
@@ -6218,7 +6218,7 @@ const COMMAND_REGISTRY = [
     },
     {
         id: 'act-settings',
-        title: 'Standard Settings (Jarvis Voice, Wake Word & Runtime)',
+        title: 'Standard Settings (Voice, Wake Word & Runtime)',
         category: 'System',
         shortcut: '⌘,',
         action: () => {
@@ -8014,7 +8014,7 @@ window.confirmEnableAgenticAndRetry = async function(btn) {
             window.jarvisIsSpeaking = true;
             window.jarvisCurrentSpeechTranscript = (data.reply || '').toLowerCase();
             if (typeof updateWakeWordBadge === 'function') {
-                updateWakeWordBadge(true, 'Jarvis Speaking...');
+                updateWakeWordBadge(true, 'Voice Speaking...');
             }
 
             if (!data.spoken && shouldSpeak && data.reply) {
@@ -8483,13 +8483,13 @@ window.triggerTelemetryBakeNow = async function() {
 
         // Unbaked raw small local model -> pre-fill Persona Forge
         const baseClean = modelName.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '') || 'custom';
-        const suggestedName = baseClean.endsWith('-jarvis') ? baseClean : `${baseClean}-jarvis`;
+        const suggestedName = baseClean.endsWith('-unleash') ? baseClean : `${baseClean}-unleash`;
         const cnt = Number(status.new_rescued_count || 0);
         if (typeof window.openPersonaForgeWithConfig === 'function') {
             window.openPersonaForgeWithConfig({
                 base_model: modelName,
                 agent_name: suggestedName,
-                role_mandate: 'Jarvis Executive & Autonomous Coding Assistant',
+                role_mandate: 'Unleash Executive & Autonomous Coding Assistant',
                 bake_harness_rules: true,
                 banner_message: `${modelName} has ${cnt} rescued lessons ready. Customize personality below or click Kaggle Cloud / Cloud Bundle (.zip) to bake on clean base weights.`,
             });
@@ -9310,7 +9310,7 @@ window.stopAllJarvisOperations = async function(reason = "Stop command") {
         inputArea.placeholder = 'Type an instruction, question, or command...';
     }
     if (typeof updateWakeWordBadge === 'function') {
-        updateWakeWordBadge(true, 'Jarvis Online (Standing By)');
+        updateWakeWordBadge(true, 'Voice Online (Standing By)');
     }
 };
 

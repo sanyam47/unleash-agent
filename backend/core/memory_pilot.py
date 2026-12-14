@@ -548,11 +548,32 @@ def get_graph_analytics() -> Dict[str, Any]:
 # 3. SEMANTIC KNOWLEDGE GRAPH (ENTITIES & RELATIONS)
 # =========================================================================
 
+_EPHEMERAL_TEST_ENTITY_RE = re.compile(
+    r"^(?:"
+    r"eval_[a-z0-9_]+|"
+    r"proj_chat_\d+|"
+    r"project_\d+|"
+    r"simlab_[a-z0-9_]+|"
+    r".*_(?:ws|ws_ts|e2e_test)|"
+    r"test_[a-z0-9_]+|"
+    r"dbg_[a-z0-9_]+"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def is_ephemeral_test_entity(name: str) -> bool:
+    """Returns True for automated eval/test/simlab workspace names that should not pollute long-term memory."""
+    return bool(_EPHEMERAL_TEST_ENTITY_RE.match(str(name or "").strip()))
+
+
 def store_entity(name: str, entity_type: str, attributes: Optional[Dict[str, Any]] = None, importance: int = 5, conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
     """Stores or updates an entity in the Semantic Knowledge Graph."""
     clean_name = str(name).strip()
     if not clean_name:
         return {"status": "error", "error": "Entity name cannot be empty."}
+    if is_ephemeral_test_entity(clean_name):
+        return {"status": "skipped", "entity": clean_name, "reason": "ephemeral_test_entity"}
 
     attr_json = json.dumps(attributes or {}, ensure_ascii=False)
     now = datetime.datetime.utcnow().isoformat()

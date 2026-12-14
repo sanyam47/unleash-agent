@@ -400,9 +400,11 @@ class BackendBridge:
                 elif mode == "IDLE" and int(data.get("active_tasks_count", 0)) > 0:
                     mode = "THINKING"
                 else:
-                    if raw_mic_on and is_list and (mic_e > 0.015 or mode == "LISTENING"):
-                        self._voice_activity_until = max(self._voice_activity_until, time.monotonic() + 1.8)
-                    if mode == "IDLE" and raw_mic_on and is_list and time.monotonic() < self._voice_activity_until:
+                    # Only enter LISTENING when the wake-word engine actually entered LISTENING
+                    # (never on ambient mic energy / YouTube audio while in IDLE standby).
+                    if raw_mic_on and is_list and mode == "LISTENING":
+                        self._voice_activity_until = max(self._voice_activity_until, time.monotonic() + 1.2)
+                    elif mode == "IDLE" and raw_mic_on and is_list and time.monotonic() < self._voice_activity_until:
                         mode = "LISTENING"
                 # Preserve immediate click toggle briefly so rapid poll never flickers old state back
                 if time.monotonic() >= self._optimistic_mic_until:

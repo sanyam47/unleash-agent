@@ -1,0 +1,122 @@
+"""
+One-command verification & CI gate for Unleash Studio (`ai-trainer`).
+
+Checks:
+1. Python syntax (`py_compile`) across backend/api, backend/core, and backend/scripts.
+2. JavaScript syntax (`node --check`, if Node is available) on frontend/script*.js.
+3. Short-term voice history continuity & ephemeral memory entity guard.
+4. Core offline verification suites (Simulation Lab, Wake Word, Dynamic Island HUD, Strict Sandbox).
+"""
+
+from __future__ import annotations
+
+import py_compile
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def check_python_syntax() -> None:
+    targets = []
+    for sub in ("backend/api", "backend/core", "backend/scripts"):
+        d = ROOT / sub
+        if d.exists():
+            targets.extend(sorted(d.glob("*.py")))
+    for path in targets:
+        py_compile.compile(str(path), doraise=True)
+
+
+def check_js_syntax() -> str:
+    node = shutil.which("node")
+    if not node:
+        return "SKIP (node not installed)"
+    checked = 0
+    for rel in ("frontend/script_v2.js", "frontend/script.js"):
+        p = ROOT / rel
+        if p.exists():
+            proc = subprocess.run([node, "--check", str(p)], capture_output=True, text=True)
+            if proc.returncode != 0:
+                raise AssertionError(f"JS syntax error in {rel}:\n{proc.stderr or proc.stdout}")
+            checked += 1
+    return f"OK ({checked} files)"
+
+
+def check_voice_history_and_memory_guard() -> None:
+    from backend.core import jarvis_executive as je
+    from backend.core.memory_pilot import is_ephemeral_test_entity
+
+    # 1. Ephemeral test entity guard
+    for junk in ("eval_code_fix_123", "proj_chat_179620", "project_179584", "batch_test_ws", "simlab_sim_1"):
+        assert is_ephemeral_test_entity(junk), f"Expected ephemeral test entity to be blocked: {junk}"
+    for real in ("User", "Unleash-Agent", "RTX 3050", "FastAPI"):
+        assert not is_ephemeral_test_entity(real), f"Real entity falsely blocked: {real}"
+
+    # 2. Voice short-term history continuity
+    je._VOICE_HISTORY.clear()
+    with patch.object(
+        je,
+        "dispatch_semantic_executive_action",
+        side_effect=[
+            {"status": "success", "action": "open_url", "reply": "Opened YouTube."},
+            {"status": "success", "action": "open_url", "reply": "Searching YouTube for bb ki vines."},
+        ],
+    ) as mocked:
+        je.dispatch_jarvis_executive_action("open yt")
+        je.dispatch_jarvis_executive_action("search for bb ki vines")
+        assert mocked.call_count == 2
+        second_hist = mocked.call_args_list[1].kwargs["history"]
+        assert len(second_hist) == 2 and second_hist[0]["content"] == "open yt"
+
+
+def run_script(rel_path: str) -> None:
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / rel_path)],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"{rel_path} failed (exit {proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
+
+
+def main() -> int:
+    checks = [
+        ("Python syntax (api/core/scripts)", check_python_syntax),
+        ("JavaScript syntax (frontend/*.js)", check_js_syntax),
+        ("Voice history + memory guard", check_voice_history_and_memory_guard),
+        ("Simulation Lab suite", lambda: run_script("backend/tests/verify_sim_lab.py")),
+        ("Wake-word & study routing", lambda: run_script("backend/tests/verify_wake_word_and_study_routing.py")),
+        ("Dynamic Island HUD", lambda: run_script("backend/tests/verify_dynamic_island_hud.py")),
+        ("Strict Sandbox", lambda: run_script("backend/tests/verify_strict_sandbox.py")),
+    ]
+
+    passed = 0
+    failed = 0
+    t_total = time.perf_counter()
+    for name, fn in checks:
+        t0 = time.perf_counter()
+        try:
+            detail = fn()
+            dt = time.perf_counter() - t0
+            suffix = f" ({detail})" if isinstance(detail, str) else ""
+            print(f"[PASS] {name}{suffix} - {dt:.2f}s")
+            passed += 1
+        except Exception as exc:
+            dt = time.perf_counter() - t0
+            print(f"[FAIL] {name} - {dt:.2f}s\n{exc}")
+            failed += 1
+
+    total_dt = time.perf_counter() - t_total
+    print(f"\nCI Gate Summary: {passed} passed, {failed} failed ({total_dt:.2f}s)")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

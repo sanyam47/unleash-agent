@@ -950,6 +950,33 @@ def get_jarvis_greeting_response(prompt: str) -> str:
 # 7. DIRECT JARVIS EXECUTIVE ACTION DISPATCHER
 # ============================================================================
 
+_VOICE_HISTORY_LOCK = threading.Lock()
+_VOICE_HISTORY: List[Tuple[float, Dict[str, str]]] = []
+
+
+def get_recent_voice_history(max_messages: int = 8, max_age_sec: float = 300.0) -> List[Dict[str, str]]:
+    """Returns recent non-expired voice/executive turns for short-term conversational continuity."""
+    now = time.monotonic()
+    with _VOICE_HISTORY_LOCK:
+        _VOICE_HISTORY[:] = [(ts, msg) for ts, msg in _VOICE_HISTORY if (now - ts) <= max_age_sec]
+        return [dict(msg) for _, msg in _VOICE_HISTORY[-max_messages:]]
+
+
+def record_voice_turn(user_text: str, assistant_reply: str, max_messages: int = 8) -> None:
+    """Records a completed voice/executive exchange in the shared rolling buffer."""
+    u = str(user_text or "").strip()
+    a = str(assistant_reply or "").strip()
+    if not u:
+        return
+    now = time.monotonic()
+    with _VOICE_HISTORY_LOCK:
+        _VOICE_HISTORY.append((now, {"role": "user", "content": u}))
+        if a:
+            _VOICE_HISTORY.append((now, {"role": "assistant", "content": a}))
+        if len(_VOICE_HISTORY) > max_messages:
+            del _VOICE_HISTORY[:-max_messages]
+
+
 def dispatch_jarvis_executive_action(prompt: str, history: Optional[List[Dict[str, str]]] = None, allow_semantic: bool = True, model: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """
     Universal Dynamic Executive Action Dispatcher:
@@ -960,7 +987,11 @@ def dispatch_jarvis_executive_action(prompt: str, history: Optional[List[Dict[st
     if not clean:
         return None
 
-    return dispatch_semantic_executive_action(clean, history=history, model=model or "jarvis-qlora:latest")
+    effective_history = history if history is not None else get_recent_voice_history()
+    res = dispatch_semantic_executive_action(clean, history=effective_history, model=model or "jarvis-qlora:latest")
+    if isinstance(res, dict) and res.get("reply"):
+        record_voice_turn(clean, res["reply"])
+    return res
 
 
 def _get_grounding_app_candidates(prompt: str, limit: int = 5) -> List[str]:
@@ -2513,8 +2544,12 @@ def dispatch_semantic_executive_action(
     active_model = model or "jarvis-qlora:latest"
 
     # Fast-path command cache for repeated deterministic OS/browser/telemetry commands
+    # Skip cache for context-sensitive follow-ups (search/play/pronouns) when recent history exists
     cmd_key = _normalize_cmd_key(clean)
-    if cmd_key and cmd_key not in _CONTEXT_SENSITIVE_PHRASES and cmd_key in _FAST_COMMAND_CACHE:
+    is_contextual_followup = bool(history) and bool(
+        re.match(r"^(?:search|play|find|look\s+up|open\s+it|close\s+it|check\s+it|inspect\s+it)\b", clean, re.I)
+    )
+    if cmd_key and not is_contextual_followup and cmd_key not in _CONTEXT_SENSITIVE_PHRASES and cmd_key in _FAST_COMMAND_CACHE:
         cached_parsed = _FAST_COMMAND_CACHE[cmd_key]
         cached_res = _execute_parsed_executive_action(cached_parsed, clean, active_model, ollama_url, {})
         if cached_res is not None:

@@ -294,6 +294,11 @@ def execute_jarvis_executive(req: ExecutiveRequest):
         fast_res = try_fast_path_os_dispatch(clean_cmd)
         if fast_res is not None:
             reply = fast_res.get("reply", "Action executed.")
+            try:
+                from backend.core.jarvis_executive import record_voice_turn
+                record_voice_turn(clean_cmd, reply)
+            except Exception:
+                pass
             _speak_bg(reply)
             return {
                 "status": "success",

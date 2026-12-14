@@ -163,7 +163,7 @@ def test_hud_style_switch_and_hit_rect():
 
 
 def test_voice_activity_triggers_listening_animation():
-    """Verify mic_energy > 0.015 promotes IDLE -> LISTENING briefly while speaking, then returns to IDLE."""
+    """Verify ambient mic_energy in IDLE does NOT falsely trigger LISTENING, while duplex_state=LISTENING does."""
     from unittest.mock import patch
     from backend.scripts.jarvis_desktop_hud import BackendBridge
 
@@ -187,7 +187,15 @@ def test_voice_activity_triggers_listening_animation():
         return_value={"mic_active": True, "is_listening": True, "duplex_state": "IDLE", "mic_energy": 0.12},
     ):
         st = bridge.poll_once()
-        assert st.mode == "LISTENING", f"Expected voice activity to trigger LISTENING, got {st.mode}"
+        assert st.mode == "IDLE", f"Ambient mic_energy in IDLE must stay IDLE, got {st.mode}"
+
+    with patch.object(
+        bridge,
+        "_http_json",
+        return_value={"mic_active": True, "is_listening": True, "duplex_state": "LISTENING", "mic_energy": 0.12},
+    ):
+        st = bridge.poll_once()
+        assert st.mode == "LISTENING", f"Expected duplex_state=LISTENING to trigger LISTENING, got {st.mode}"
 
 
 def test_live_win32_style_switch_ipc():

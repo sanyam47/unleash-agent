@@ -75,6 +75,25 @@ def check_voice_history_and_memory_guard() -> None:
         assert len(second_hist) == 2 and second_hist[0]["content"] == "open yt"
 
 
+def check_security_scanner_ast() -> None:
+    import tempfile
+    from backend.core.security_scanner import audit_workspace_security
+
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp)
+        (p / "vuln.py").write_text(
+            "import subprocess\n"
+            "def bad(cur, name):\n"
+            "    subprocess.run('echo ' + name, shell=True)\n"
+            "    cur.execute(f'SELECT * FROM users WHERE name={name}')\n",
+            encoding="utf-8",
+        )
+        res = audit_workspace_security(p)
+        assert not res["valid"], "Expected vulnerable Python file to fail security audit"
+        cats = {f["category"] for f in res["findings"]}
+        assert "command_injection" in cats and "sql_injection" in cats, f"Missing expected categories: {cats}"
+
+
 def run_script(rel_path: str) -> None:
     proc = subprocess.run(
         [sys.executable, str(ROOT / rel_path)],
@@ -91,6 +110,7 @@ def main() -> int:
         ("Python syntax (api/core/scripts)", check_python_syntax),
         ("JavaScript syntax (frontend/*.js)", check_js_syntax),
         ("Voice history + memory guard", check_voice_history_and_memory_guard),
+        ("Python AST security scanner", check_security_scanner_ast),
         ("Simulation Lab suite", lambda: run_script("backend/tests/verify_sim_lab.py")),
         ("Wake-word & study routing", lambda: run_script("backend/tests/verify_wake_word_and_study_routing.py")),
         ("Dynamic Island HUD", lambda: run_script("backend/tests/verify_dynamic_island_hud.py")),

@@ -1,72 +1,25 @@
-name: Unleash-Agent CI
+name: Unleash CI Gate
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
+    runs-on: windows-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
         with:
           node-version: "20"
-
-      - name: Install core runtime & test dependencies
+      - name: Install core test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install fastapi uvicorn sqlalchemy pydantic pydantic-settings python-dotenv python-multipart requests httpx psutil pyyaml starlette numpy pillow joblib scikit-learn huggingface_hub pandas celery openai google-search-results xgboost librosa cryptography google-genai networkx
-
-      - name: Python syntax gate (compileall)
-        run: python -m compileall -q -x "backend/data" backend
-
-      - name: Frontend JS syntax gate
-        run: node -c frontend/script_v2.js
-
-      - name: Run Deliberative Frontier Agent test suite
-        # Cross-platform: pure Python logic, no Win32 or audio dependencies
-        timeout-minutes: 2
-        env:
-          PYTHONPATH: ${{ github.workspace }}
-        run: python -u backend/tests/verify_frontier_agent_loop.py
-
-      - name: Run Phase 2 Closed-Loop Tool & ReAct suite
-        # Cross-platform: tool manifest + ReAct parser + dispatcher (sensors have Linux fallbacks)
-        timeout-minutes: 2
-        env:
-          PYTHONPATH: ${{ github.workspace }}
-        run: python -u backend/tests/verify_phase2_closed_loop.py
-
-      - name: Run Phase 5 Ambient Watchdog suite
-        # Cross-platform: salutation, polite phrasing, alert debounce (watchdog tick uses psutil fallback on Linux)
-        timeout-minutes: 2
-        env:
-          PYTHONPATH: ${{ github.workspace }}
-        run: python -u backend/tests/verify_phase5_ambient_watchdog.py
-
-      # --- Windows-only suites (skipped on Linux CI; run locally) ---
-      # verify_workstation_sensors.py  → Win32 kernel32 / user32 APIs
-      # verify_phase4_duplex_bargein.py → Win32 MCI audio APIs
-      # verify_voice_engine.py          → pyaudio / pyaudiowpatch / WASAPI
-      # verify_gyro_sphere_hud.py       → tkinter display required
-      # These tests exit(0) gracefully when sys.platform != "win32".
-
-      - name: Run Windows-only suites (graceful skip on Linux)
-        env:
-          PYTHONPATH: ${{ github.workspace }}
-        run: |
-          python backend/tests/verify_workstation_sensors.py
-          python backend/tests/verify_phase4_duplex_bargein.py
+          pip install fastapi pydantic uvicorn networkx numpy pillow
+      - name: Run CI verification gate
+        run: python backend/tests/run_ci_gate.py

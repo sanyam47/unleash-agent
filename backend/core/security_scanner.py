@@ -7,6 +7,7 @@ Addresses AppSec & Compliance requirements (Marcus Kane):
   4. Returns structured findings with file provenance, line numbers, and prescriptive fixes.
 """
 
+import ast
 import re
 from pathlib import Path
 from typing import Dict, Any, List
@@ -27,6 +28,62 @@ DANGEROUS_PATTERNS = [
     ("function_constructor", r"new\s+Function\s*\(", "Dangerous Function() Constructor", "Avoid dynamic function creation from strings; bind directly to modular functions."),
     ("document_write", r"document\.write\s*\(", "Dangerous document.write() Sink", "Use document.createElement() or textContent/appendChild to avoid DOM XSS."),
 ]
+
+
+def _scan_python_ast(rel_path: str, content: str, lines: List[str], findings: List[Dict[str, Any]]) -> None:
+    """Deterministic Python AST security checks for command injection, unsafe deserialization, and SQLi."""
+    try:
+        tree = ast.parse(content, filename=rel_path)
+    except SyntaxError:
+        return
+
+    def _add(node: ast.AST, sev: str, cat: str, title: str, rem: str) -> None:
+        ln = getattr(node, "lineno", 1)
+        snip = lines[ln - 1].strip()[:100] if 0 < ln <= len(lines) else ""
+        findings.append({
+            "file": rel_path,
+            "line": ln,
+            "severity": sev,
+            "category": cat,
+            "title": title,
+            "snippet": snip,
+            "remediation": rem,
+        })
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        func_name = ""
+        attr_name = ""
+        if isinstance(func, ast.Name):
+            func_name = func.id
+        elif isinstance(func, ast.Attribute):
+            attr_name = func.attr
+            if isinstance(func.value, ast.Name):
+                func_name = f"{func.value.id}.{func.attr}"
+
+        if func_name in ("eval", "exec"):
+            _add(node, "HIGH", "code_injection", f"Dangerous Python {func_name}() Call",
+                 f"Avoid {func_name}() on untrusted input; use ast.literal_eval() or explicit dispatch.")
+        elif func_name == "os.system":
+            _add(node, "HIGH", "command_injection", "Dangerous os.system() Shell Execution",
+                 "Use subprocess.run([...], shell=False) with an argument list instead of os.system().")
+        elif func_name.startswith("subprocess.") and any(
+            kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+            for kw in node.keywords
+        ):
+            _add(node, "HIGH", "command_injection", f"{func_name}(..., shell=True) Injection Risk",
+                 "Pass a list of arguments with shell=False to prevent shell command injection.")
+        elif func_name in ("pickle.load", "pickle.loads"):
+            _add(node, "HIGH", "unsafe_deserialization", f"Unsafe {func_name}() Deserialization",
+                 "Use json.loads() instead of pickle on untrusted data.")
+        elif func_name == "yaml.load" and not any(kw.arg == "Loader" for kw in node.keywords):
+            _add(node, "HIGH", "unsafe_deserialization", "Unsafe yaml.load() Without SafeLoader",
+                 "Use yaml.safe_load() or pass Loader=yaml.SafeLoader.")
+        elif attr_name in ("execute", "executemany") and node.args and isinstance(node.args[0], ast.JoinedStr):
+            _add(node, "CRITICAL", "sql_injection", "Potential SQL Injection via f-string in .execute()",
+                 "Use parameterized queries with '?' placeholders instead of f-strings.")
 
 
 def audit_workspace_security(proj_dir: Path) -> Dict[str, Any]:
@@ -124,6 +181,10 @@ def audit_workspace_security(proj_dir: Path) -> Dict[str, Any]:
                             "snippet": line[:100].strip(),
                             "remediation": "Add rel=\"noopener noreferrer\" to all anchor tags with target=\"_blank\"."
                         })
+
+        # 4. Scan Python files via deterministic AST checks
+        if file_path.suffix.lower() == ".py":
+            _scan_python_ast(rel_path, content, lines, findings)
 
     critical_count = sum(1 for f in findings if f["severity"] == "CRITICAL")
     high_count = sum(1 for f in findings if f["severity"] == "HIGH")

@@ -74,6 +74,22 @@ def check_voice_history_and_memory_guard() -> None:
         second_hist = mocked.call_args_list[1].kwargs["history"]
         assert len(second_hist) == 2 and second_hist[0]["content"] == "open yt"
 
+    # 3. Generic UIA ui_interact dispatch
+    from backend.core import gui_pilot as gp
+    with patch.object(gp, "execute_self_healing_gui_action", return_value={"status": "success", "strategy": "uia"}) as uia_mock:
+        ui_res = je._execute_parsed_executive_action(
+            {"action": "ui_interact", "ui_action": "type_target", "target": "Search", "query": "bb ki vines", "press_enter": True, "reply": "Searching inside active window."},
+            "search for bb ki vines",
+            "jarvis-qlora:latest",
+            "http://127.0.0.1:11434",
+            {},
+        )
+        assert ui_res is not None and ui_res["status"] == "success" and ui_res["action"] == "ui_interact"
+        assert uia_mock.call_count == 1
+        assert uia_mock.call_args.kwargs["target"] == "Search"
+        assert uia_mock.call_args.kwargs["text"] == "bb ki vines"
+        assert uia_mock.call_args.kwargs["press_enter"] is True
+
 
 def check_security_scanner_ast() -> None:
     import tempfile

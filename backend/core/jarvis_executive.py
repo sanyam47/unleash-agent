@@ -2292,6 +2292,38 @@ def _execute_parsed_executive_action(
             "reply": res.get("error") or f"I couldn't find {app_target} running right now.",
             "result": res,
         }
+
+    if action == "ui_interact":
+        try:
+            from backend.core.gui_pilot import execute_self_healing_gui_action
+            ui_act = (parsed.get("ui_action") or ("type_target" if parsed.get("query") else "click_target")).strip()
+            target_desc = (parsed.get("target") or ("Search" if parsed.get("query") else "")).strip() or None
+            text_val = str(parsed.get("query") or "")
+            press_ent = parsed.get("press_enter")
+            if press_ent is None:
+                press_ent = bool(text_val)
+            res = execute_self_healing_gui_action(
+                action=ui_act,
+                target=target_desc,
+                text=text_val,
+                key=str(parsed.get("command") or ""),
+                press_enter=bool(press_ent),
+            )
+            if isinstance(res, dict) and res.get("status") == "success":
+                return {
+                    "status": "success",
+                    "action": "ui_interact",
+                    "reply": reply or f"Interacted with {target_desc or 'active window'}.",
+                    "result": res,
+                }
+            return {
+                "status": "error",
+                "action": "ui_interact",
+                "reply": (res or {}).get("error") or f"Could not interact with {target_desc or 'the active window'}.",
+                "result": res,
+            }
+        except Exception as exc:
+            return {"status": "error", "action": "ui_interact", "reply": f"UI interaction failed: {exc}"}
         # If user asked for a browser/website or model already supplied a URL, fall back to open_url
         fb_url = (parsed.get("url") or "").strip()
         if fb_url.startswith(("http://", "https://")) or ("browser" in clean.lower() and (fb_url or parsed.get("query"))):
@@ -2641,10 +2673,13 @@ def dispatch_semantic_executive_action(
         "Analyze the user's intent from their natural language. You have executive control over desktop apps, browser URLs, live web lookup, system controls, and diagnostics.\n"
         "Output ONLY a valid JSON object matching this exact schema:\n"
         "{\n"
-        '  "action": "launch_app" | "close_app" | "open_url" | "web_lookup" | "recall_memory" | "brainstorm_start" | "brainstorm_end" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "inspect_webcam" | "watch_meeting" | "summarize_meeting" | "create_dashboard" | "capture_photo" | "manage_reminder" | "auxiliary_task" | "conversational",\n'
+        '  "action": "launch_app" | "close_app" | "open_url" | "ui_interact" | "web_lookup" | "recall_memory" | "brainstorm_start" | "brainstorm_end" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "inspect_webcam" | "watch_meeting" | "summarize_meeting" | "create_dashboard" | "capture_photo" | "manage_reminder" | "auxiliary_task" | "conversational",\n'
         '  "app": string or null (application or process to launch or close),\n'
         '  "url": string or null (full web URL to open visibly in browser),\n'
-        '  "query": string or null (search terms for open_url search, web_lookup, or recall_memory),\n'
+        '  "query": string or null (search terms for open_url search, ui_interact text, web_lookup, or recall_memory),\n'
+        '  "ui_action": string or null (for ui_interact: "type_target", "click_target", or "press"),\n'
+        '  "target": string or null (for ui_interact: semantic UI element label like "Search", "Play", "Message"),\n'
+        '  "press_enter": boolean or null (for ui_interact: true to submit after typing),\n'
         '  "command": string or null (e.g. "volume_up", "volume_down", "volume_mute", "media_play_pause", "media_next", "lock_workstation"),\n'
         '  "metric": string or null (e.g. "thermals", "cpu", "battery", "processes"),\n'
         '  "days_ago": integer or null (compute 0=today, 1=yesterday, 2=two days ago using Live Real-Time Clock),\n'
@@ -2655,7 +2690,7 @@ def dispatch_semantic_executive_action(
         "Guidelines:\n"
         f"- If user asks what time it is, the date, day, or clock, answer immediately using the Live Real-Time Clock ({now_clock_str}) with action='conversational'. Never say '[insert time]' or guess.\n"
         "- ONLY if user asks for live PC system diagnostics (CPU/GPU thermals, RAM usage, battery percentage, top processes), set action='hardware_telemetry'. Never use hardware_telemetry for app configs, network ports, or saved settings, and never put fake numbers in 'reply'.\n"
-        f"- If user asks for a simple 1-step website visit, YouTube search, or browser lookup (NOT chaining UI clicks or local file/email tasks), ALWAYS set action='open_url' and 'url'{search_url_hint} (never launch_app or web_lookup for 'search youtube...' / 'open <site>'). If user simply asks to 'open browser' with no website/search, set action='launch_app' and app='browser'.\n"
+        f"- If the user asks to search, type, or click inside an ALREADY-OPEN desktop app or active website (based on recent conversation history or Live Workstation Telemetry, e.g., 'search bb ki vines' right after opening YouTube, or 'play X' after opening Spotify), use action='ui_interact' with ui_action='type_target', target='Search', query='<text>', press_enter=true. If no matching app/site is open and it's a 1-step website visit, use action='open_url' and 'url'{search_url_hint}. If user simply asks to 'open browser' with no website/search, set action='launch_app' and app='browser'.\n"
         "- ONLY set action='brainstorm_start' when the user explicitly asks to start a continuous/hands-free/pair-programming conversation without repeating your wake word (never for standalone questions like 'how do I ...'). Set action='brainstorm_end' when exiting brainstorming or going to sleep.\n"
         "- If user asks about past conversations, earlier bugs, preferences, what happened on a specific day, or personal saved details ('what was my ...', ports, configs, notes), set action='recall_memory', compute 'days_ago' or 'target_date' from the Live Real-Time Clock, and set 'query'. Never guess past events.\n"
         "- If user asks a factual, conceptual, biographical, or how-to setup question (e.g. 'who is ...', 'what is ...', 'how do I ...', news, weather) OR mentions an unfamiliar public topic/product/entity—even if live speech-to-text phrasing looks noisy—ALWAYS set action='web_lookup' and set 'query' (never desktop_perception, never brainstorm_start, and NEVER guess facts in 'conversational').\n"

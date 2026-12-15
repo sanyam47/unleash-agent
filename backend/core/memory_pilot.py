@@ -194,25 +194,31 @@ def init_memory_db():
 
 
 def _seed_default_memories_if_needed():
-    """Seeds baseline user profile and environment preferences if newly created."""
+    """Seeds baseline user profile and detected hardware/OS when DB is newly initialized."""
     with get_db_connection() as conn:
         count = conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
 
     if count == 0:
+        import platform
+        os_label = f"{platform.system()} {platform.release()}".strip() or "Workstation OS"
         store_entity("User", "person", {"role": "Primary Operator / Developer"}, importance=10)
-        store_entity("Brave", "software", {"type": "browser", "is_primary": True}, importance=8)
-        store_entity("VS Code", "software", {"type": "ide", "is_primary": True}, importance=8)
-        store_entity("RTX 3050", "hardware", {"type": "gpu", "vram": "6GB", "platform": "Laptop"}, importance=7)
-        store_entity("Windows 11", "os", {"type": "operating_system"}, importance=8)
+        store_entity(os_label, "os", {"type": "operating_system"}, importance=8)
+        store_relation("User", "uses_os", os_label)
 
-        store_relation("User", "preferred_browser", "Brave")
-        store_relation("User", "preferred_editor", "VS Code")
-        store_relation("User", "primary_gpu", "RTX 3050")
+        try:
+            from backend.core.workstation_sensors import get_live_gpu_metrics
+            gpu = get_live_gpu_metrics() or {}
+            gpu_name = str(gpu.get("name") or "").strip()
+            if gpu_name:
+                attrs = {"type": "gpu"}
+                if gpu.get("vram_total_mb"):
+                    attrs["vram_gb"] = round(float(gpu["vram_total_mb"]) / 1024.0, 1)
+                store_entity(gpu_name, "hardware", attrs, importance=7)
+                store_relation("User", "primary_gpu", gpu_name)
+        except Exception:
+            pass
 
-        store_procedural_habit("browser", "primary_browser", "Always use Brave as the primary web browser for navigation and searching.")
-        store_procedural_habit("code", "code_editor", "Primary code workspace and editor is VS Code.")
         store_procedural_habit("general", "persona", "Provide concise, technically precise, and actionable responses directly.")
-
         store_episodic_event("Executive Core Initialization", "Initialized Executive Gateway, Vision Pilot, GUI Pilot, Dual-Mode Voice Engine, and Cognitive Knowledge Graph.", salience=8, tags="system,init")
 
 

@@ -2554,6 +2554,31 @@ def _execute_parsed_executive_action(
     return None
 
 
+def _resolve_available_executive_model(requested_model: Optional[str], ollama_url: str) -> str:
+    """Returns requested_model if installed in Ollama (or cloud), else falls back to first installed local model."""
+    target = (requested_model or "jarvis-qlora:latest").strip()
+    try:
+        from backend.core.cloud_llm_client import is_cloud_model
+        if is_cloud_model(target):
+            return target
+    except Exception:
+        pass
+    try:
+        import urllib.request
+        req = urllib.request.Request(f"{ollama_url}/api/tags", method="GET")
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        names = [m.get("name", "") for m in (data.get("models") or []) if m.get("name")]
+        if not names:
+            return target
+        if target in names:
+            return target
+        non_embed = [n for n in names if "embed" not in n.lower()]
+        return non_embed[0] if non_embed else names[0]
+    except Exception:
+        return target
+
+
 def dispatch_semantic_executive_action(
     prompt: str,
     history: Optional[List[Dict[str, str]]] = None,
@@ -2573,7 +2598,7 @@ def dispatch_semantic_executive_action(
     from backend.core.adaptive_tier import get_model_parameter_profile, resolve_ollama_num_ctx
 
     ollama_url = get_ollama_base_url()
-    active_model = model or "jarvis-qlora:latest"
+    active_model = _resolve_available_executive_model(model, ollama_url)
 
     # Fast-path command cache for repeated deterministic OS/browser/telemetry commands
     # Skip cache for context-sensitive follow-ups (search/play/pronouns) when recent history exists

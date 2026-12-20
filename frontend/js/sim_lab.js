@@ -1,6 +1,7 @@
 // Autonomous Simulation Lab modal & polling logic (extracted from frontend/index.html)
 var _simLabPollTimer = null;
 var _activeSimLabId = null;
+var _lastSimLabId = null;
 
 function openSimLabModal() {
     var el = document.getElementById('simLabModalOverlay');
@@ -22,6 +23,10 @@ function openSimLabModal() {
             + '    <button type="button" id="btnStopSimLab" onclick="stopSimLabFromModal()" style="display:none;padding:7px 12px;border-radius:8px;border:1px solid rgba(248,113,113,0.45);background:rgba(239,68,68,0.14);color:#fca5a5;font-weight:600;cursor:pointer;">Stop</button>'
             + '  </div>'
             + '  <pre id="simLabOutputBox" style="margin-top:14px;padding:12px;border-radius:8px;background:var(--bg-surface-elevated);border:1px solid var(--border-subtle);font-size:0.75rem;white-space:pre-wrap;max-height:320px;overflow:auto;">Ready. Enter a niche app or defensive tool goal to simulate.</pre>'
+            + '  <div id="simLabOutputActions" style="display:none;margin-top:10px;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">'
+            + '    <span id="simLabPathLabel" style="font-size:0.72rem;color:var(--text-muted);font-family:var(--font-mono);word-break:break-all;"></span>'
+            + '    <button type="button" id="btnOpenSimLabFolder" onclick="openSimLabOutputFolder()" style="padding:6px 12px;border-radius:8px;border:1px solid var(--border-subtle);background:var(--bg-surface-elevated);color:var(--text-primary);font-size:0.76rem;font-weight:600;cursor:pointer;">Open Built App Folder</button>'
+            + '  </div>'
             + '</div>';
         document.body.appendChild(el);
     }
@@ -35,6 +40,27 @@ function closeSimLabModal() {
     if (_simLabPollTimer) { clearInterval(_simLabPollTimer); _simLabPollTimer = null; }
 }
 
+async function openSimLabOutputFolder(simId) {
+    var targetId = simId || _lastSimLabId || _activeSimLabId;
+    if (!targetId) return;
+    try {
+        var r = await fetch('/api/daemon/sim-lab/' + encodeURIComponent(targetId) + '/open-folder', { method: 'POST' });
+        if (!r.ok) {
+            var d = await r.json().catch(function(){ return {}; });
+            var box = document.getElementById('simLabOutputBox');
+            if (box) box.textContent += '\n[Open folder error]: ' + (d.detail || r.status);
+        }
+    } catch(_) {}
+}
+
+function _showSimLabOutputActions(simId, folderPath) {
+    _lastSimLabId = simId || _lastSimLabId;
+    var row = document.getElementById('simLabOutputActions');
+    var lbl = document.getElementById('simLabPathLabel');
+    if (lbl && folderPath) lbl.textContent = 'Output: ' + folderPath;
+    if (row && _lastSimLabId) row.style.display = 'flex';
+}
+
 async function refreshSimLabRunsList() {
     var box = document.getElementById('simLabOutputBox');
     try {
@@ -45,6 +71,8 @@ async function refreshSimLabRunsList() {
             box.textContent = 'Recent runs:\n' + d.runs.map(function(x){
                 return '- ' + x.sim_id + ' [' + x.status + '] ' + Math.round((x.best_score || 0)*100) + '% (' + x.rounds_completed + '/' + x.max_rounds + ') — ' + x.goal;
             }).join('\n');
+            var latest = d.runs[0];
+            _showSimLabOutputActions(latest.sim_id, latest.best_checkpoint_dir || latest.workspace_dir || '');
         }
     } catch(_) {}
 }
@@ -79,6 +107,8 @@ async function startSimLabFromModal() {
         if (!r.ok) { if (box) box.textContent = 'Blocked / Error: ' + (d.detail || JSON.stringify(d)); return; }
         var sid = d.sim_id;
         _activeSimLabId = sid;
+        _lastSimLabId = sid;
+        _showSimLabOutputActions(sid, d.best_checkpoint_dir || d.workspace_dir || '');
         if (stopBtn) { stopBtn.style.display = 'inline-block'; stopBtn.disabled = false; }
         if (box) box.textContent = 'Started ' + sid + '... Polling live simulation rounds...';
         if (_simLabPollTimer) clearInterval(_simLabPollTimer);
@@ -94,6 +124,7 @@ async function startSimLabFromModal() {
                         _simLabPollTimer = null;
                         _activeSimLabId = null;
                         if (stopBtn) stopBtn.style.display = 'none';
+                        _showSimLabOutputActions(sid, sd.best_checkpoint_dir || sd.workspace_dir || '');
                     }
                 }
             } catch(_) {}

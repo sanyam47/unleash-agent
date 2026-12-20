@@ -639,3 +639,37 @@ def cancel_sim_lab_run_endpoint(sim_id: str) -> Dict[str, Any]:
     if res.get("status") == "error":
         raise HTTPException(status_code=404, detail=res.get("error", "Simulation not found."))
     return res
+
+
+@router.post("/sim-lab/{sim_id}/open-folder")
+def open_sim_lab_folder_endpoint(sim_id: str) -> Dict[str, Any]:
+    """Opens the best_checkpoint (or workspace) folder for a Simulation Lab run in the OS file explorer."""
+    import subprocess
+    from pathlib import Path
+    from backend.core.sim_lab import load_sim_state, SIM_LAB_ROOT
+
+    st = load_sim_state(sim_id)
+    if not st:
+        raise HTTPException(status_code=404, detail=f"Simulation '{sim_id}' not found.")
+
+    best_p = Path(str(st.get("best_checkpoint_dir") or ""))
+    ws_p = Path(str(st.get("workspace_dir") or ""))
+    target = best_p if best_p.exists() else ws_p
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Simulation output folder does not exist yet.")
+
+    # Ensure path stays inside SIM_LAB_ROOT or PROJECTS_ROOT
+    resolved = target.resolve()
+    sim_root_ok = resolved.is_relative_to(SIM_LAB_ROOT.resolve())
+    proj_root_ok = "projects" in [part.lower() for part in resolved.parts]
+    if not (sim_root_ok or proj_root_ok):
+        raise HTTPException(status_code=403, detail="Refused to open path outside Simulation Lab workspace.")
+
+    try:
+        if os.name == "nt":
+            os.startfile(str(resolved))
+        else:
+            subprocess.Popen(["xdg-open", str(resolved)])
+        return {"status": "success", "path": str(resolved)}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to open folder: {exc}")

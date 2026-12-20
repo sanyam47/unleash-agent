@@ -406,10 +406,13 @@ class BackendBridge:
                         self._voice_activity_until = max(self._voice_activity_until, time.monotonic() + 1.2)
                     elif mode == "IDLE" and raw_mic_on and is_list and time.monotonic() < self._voice_activity_until:
                         mode = "LISTENING"
-                # Preserve immediate click toggle briefly so rapid poll never flickers old state back
-                if time.monotonic() >= self._optimistic_mic_until:
-                    # Only display active green Mic once listener is actually ready (not while WARMING_UP)
-                    self._visual_state.mic_active = bool(raw_mic_on and (is_list or mode != "WARMING_UP"))
+                # Preserve immediate click toggle briefly so rapid poll never flickers old state back,
+                # but NEVER show the green ready center light while WARMING_UP.
+                if mode == "WARMING_UP":
+                    self._visual_state.mic_active = False
+                    self._visual_state.mode = "WARMING_UP"
+                elif time.monotonic() >= self._optimistic_mic_until:
+                    self._visual_state.mic_active = bool(raw_mic_on and is_list)
                     self._visual_state.mode = mode
                 elif self._visual_state.mic_active and mode == "IDLE":
                     # Preserve brief LISTENING peek (2.4s) right after turning Mic ON

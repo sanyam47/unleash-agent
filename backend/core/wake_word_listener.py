@@ -990,13 +990,17 @@ def listen_for_wake_words(
     # Signal WARMING_UP while Silero VAD, Whisper, and mic calibration initialize sequentially (no import lock race)
     _DUPLEX_STATE = "WARMING_UP"
     vad_ready_evt = threading.Event()
+    whisper_ready_evt = threading.Event()
 
     def _prewarm_vad_then_whisper():
         try:
             _get_silero_vad_model()
         finally:
             vad_ready_evt.set()
-        _get_local_whisper_model()
+        try:
+            _get_local_whisper_model()
+        finally:
+            whisper_ready_evt.set()
 
     t_stt = threading.Thread(target=_prewarm_vad_then_whisper, daemon=True)
     t_oww = threading.Thread(target=_get_openwakeword_model, daemon=True)
@@ -1025,6 +1029,10 @@ def listen_for_wake_words(
         return
 
     wake_words = load_wake_words()
+    try:
+        _cfg_mtime = CONFIG_PATH.stat().st_mtime if CONFIG_PATH.exists() else 0.0
+    except Exception:
+        _cfg_mtime = 0.0
     print(f"[WakeWord]: Native OS Background Listener Online. Active Wake Words: {wake_words}")
     _IS_LISTENING = True
     _DUPLEX_STATE = "WARMING_UP"
@@ -1039,12 +1047,25 @@ def listen_for_wake_words(
                 print(f"[WakeWord]: Mic calibrated (energy_threshold={recognizer.energy_threshold:.1f})")
             except Exception:
                 pass
-            # Enter listening immediately instead of blocking 45s on Whisper CUDA warmup;
-            # Silero VAD loads in ~0.4s and Whisper finishes warming in the background daemon thread.
-            vad_ready_evt.wait(timeout=2.0)
+            # Wait until Silero VAD and Whisper finish warming (bounded timeout) before leaving WARMING_UP
+            # so the HUD never shows a premature green ready light while STT is still loading.
+            vad_ready_evt.wait(timeout=3.0)
+            whisper_ready_evt.wait(timeout=20.0)
             _DUPLEX_STATE = "IDLE"
 
             while stop_event is None or not stop_event.is_set():
+                # Hot-reload wake words immediately when Settings updates voice_config.json (zero restart needed)
+                try:
+                    cur_mtime = CONFIG_PATH.stat().st_mtime if CONFIG_PATH.exists() else 0.0
+                    if cur_mtime != _cfg_mtime:
+                        _cfg_mtime = cur_mtime
+                        new_words = load_wake_words()
+                        if new_words != wake_words:
+                            wake_words = new_words
+                            print(f"[WakeWord]: Hot-reloaded Active Wake Words: {wake_words}")
+                except Exception:
+                    pass
+
                 # Check brainstorm idle timeout BEFORE blocking on listen() so quiet rooms trigger exit
                 if _check_brainstorm_idle_timeout():
                     _DUPLEX_STATE = "IDLE"
@@ -1070,7 +1091,7 @@ def listen_for_wake_words(
                                 stop_speaking()
                                 _DUPLEX_STATE = "SPEAKING"
                                 speak_aloud(hil_reply)
-                                _DUPLEX_STATE = "LISTENING"
+                                _DUPLEX_STATE = "LISTENING" if _BRAINSTORM_ACTIVE else "IDLE"
                                 continue
 
                         # In continuous brainstorm mode, any non-empty human interruption can steer or exit
@@ -1083,7 +1104,7 @@ def listen_for_wake_words(
                                 "cutoff_ms": cutoff_ms,
                             }
                             if any(interrupted_text.lower().strip(" .!?") == kw for kw in _BARGE_IN_STOP_KEYWORDS):
-                                _DUPLEX_STATE = "LISTENING"
+                                _DUPLEX_STATE = "LISTENING" if _BRAINSTORM_ACTIVE else "IDLE"
                                 continue
                             _DUPLEX_STATE = _handle_brainstorm_utterance(interrupted_text, wake_words)
                             continue
@@ -1101,9 +1122,14 @@ def listen_for_wake_words(
                             print(f"[Duplex Barge-In Activated]: Detected verified interruption '{interrupted_text}' ({cutoff_ms:.2f}ms cutoff). Audio halted.")
 
                             is_pure_stop = any(directive == kw or directive.startswith(kw + " ") for kw in _BARGE_IN_STOP_KEYWORDS)
+                            directive_words = [w for w in re.findall(r"[a-zA-Z0-9]+", directive) if len(w) >= 2]
                             if is_pure_stop or not directive:
                                 print(f"[Duplex Barge-In]: User requested silence ('{interrupted_text}'). Standing by.")
-                                _DUPLEX_STATE = "LISTENING"
+                                _DUPLEX_STATE = "LISTENING" if _BRAINSTORM_ACTIVE else "IDLE"
+                                continue
+                            if len(directive_words) < 2:
+                                print(f"[Duplex Barge-In Ignored]: Fragment/echo '{interrupted_text}' too short to dispatch.")
+                                _DUPLEX_STATE = "LISTENING" if _BRAINSTORM_ACTIVE else "IDLE"
                                 continue
 
                             # User interrupted with an addressed new instruction
@@ -1184,7 +1210,7 @@ def listen_for_wake_words(
                                 print(f"[Voice HIL]: '{hil_reply}'")
                                 _DUPLEX_STATE = "SPEAKING"
                                 speak_aloud(hil_reply)
-                                _DUPLEX_STATE = "LISTENING"
+                                _DUPLEX_STATE = "LISTENING" if _BRAINSTORM_ACTIVE else "IDLE"
                                 continue
                             matched_word, command_part = match_wake_word(text, wake_words)
                             followup_cmd = command_part if matched_word else text
@@ -1194,7 +1220,7 @@ def listen_for_wake_words(
                                     on_wake_callback(followup_cmd)
                                 else:
                                     handle_wake_activation(followup_cmd, recognizer, source)
-                                _DUPLEX_STATE = "LISTENING"
+                                _DUPLEX_STATE = "LISTENING" if _BRAINSTORM_ACTIVE else "IDLE"
                                 continue
 
                     matched_word, command_part = match_wake_word(text, wake_words)
@@ -1210,7 +1236,7 @@ def listen_for_wake_words(
                         except Exception as wake_exc:
                             print(f"[WakeWord Directive Error]: {wake_exc}")
 
-                        _DUPLEX_STATE = "LISTENING"
+                        _DUPLEX_STATE = "LISTENING" if _BRAINSTORM_ACTIVE else "IDLE"
 
                 except sr.UnknownValueError:
                     pass

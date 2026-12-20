@@ -486,7 +486,7 @@ def set_voice_mode(mode: str) -> Dict[str, Any]:
     }
 
 
-def _synthesize_edge_tts_sync(text: str, voice: str, pitch: str = "+0Hz", rate: str = "+0%", output_file: str = "", timeout_sec: float = 6.5) -> bool:
+def _synthesize_edge_tts_sync(text: str, voice: str, pitch: str = "+0Hz", rate: str = "+0%", output_file: str = "", timeout_sec: float = 2.5) -> bool:
     """Synthesizes speech using edge-tts synchronously with network timeout."""
     try:
         import edge_tts

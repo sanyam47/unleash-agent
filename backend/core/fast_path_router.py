@@ -192,7 +192,7 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
             "data": {"current_time": time_str, "current_date": date_str, "timestamp": time.time()},
         }
 
-    if intent_name == "watch_meeting":
+    if intent_name == "watch_meeting" and confidence >= 0.68:
         from backend.core.meeting_watcher import start_meeting_watch
         w_res = start_meeting_watch(prompt=clean_raw)
         return {
@@ -205,7 +205,7 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
             "data": w_res,
         }
 
-    if intent_name == "summarize_meeting":
+    if intent_name == "summarize_meeting" and confidence >= 0.68:
         from backend.core.meeting_watcher import stop_and_summarize_meeting
         s_res = stop_and_summarize_meeting(prompt=clean_raw)
         return {
@@ -216,6 +216,18 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
             "confidence": confidence,
             "data": s_res,
+        }
+
+    if intent_name == "time_check":
+        import datetime
+        now = datetime.datetime.now()
+        return {
+            "fast_path": True,
+            "tier": 1,
+            "action": "time_check",
+            "reply": f"The current time is {now.strftime('%I:%M %p').lstrip('0')} on {now.strftime('%A, %B %d, %Y')}.",
+            "latency_ms": latency_ms,
+            "confidence": confidence,
         }
 
     if intent_name == "gesture_on":

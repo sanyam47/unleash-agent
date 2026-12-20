@@ -3870,9 +3870,9 @@ async function initJarvisVoiceUI() {
             const data = await res.json();
             const cfg = data.config || {};
             updateJarvisVoiceUI(cfg.mode || 'work');
-            const defaultWords = ['hey jarvis', 'jarvis', 'hi jarvis', 'hello jarvis', 'ok jarvis', 'okay jarvis', 'he jarvis', 'friday', 'hey friday'];
-            const configured = cfg.wake_words || defaultWords;
-            jarvisWakeWords = Array.from(new Set([...configured, ...defaultWords]));
+            const defaultWords = ['hey unleash', 'unleash'];
+            const configured = (Array.isArray(cfg.wake_words) && cfg.wake_words.length > 0) ? cfg.wake_words : defaultWords;
+            jarvisWakeWords = Array.from(new Set(configured));
             jarvisWakeSound = cfg.wake_sound !== false;
             jarvisAutoSubmit = cfg.auto_submit_speech !== false;
             jarvisSpeakReplies = window.jarvisSpeakReplies = cfg.auto_speak_replies !== false;

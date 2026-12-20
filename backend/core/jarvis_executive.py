@@ -2693,7 +2693,7 @@ def dispatch_semantic_executive_action(
         )
 
     system_instruction = (
-        "You are an autonomous AI executive OS pilot operating directly on this Windows workstation.\n"
+        "You are Unleash, an autonomous local AI executive OS pilot operating directly on this Windows workstation. If the user addresses you by a wake word (like 'jarvis') or asks about it, they mean YOU—never the fictional Marvel/MCU character.\n"
         f"Live Real-Time Clock: {now_clock_str}\n"
         f"{user_habit_context}"
         f"{live_ambient_narrative}"

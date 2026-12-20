@@ -48,8 +48,17 @@ class BrowserSessionManager:
             cls._instance = BrowserSessionManager()
         return cls._instance
 
+    def _probe_cdp_endpoint(self, cdp_url: str, timeout: float = 0.6) -> bool:
+        """Returns True if a live Chromium/Chrome/Brave remote-debugging CDP endpoint is reachable."""
+        try:
+            import urllib.request
+            with urllib.request.urlopen(f"{cdp_url.rstrip('/')}/json/version", timeout=timeout) as resp:
+                return resp.status == 200
+        except Exception:
+            return False
+
     def _ensure_browser(self, headless: bool = False):
-        """Initializes or reuses the browser session (persistent profile when visible)."""
+        """Initializes or reuses the browser session (attaches via CDP when available, else persistent profile)."""
         now = time.time()
         # If running in a different headless state or session timed out (>10 min), recycle
         if self._context is not None or self._browser is not None:
@@ -61,8 +70,22 @@ class BrowserSessionManager:
             self._playwright = sync_playwright().start()
 
         if self._context is None:
-            channels = ["chrome", "msedge", None]
             launched = False
+            # 1. Prefer attaching to the user's live browser over CDP (same tabs & logins, zero extra browser launch)
+            if not headless:
+                cdp_url = os.getenv("UNLEASH_CDP_URL", "http://127.0.0.1:9222").strip().rstrip("/")
+                if cdp_url and self._probe_cdp_endpoint(cdp_url):
+                    try:
+                        self._browser = self._playwright.chromium.connect_over_cdp(cdp_url)
+                        ctxs = getattr(self._browser, "contexts", None) or []
+                        self._context = ctxs[0] if ctxs else self._browser.new_context()
+                        self._is_headless = False
+                        launched = True
+                        logger.info(f"Attached to live browser over CDP at {cdp_url}")
+                    except Exception as e:
+                        logger.warning(f"CDP attach failed ({cdp_url}): {e}; falling back to persistent profile.")
+
+            channels = ["chrome", "msedge", None]
             last_err = None
             launch_args = [
                 "--disable-blink-features=AutomationControlled",
@@ -70,7 +93,7 @@ class BrowserSessionManager:
                 "--disable-dev-shm-usage"
             ]
 
-            for ch in channels:
+            for ch in ([] if launched else channels):
                 try:
                     if not headless:
                         # Visible interactive mode: use persistent profile so logins (GitHub, WhatsApp Web, etc.) persist

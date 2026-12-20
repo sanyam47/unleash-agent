@@ -96,11 +96,12 @@ class TestWakeWordAndStudyRouting(unittest.TestCase):
                 self.assertEqual(res["action"], "create_dashboard")
 
     def test_wake_word_gating_rejects_non_wake_phrases_and_false_brainstorm(self):
-        self.assertEqual(wl.match_wake_word("hello there"), (None, ""))
-        self.assertEqual(wl.match_wake_word("what is the weather today"), (None, ""))
-        self.assertEqual(wl.match_wake_word("power battery memory time"), (None, ""))
-        matched, trailing = wl.match_wake_word("hey jarvis help me study transformer self attention with a dashboard")
-        self.assertEqual(matched, "hey jarvis")
+        test_words = ["hey unleash"]
+        self.assertEqual(wl.match_wake_word("hello there", wake_words=test_words), (None, ""))
+        self.assertEqual(wl.match_wake_word("what is the weather today", wake_words=test_words), (None, ""))
+        self.assertEqual(wl.match_wake_word("power battery memory time", wake_words=test_words), (None, ""))
+        matched, trailing = wl.match_wake_word("hey unleash help me study transformer self attention with a dashboard", wake_words=test_words)
+        self.assertEqual(matched, "hey unleash")
         self.assertIn("transformer self attention with a dashboard", trailing)
         self.assertFalse(wl._detect_brainstorm_enter("help me study transformers self attention with the help of a dash"))
 

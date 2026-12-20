@@ -22,7 +22,7 @@ import threading
 import ctypes
 from ctypes import wintypes
 from pathlib import Path
-from typing import Dict, Any, Optional, List, Tuple
+from typing import Dict, Any, Optional, List, Tuple, Callable
 
 # Native Windows Structures for Zero-Latency Host Telemetry (<1ms)
 class SYSTEM_POWER_STATUS(ctypes.Structure):
@@ -2324,6 +2324,10 @@ def _execute_parsed_executive_action(
             }
         except Exception as exc:
             return {"status": "error", "action": "ui_interact", "reply": f"UI interaction failed: {exc}"}
+
+    if action == "os_loop":
+        loop_goal = (parsed.get("query") or clean).strip()
+        return run_multistep_os_loop(loop_goal, max_steps=6, model=active_model)
         # If user asked for a browser/website or model already supplied a URL, fall back to open_url
         fb_url = (parsed.get("url") or "").strip()
         if fb_url.startswith(("http://", "https://")) or ("browser" in clean.lower() and (fb_url or parsed.get("query"))):
@@ -2698,7 +2702,7 @@ def dispatch_semantic_executive_action(
         "Analyze the user's intent from their natural language. You have executive control over desktop apps, browser URLs, live web lookup, system controls, and diagnostics.\n"
         "Output ONLY a valid JSON object matching this exact schema:\n"
         "{\n"
-        '  "action": "launch_app" | "close_app" | "open_url" | "ui_interact" | "web_lookup" | "recall_memory" | "brainstorm_start" | "brainstorm_end" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "inspect_webcam" | "watch_meeting" | "summarize_meeting" | "create_dashboard" | "capture_photo" | "manage_reminder" | "auxiliary_task" | "conversational",\n'
+        '  "action": "launch_app" | "close_app" | "open_url" | "ui_interact" | "os_loop" | "web_lookup" | "recall_memory" | "brainstorm_start" | "brainstorm_end" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "inspect_webcam" | "watch_meeting" | "summarize_meeting" | "create_dashboard" | "capture_photo" | "manage_reminder" | "auxiliary_task" | "conversational",\n'
         '  "app": string or null (application or process to launch or close),\n'
         '  "url": string or null (full web URL to open visibly in browser),\n'
         '  "query": string or null (search terms for open_url search, ui_interact text, web_lookup, or recall_memory),\n'
@@ -2730,6 +2734,7 @@ def dispatch_semantic_executive_action(
         "- Only if user asks simply to take or save a webcam photo without asking to identify an object, set action='capture_photo'.\n"
         "- If user asks to schedule a reminder, check upcoming reminders, or says 'don't remind me again about ...', set action='manage_reminder'.\n"
         "- If user asks to find/read/edit local files or PDFs, read/send an email, inspect error logs and fix code/tests, OR interact inside a website (play a specific video/song, click a result, fill/submit a form, chain actions like 'open X and click Y'), ALWAYS set action='auxiliary_task' (never open_url or recall_memory). Use open_url ONLY for opening a homepage or search page.\n"
+        "- If the user asks for a multi-step desktop/app workflow (e.g., 'open Spotify and play X', 'open YouTube, search Y, and click the first video'), set action='os_loop' and query='<full goal>'.\n"
         "- NEVER output markdown or text outside the JSON object."
         f"{few_shot_block}"
     )
@@ -3078,6 +3083,150 @@ def dispatch_brainstorm_turn(
         "action": "brainstorm",
         "param_tier": param_tier,
         "reply": first_out or "Go ahead, I'm listening.",
+    }
+
+
+def run_multistep_os_loop(
+    goal: str,
+    max_steps: int = 6,
+    model: Optional[str] = None,
+    llm_step_fn: Optional[Callable[[List[Dict[str, str]]], str]] = None,
+    snapshot_fn: Optional[Callable[[], Dict[str, Any]]] = None,
+    action_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Closed See -> Act -> Verify multi-step OS/GUI execution loop.
+    Reads live Windows UIA state, selects one action, executes it via self-healing GUI pilot,
+    re-captures UIA state to verify change, and loops up to `max_steps` until done or abort.
+    """
+    clean_goal = (goal or "").strip()
+    if not clean_goal:
+        return {"status": "error", "action": "os_loop", "reply": "No OS goal provided.", "steps": []}
+
+    from backend.core.gui_pilot import execute_self_healing_gui_action, get_ui_state_snapshot
+    from backend.core.paths import get_ollama_base_url
+
+    ollama_url = get_ollama_base_url()
+    active_model = _resolve_available_executive_model(model, ollama_url)
+    get_snap = snapshot_fn or (lambda: get_ui_state_snapshot(limit=25))
+
+    def _default_act(step_obj: Dict[str, Any]) -> Dict[str, Any]:
+        act = str(step_obj.get("action") or "").strip().lower()
+        if act == "launch_app" and step_obj.get("app"):
+            return launch_app(str(step_obj["app"]))
+        if act == "open_url" and step_obj.get("url"):
+            return open_browser_url(str(step_obj["url"]))
+        return execute_self_healing_gui_action(
+            action=act or "click_target",
+            target=step_obj.get("target"),
+            text=str(step_obj.get("text") or ""),
+            key=str(step_obj.get("key") or ""),
+            press_enter=bool(step_obj.get("press_enter", False)),
+        )
+
+    def _default_llm(msgs: List[Dict[str, str]]) -> str:
+        import urllib.request
+        payload = {
+            "model": active_model,
+            "messages": msgs,
+            "stream": False,
+            "format": "json",
+            "options": {"temperature": 0.1, "num_predict": 220},
+        }
+        req = urllib.request.Request(
+            f"{ollama_url}/api/chat",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=25.0) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        return str(((body.get("message") or {}).get("content") or "")).strip()
+
+    do_act = action_fn or _default_act
+    ask_llm = llm_step_fn or _default_llm
+
+    def _compact_snapshot(snap: Dict[str, Any]) -> Dict[str, Any]:
+        els = []
+        for e in (snap.get("elements") or [])[:18]:
+            name = str(e.get("name") or e.get("title") or "").strip()
+            ctype = str(e.get("type") or e.get("control_type") or "").strip()
+            if name:
+                els.append(f"{ctype}:{name[:40]}")
+        return {
+            "window": str(snap.get("window_title") or ""),
+            "process": str(snap.get("process") or ""),
+            "elements": els,
+        }
+
+    steps_log: List[Dict[str, Any]] = []
+    cap = max(1, min(10, int(max_steps)))
+    sys_prompt = (
+        "You are a multi-step Windows OS pilot running a See -> Act -> Verify loop.\n"
+        "Output ONLY valid JSON with one next step:\n"
+        '{"action":"click_target"|"type_target"|"press"|"scroll"|"launch_app"|"open_url"|"done"|"abort",'
+        '"target":string|null,"text":string|null,"key":string|null,"app":string|null,"url":string|null,'
+        '"press_enter":bool,"reply":string}\n'
+        "Use action='done' once the goal is visibly achieved. Use 'abort' if blocked."
+    )
+
+    for step_idx in range(1, cap + 1):
+        pre_snap = get_snap() or {}
+        compact_pre = _compact_snapshot(pre_snap)
+        user_prompt = json.dumps({
+            "goal": clean_goal,
+            "step": step_idx,
+            "max_steps": cap,
+            "current_ui": compact_pre,
+            "previous_steps": steps_log[-4:],
+        }, ensure_ascii=False)
+
+        try:
+            raw = ask_llm([
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_prompt},
+            ])
+            parsed_step = _extract_json_object(raw) or {}
+        except Exception as exc:
+            return {
+                "status": "error",
+                "action": "os_loop",
+                "reply": f"OS loop planner failed at step {step_idx}: {exc}",
+                "steps": steps_log,
+            }
+
+        step_act = str(parsed_step.get("action") or "").strip().lower()
+        if step_act in ("done", "abort", ""):
+            status = "success" if step_act == "done" else "aborted"
+            return {
+                "status": status,
+                "action": "os_loop",
+                "reply": parsed_step.get("reply") or ("Goal completed." if status == "success" else "Stopped OS loop."),
+                "steps": steps_log,
+            }
+
+        act_res = do_act(parsed_step) or {}
+        post_snap = get_snap() or {}
+        compact_post = _compact_snapshot(post_snap)
+        state_changed = (
+            compact_post["window"] != compact_pre["window"]
+            or compact_post["elements"] != compact_pre["elements"]
+        )
+        steps_log.append({
+            "step": step_idx,
+            "action": step_act,
+            "target": parsed_step.get("target"),
+            "text": parsed_step.get("text"),
+            "exec_status": act_res.get("status", "unknown"),
+            "state_changed": state_changed,
+            "window_after": compact_post["window"],
+        })
+
+    return {
+        "status": "max_steps_reached",
+        "action": "os_loop",
+        "reply": f"Stopped after {cap} steps.",
+        "steps": steps_log,
     }
 
 

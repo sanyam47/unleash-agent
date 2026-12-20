@@ -90,12 +90,15 @@ def check_voice_history_and_memory_guard() -> None:
         assert uia_mock.call_args.kwargs["text"] == "bb ki vines"
         assert uia_mock.call_args.kwargs["press_enter"] is True
 
-    # 4. Multi-step See -> Act -> Verify OS loop
+    # 4. Multi-step See -> Act -> Verify OS loop (verifies fresh post_snap reuse avoids duplicate scans)
+    snap_calls = []
     snaps = iter([
         {"window_title": "YouTube", "process": "brave.exe", "elements": [{"type": "Edit", "name": "Search"}]},
         {"window_title": "YouTube - bb ki vines", "process": "brave.exe", "elements": [{"type": "Link", "name": "Latest Video"}]},
-        {"window_title": "YouTube - bb ki vines", "process": "brave.exe", "elements": [{"type": "Link", "name": "Latest Video"}]},
     ])
+    def _counting_snap():
+        snap_calls.append(1)
+        return next(snaps)
     plans = iter([
         '{"action":"type_target","target":"Search","text":"bb ki vines","press_enter":true,"reply":"Searching YouTube"}',
         '{"action":"done","reply":"YouTube search results are open."}',
@@ -104,11 +107,12 @@ def check_voice_history_and_memory_guard() -> None:
         "search bb ki vines on youtube",
         max_steps=4,
         llm_step_fn=lambda _msgs: next(plans),
-        snapshot_fn=lambda: next(snaps),
+        snapshot_fn=_counting_snap,
         action_fn=lambda _step: {"status": "success"},
     )
     assert loop_res["status"] == "success" and len(loop_res["steps"]) == 1
     assert loop_res["steps"][0]["state_changed"] is True
+    assert len(snap_calls) == 2, f"Expected 2 snapshots with reuse, got {len(snap_calls)}"
 
     # 5. CDP attach probe helper exists & returns bool cleanly when unreachable
     from backend.core.browser_pilot import BrowserSessionManager

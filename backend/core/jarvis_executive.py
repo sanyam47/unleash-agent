@@ -3086,6 +3086,20 @@ def dispatch_brainstorm_turn(
     }
 
 
+def _resolve_timeout_for_hardware(base_sec: float = 25.0) -> float:
+    """Scales step/round timeout automatically based on detected GPU VRAM (CPU-only -> longer timeout)."""
+    try:
+        from backend.core.adaptive_tier import get_realtime_gpu_headroom_mb
+        hw = get_realtime_gpu_headroom_mb() or {}
+        if not hw.get("has_gpu"):
+            return max(base_sec, 60.0)
+        if float(hw.get("total_mb") or 0.0) <= 6500.0:
+            return max(base_sec, 35.0)
+        return float(base_sec)
+    except Exception:
+        return max(base_sec, 35.0)
+
+
 def run_multistep_os_loop(
     goal: str,
     max_steps: int = 6,
@@ -3108,6 +3122,7 @@ def run_multistep_os_loop(
 
     ollama_url = get_ollama_base_url()
     active_model = _resolve_available_executive_model(model, ollama_url)
+    step_timeout_sec = _resolve_timeout_for_hardware(25.0)
     get_snap = snapshot_fn or (lambda: get_ui_state_snapshot(limit=25))
 
     def _default_act(step_obj: Dict[str, Any]) -> Dict[str, Any]:
@@ -3139,7 +3154,7 @@ def run_multistep_os_loop(
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=25.0) as resp:
+        with urllib.request.urlopen(req, timeout=step_timeout_sec) as resp:
             body = json.loads(resp.read().decode("utf-8"))
         return str(((body.get("message") or {}).get("content") or "")).strip()
 
@@ -3160,6 +3175,9 @@ def run_multistep_os_loop(
         }
 
     steps_log: List[Dict[str, Any]] = []
+    cached_post_snap: Optional[Dict[str, Any]] = None
+    cached_post_ts: float = 0.0
+    max_snap_reuse_sec = 4.0
     cap = max(1, min(10, int(max_steps)))
     sys_prompt = (
         "You are a multi-step Windows OS pilot running a See -> Act -> Verify loop.\n"
@@ -3171,7 +3189,11 @@ def run_multistep_os_loop(
     )
 
     for step_idx in range(1, cap + 1):
-        pre_snap = get_snap() or {}
+        # Reuse the previous step's post_snap if it is still fresh (<=4s), avoiding duplicate 1.5s UIA scans.
+        if cached_post_snap is not None and (time.monotonic() - cached_post_ts) <= max_snap_reuse_sec:
+            pre_snap = cached_post_snap
+        else:
+            pre_snap = get_snap() or {}
         compact_pre = _compact_snapshot(pre_snap)
         user_prompt = json.dumps({
             "goal": clean_goal,
@@ -3207,6 +3229,8 @@ def run_multistep_os_loop(
 
         act_res = do_act(parsed_step) or {}
         post_snap = get_snap() or {}
+        cached_post_snap = post_snap
+        cached_post_ts = time.monotonic()
         compact_post = _compact_snapshot(post_snap)
         state_changed = (
             compact_post["window"] != compact_pre["window"]

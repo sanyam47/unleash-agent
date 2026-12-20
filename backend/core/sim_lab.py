@@ -480,6 +480,12 @@ def run_simulation_lab(
     if not ok_goal:
         return {"status": "blocked", "error": reason}
 
+    from backend.core.jarvis_executive import _resolve_available_executive_model, _resolve_timeout_for_hardware
+    from backend.core.paths import get_ollama_base_url
+
+    active_model = _resolve_available_executive_model(model, get_ollama_base_url())
+    timeout_per_round_sec = int(_resolve_timeout_for_hardware(float(timeout_per_round_sec)))
+
     sid = _sanitize_sim_id(sim_id or f"sim_{int(time.time())}_{os.urandom(2).hex()}")
     sdir = _sim_dir(sid)
     sdir.mkdir(parents=True, exist_ok=True)
@@ -500,7 +506,7 @@ def run_simulation_lab(
         "sim_id": sid,
         "project_name": proj_name,
         "goal": goal,
-        "model": model,
+        "model": active_model,
         "status": "running",
         "max_rounds": rounds_cap,
         "rounds_completed": 0,
@@ -516,7 +522,7 @@ def run_simulation_lab(
     }
     _save_sim_state(sid, state)
 
-    call_llm = llm_fn or (lambda p: _call_local_ollama(p, model=model))
+    call_llm = llm_fn or (lambda p: _call_local_ollama(p, model=active_model))
 
     def _safe_generate(prompt: str, fallback: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         try:

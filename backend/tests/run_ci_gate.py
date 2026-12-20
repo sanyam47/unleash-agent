@@ -38,9 +38,13 @@ def check_js_syntax() -> str:
     if not node:
         return "SKIP (node not installed)"
     checked = 0
-    for rel in ("frontend/script_v2.js", "frontend/script.js"):
-        p = ROOT / rel
+    targets = [ROOT / "frontend/script_v2.js", ROOT / "frontend/script.js"]
+    js_dir = ROOT / "frontend/js"
+    if js_dir.exists():
+        targets.extend(sorted(js_dir.glob("*.js")))
+    for p in targets:
         if p.exists():
+            rel = p.relative_to(ROOT).as_posix()
             proc = subprocess.run([node, "--check", str(p)], capture_output=True, text=True)
             if proc.returncode != 0:
                 raise AssertionError(f"JS syntax error in {rel}:\n{proc.stderr or proc.stdout}")

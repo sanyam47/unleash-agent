@@ -142,6 +142,34 @@ def check_security_scanner_ast() -> None:
         cats = {f["category"] for f in res["findings"]}
         assert "command_injection" in cats and "sql_injection" in cats, f"Missing expected categories: {cats}"
 
+    # Verify Simulation Lab enforces security_scanner gate even when unittest passes
+    import json
+    from backend.core import sim_lab as sl
+    vuln_bundle = json.dumps({
+        "app.py": "def query(cur, name):\n    return cur.execute(f'SELECT * FROM t WHERE n={name}')\n",
+        "sim_suite.py": "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+    })
+    clean_bundle = json.dumps({
+        "app.py": "def query(cur, name):\n    return cur.execute('SELECT * FROM t WHERE n=?', (name,))\n",
+        "sim_suite.py": "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+    })
+    bundles = iter([vuln_bundle, clean_bundle])
+    res_sim = sl.run_simulation_lab(
+        "Build a safe query helper",
+        max_rounds=2,
+        max_minutes=1.0,
+        llm_fn=lambda _p: next(bundles),
+        sim_id="sim_sec_gate_test",
+    )
+    assert res_sim["rounds"][0]["status"] == "failed" and not res_sim["rounds"][0]["security_valid"]
+    assert res_sim["rounds"][0]["security_critical"] >= 1
+    assert res_sim["status"] == "passed" and res_sim["rounds"][1]["security_valid"]
+    assert res_sim["rounds_completed"] == 2
+    import shutil
+    for d in (sl._sim_dir("sim_sec_gate_test"), Path(res_sim["workspace_dir"])):
+        if d.exists():
+            shutil.rmtree(d, ignore_errors=True)
+
 
 def run_script(rel_path: str) -> None:
     proc = subprocess.run(

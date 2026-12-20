@@ -605,7 +605,23 @@ def run_simulation_lab(
 
         exit_code = int(run_res.get("exit_code", 1))
         passed_cnt, total_cnt, score = _extract_test_score(combined_out, exit_code)
-        rnd_status = "passed" if exit_code == 0 else "failed"
+
+        # Real deterministic AppSec & Python AST security gate on every round
+        from backend.core.security_scanner import audit_workspace_security
+        sec_audit = audit_workspace_security(ws_dir)
+        sec_findings = sec_audit.get("findings") or []
+        sec_valid = bool(sec_audit.get("valid", True))
+        sec_report_lines = [
+            f"[{f['severity']}] {f['file']}:{f['line']} {f['title']} — {f['remediation']}"
+            for f in sec_findings
+            if f.get("severity") in ("CRITICAL", "HIGH")
+        ]
+        if not sec_valid:
+            score = min(score, 0.5)
+            sec_block_text = "SECURITY AUDIT FAILED:\n" + "\n".join(sec_report_lines[:8])
+            combined_out = (combined_out + "\n\n" + sec_block_text).strip()
+
+        rnd_status = "passed" if (exit_code == 0 and sec_valid) else "failed"
 
         round_entry = {
             "round": rnd_idx,
@@ -616,6 +632,10 @@ def run_simulation_lab(
             "duration_sec": round(time.perf_counter() - t_round, 2),
             "isolation_mode": run_res.get("mode", run_res.get("zone", "sandbox")),
             "files_written": written,
+            "security_valid": sec_valid,
+            "security_critical": int(sec_audit.get("critical_count", 0)),
+            "security_high": int(sec_audit.get("high_count", 0)),
+            "security_findings": sec_report_lines[:8],
             "error_excerpt": "" if rnd_status == "passed" else "\n".join(combined_out.splitlines()[-12:])[:1200],
         }
         state["rounds"].append(round_entry)

@@ -107,6 +107,9 @@ class TestWakeWordAndStudyRouting(unittest.TestCase):
 
     def test_frontend_standby_and_concurrent_require_wake_word(self):
         html = (REPO_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+        voice_js_path = REPO_ROOT / "frontend" / "js" / "voice_hud.js"
+        if voice_js_path.exists():
+            html += "\n" + voice_js_path.read_text(encoding="utf-8")
         self.assertNotIn("if (isJarvisExecutiveQuery(cleanSpeech)", html)
         self.assertNotIn("if (isExec || (hasWake && cmdAfterWake.length > 2))", html)
         self.assertIn("Strictly ignore ambient speech when in Standby without an explicit wake word!", html)

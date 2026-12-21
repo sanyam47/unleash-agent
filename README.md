@@ -31,18 +31,20 @@ Double-click the **`Unleash Agent`** shortcut on your Windows Desktop (installed
 * Boots the local FastAPI engine cleanly in the background on `127.0.0.1:8001` (`launch_app_silent.py`).
 * Summons the always-on-top **Floating 3D Gyro Sphere HUD** on your screen.
 
-### Step 2: Control Voice & Open Studio from the Floating Sphere
-<p align="center">
-  <img src="docs/screenshots/sphere_menu.png" alt="Floating 3D Gyro Sphere Right-Click Menu" width="360" />
-</p>
+### Step 2: Control Voice, Gestures & Open Studio from the Floating HUD
+| Floating 3D Gyro Sphere Menu | Dynamic Island HUD Mode |
+| :---: | :---: |
+| ![Floating 3D Gyro Sphere Right-Click Menu](docs/screenshots/sphere_menu.png) | ![Dynamic Island HUD Mode](docs/screenshots/dynamic_island.png) |
 
-* **Left-Click Sphere:** Toggle hands-free wake-word & voice microphone **ON / OFF** (glows emerald with a live voice-reactive pulse while listening).
-* **Drag Anywhere:** Reposition the Sphere anywhere on screen (position persists across restarts).
-* **Right-Click Sphere Menu:**
-  * **Turn Mic ON / OFF:** Start or pause local Silero VAD + `faster-whisper` listening.
+* **Left-Click Sphere / Island:** Toggle hands-free wake-word & voice microphone **ON / OFF** (glows emerald with a live voice-reactive pulse while listening, or animates white eyes in **Dynamic Island** mode).
+* **Drag Anywhere:** Reposition the HUD anywhere on screen (position persists across restarts).
+* **Right-Click HUD Menu:**
+  * **Turn Mic ON / OFF:** Start or pause local Silero VAD + `faster-whisper` listening with hot-reloaded custom wake words.
+  * **Switch HUD Mode (Gyro Sphere ↔ Dynamic Island):** Toggle between the 3D Gyro Sphere and the slim animated Dynamic Island pill.
+  * **Hand Gesture Control:** Enable webcam-based cursor, click, drag, and zoom control (`gesture_pilot.py`).
   * **Open Unleash Studio:** Auto-ensures the backend is running and opens the full web Studio (`http://127.0.0.1:8001`) in your browser.
-  * **Hide Sphere (`Ctrl+Shift+Space`):** Dock/hide the HUD cleanly without stopping background agents or voice; press `Ctrl+Shift+Space` anytime to bring it back.
-  * **Quit Sphere Only / Quit Unleash App:** Close only the HUD widget, or shut down both the HUD and backend cleanly.
+  * **Hide HUD (`Ctrl+Shift+Space`):** Dock/hide the HUD cleanly without stopping background agents or voice; press `Ctrl+Shift+Space` anytime to bring it back.
+  * **Quit HUD Only / Quit Unleash App:** Close only the HUD widget, or shut down both the HUD and backend cleanly.
 
 ### Step 3: Build, Ask, & Fine-Tune Inside Unleash Studio
 
@@ -79,21 +81,24 @@ Most AI tools on the market are superficial prompt wrappers around cloud APIs. I
 └──────────────┘ └──────────────┘ └──────────────┘ └──────────────┘ └──────────────┘ └──────────────┘
 ```
 
-### 1️⃣ Vector-KV Neural Memory & Offline WinOCR Scanner (`vector_kv_engine`)
+### 1️⃣ Vector-KV Neural Memory & Offline WinOCR Scanner (`vector_kv_engine` & `memory_pilot.py`)
 * **Any Local Model + Any File:** Toggle the **Vector-KV** pill in Chat Arena, pick any downloaded Ollama or HuggingFace model, and drop PDFs, docs, notes, or photos—no external vector DB or cloud embedding API required.
+* **Dynamic Hardware Seeding & Ephemeral Isolation:** Auto-detects the host's real OS, CPU, and GPU specs at startup and filters out temporary test workspaces so personal/project memory stays clean and machine-accurate.
 * **Offline WinOCR Photo/Doc Scanner:** Extracts text from screenshots, scanned PDFs, and photos locally via Windows OCR (`win_ocr.ps1`), with table-aware chunking, lazy paging, and batched ingest.
 * **Knowledge Graph + Recall Vector Routing:** Combines entity matching and recall vectors (`0.80` margin gate) with tight-margin telemetry logging so personal/project entities resolve locally without unnecessary web hits.
 
-### 2️⃣ Deliberative Frontier Agent & Parameter-Adaptive OS Pilot
-* **Parameter-Adaptive Architecture (`adaptive_tier.py`):** Automatically detects the active model size (`COMPACT ≤4B`, `BALANCED 5B–15B`, `FRONTIER ≥16B / Cloud`) and dynamically scales context compaction (`4K` vs `32K`), few-shot hints, Dynamic App/Search Grounding, and JSON auto-repair.
+### 2️⃣ Deliberative Frontier Agent, Closed OS Loop & Live CDP Pilot
+* **Parameter-Adaptive Architecture (`adaptive_tier.py`):** Automatically detects the active model size (`COMPACT ≤4B`, `BALANCED 5B–15B`, `FRONTIER ≥16B / Cloud`) and dynamically scales context compaction (`4K` vs `32K`), few-shot hints, Dynamic App/Search Grounding, and JSON auto-repair, with automatic fallback across installed Ollama models.
+* **Closed Multi-Step `See -> Act -> Verify` OS Loop (`unleash_executive.py` & `gui_pilot.py`):** Executes multi-step desktop workflows using Windows UI Automation (UIA) accessibility trees (with `≤4.0s` snapshot reuse) and visual verification after every action.
+* **Live CDP Browser Attach (`browser_pilot.py`):** Attaches directly to a live Chromium/Edge Chrome DevTools Protocol (CDP) session for real-tab navigation, DOM inspection, and form automation.
 * **Sub-20ms Telemetry & Ambient Watchdog:** Direct Win32 C-types hooks (`kernel32.GlobalMemoryStatusEx`, `nvidia-smi`) monitor RAM, VRAM, battery, and thermals in `<20ms`, with proactive cooldown-debounced advisories.
 * **Dynamic Application Discovery (`app_discovery.py`):** Auto-indexes installed **Microsoft Store / UWP apps (`Get-StartApps`)**, **Start Menu `.lnk` shortcuts**, **Windows Registry (`App Paths`)**, and system `PATH` with fuzzy matching—zero static app lists.
 * **LSP Diagnostics & Persistent PTY:** Integrates live language-server diagnostics (`lsp_client.py`) and sandboxed persistent shells (`pty_manager.py` with Docker air-gap / Windows AppContainer isolation).
 
-### 3️⃣ Full-Duplex Offline Voice & Floating 3D Gyro Sphere HUD
-* **Offline Silero VAD + `faster-whisper` (`base`, INT8 CPU):** Pairs quick ambient noise calibration (`adjust_for_ambient_noise`) and clamped energy bounds (`165–360`) with Silero VAD (`threshold=0.45`) and `no_speech_prob < 0.65` gating before STT runs, plus start-anchored wake-word matching (`"Hey Unleash"`).
+### 3️⃣ Full-Duplex Offline Voice, Dynamic Island & Hand Gesture HUD
+* **Offline Silero VAD + `faster-whisper` (`base`, INT8 CPU):** Pairs quick ambient noise calibration (`adjust_for_ambient_noise`) and clamped energy bounds (`165–360`) with Silero VAD (`threshold=0.45`) and `no_speech_prob < 0.65` gating before STT runs, plus customizable, hot-reloaded wake words (no hardcoded wake phrase required).
 * **Sub-15ms Duplex Barge-In & Anti-Self-Echo Guard:** Hardware-level audio interrupt via Windows `winmm.dll` halts host speaker playback in `<15ms` on explicit stop/wake commands while ignoring speaker self-echo.
-* **Floating 3D Gyro Sphere HUD (`unleash_desktop_hud.py`):** Per-pixel alpha Win32 desktop widget (`0` GDI leaks) toggled anytime with **`Ctrl+Shift+Space`**, featuring voice-reactive **Listening pop**, sapphire thinking sweep, and offline **Piper ONNX TTS** (`unleash-medium.onnx`).
+* **Floating 3D Gyro Sphere & Dynamic Island HUD (`unleash_desktop_hud.py`):** Per-pixel alpha Win32 desktop widget (`0` GDI leaks) toggled anytime with **`Ctrl+Shift+Space`**, supporting both the **3D Gyro Sphere** and **Dynamic Island** pill (`dynamic_island_renderer.py`), plus offline **Piper ONNX TTS** (`unleash-medium.onnx`) and **Hand Gesture Control** (`gesture_pilot.py`).
 
 ### 4️⃣ LLM Studio & Cloud QLoRA Bridge
 * **Zero-Overheating Dual-Tier Architecture:** Heavy fine-tuning runs on free cloud GPUs (Kaggle Dual T4), protecting local laptop GPUs from thermal stress.
@@ -103,14 +108,17 @@ Most AI tools on the market are superficial prompt wrappers around cloud APIs. I
 * **Sequential GPU Relay Mode:** On modest GPUs (`≤16GB` VRAM / RTX 3050 6GB), workers run in a synchronized relay, reusing resident weights with **zero display driver crashes and zero OOM errors**.
 * **Parallel Cloud Mode:** Scales automatically to concurrent worker swarms when high-VRAM or cloud inference (Groq, OpenRouter) is active.
 
-### 6️⃣ The 6-Layer Definition of Done (DoD) Gate & 3-Pass Surgical Diff
+### 6️⃣ The 6-Layer Definition of Done (DoD) Gate, Simulation Lab & AST Security
 No code is marked "complete" without passing deterministic automated verification:
 1. **Layer 1: AST Syntax Gate** (`node -c`, Python `ast.parse`)
 2. **Layer 2: Semantic Layout Parity** (intercepts hollow mockups)
 3. **Layer 3: DOM Event Contract** (verifies bound interactive listeners)
 4. **Layer 4: Anti-Placeholder Shield** (catches `// TODO` stubs and auto-repairs)
 5. **Layer 5A & 5B: Isolated Docker (`--network none`) & Browser Gates**
-6. **Layer 6: AppSec & Secret Leakage Gate**
+6. **Layer 6: Python AST Security Scanner (`security_scanner.py`)** (audits generated workspaces for unsafe execution, path traversal, and secret leakage)
+
+* **Autonomous Simulation Lab (`sim_lab.py` & `sim_lab.js`):** Runs multi-round self-improving code synthesis & verification loops in isolated workspaces, gating every round through `security_scanner.py`, saving the highest-scoring `best_checkpoint/`, and letting you open the generated workspace folder directly from the UI (`/api/daemon/sim-lab/open-folder`).
+* **One-Command CI Gate (`backend/tests/run_ci_gate.py`):** Executes the full backend verification suite across executive routing, memory isolation, HUD/voice, Simulation Lab, and security scanners in a single command.
 
 ---
 

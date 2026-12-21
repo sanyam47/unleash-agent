@@ -2587,14 +2587,28 @@ def _resolve_available_executive_model(requested_model: Optional[str], ollama_ur
             return target
         if target in names:
             return target
-        # Prefer the smallest installed non-embedding, non-vision text model so
-        # fallback stays 100% GPU-resident and fast on any machine (zero hardcoded names).
+        # Pick the largest installed non-embed/non-vision model that fits comfortably
+        # inside GPU VRAM (~88%) for 100% GPU speed AND reliable tool-calling (zero hardcoding).
+        vram_budget_gb = 5.0
+        try:
+            from backend.core.workstation_sensors import get_live_gpu_metrics
+            gpu = get_live_gpu_metrics(skip_if_idle=False) or {}
+            total_mb = float(gpu.get("vram_total_mb") or 0.0)
+            if total_mb > 0:
+                vram_budget_gb = (total_mb / 1024.0) * 0.88
+        except Exception:
+            pass
+        budget_bytes = int(vram_budget_gb * (1024 ** 3))
         candidates = [
             m for m in models
             if "embed" not in m["name"].lower() and "moondream" not in m["name"].lower() and "llava" not in m["name"].lower()
         ]
         if not candidates:
             candidates = [m for m in models if "embed" not in m["name"].lower()] or models
+        gpu_fit = [m for m in candidates if 0 < int(m.get("size") or 0) <= budget_bytes]
+        if gpu_fit:
+            gpu_fit.sort(key=lambda m: int(m.get("size") or 0), reverse=True)
+            return gpu_fit[0]["name"]
         candidates.sort(key=lambda m: int(m.get("size") or 10**12))
         return candidates[0]["name"]
     except Exception:

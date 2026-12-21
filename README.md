@@ -118,7 +118,13 @@ No code is marked "complete" without passing deterministic automated verificatio
 6. **Layer 6: Python AST Security Scanner (`security_scanner.py`)** (audits generated workspaces for unsafe execution, path traversal, and secret leakage)
 
 * **Autonomous Simulation Lab (`sim_lab.py` & `sim_lab.js`):** Runs multi-round self-improving code synthesis & verification loops in isolated workspaces, gating every round through `security_scanner.py`, saving the highest-scoring `best_checkpoint/`, and letting you open the generated workspace folder directly from the UI (`/api/daemon/sim-lab/open-folder`).
-* **One-Command CI Gate (`backend/tests/run_ci_gate.py`):** Executes the full backend verification suite across executive routing, memory isolation, HUD/voice, Simulation Lab, and security scanners in a single command.
+* **One-Command CI Gate (`backend/tests/run_ci_gate.py`):** Executes the full backend verification suite across executive routing, memory isolation, HUD/voice, Simulation Lab, Cognitive Core, Self-Patcher, and security scanners in a single command.
+
+### 7️⃣ Cognitive Core (`Lab` Drawer), Sandboxed Self-Patching & QLoRA Evolution
+* **Event/Idle-Triggered Cognitive Reflection (`cognitive_loop.py`):** Non-hardcoded `Perceive -> Reflect -> Act` loop using live active window, UIA accessibility elements, recent workspace files, open goals, Vector-KV memories, and strategy lessons. Wakes only on app switches or OS idle with automatic thermal, RAM, cooldown, and state-fingerprint guards.
+* **Calm Monochrome Right-Side `Lab` Drawer (`cognitive_hud.js`):** Houses `Suggestions`, `Sim Lab`, `Patches`, and humanized `Activity` tabs beside your chat (with a subtle amber dot only when a suggestion is waiting). Background Awareness (`Quiet / Balanced / Active`) and Hand Gesture controls live cleanly in Settings.
+* **Sandboxed Self-Patching Orchestrator (`self_patcher.py`):** Patches single modules inside an isolated workspace while locking safety modules (`security_scanner.py`, `self_patcher.py`, `sandbox.py`) and existing `backend/tests/` read-only. Enforces diff blast-radius limits, AST syntax + security scans, isolated regression `unittest`, real `run_ci_gate.py` baseline overlay, model escalation, and backup/auto-rollback on healthcheck failure.
+* **Behavioral Lessons & QLoRA Trajectory Harvesting (`habit_miner.py` & `trajectories.jsonl`):** Records execution outcomes (`strategy_outcomes` in `unleash_habits.db`) plus verified self-patches, passed Simulation Lab runs, and semantically detected chat/voice user corrections — exported directly from **Model Forge (`Fine-Tuning Studio`)** as `self_improvement_sft.jsonl` for Kaggle Dual-T4 QLoRA fine-tuning.
 
 ---
 

@@ -135,6 +135,13 @@ def get_hud_state_endpoint() -> Dict[str, Any]:
     except Exception:
         g_stat = {"active": False, "gesture_state": "OFF"}
 
+    pending_proposals_count = 0
+    try:
+        from backend.core.cognitive_loop import list_proposals
+        pending_proposals_count = len(list_proposals(status="pending", limit=20))
+    except Exception:
+        pass
+
     return {
         "status": "success",
         "hud_running": hud_running,
@@ -154,6 +161,7 @@ def get_hud_state_endpoint() -> Dict[str, Any]:
         "pending_meeting_summary": pending_ms,
         "gesture_active": bool(g_stat.get("active", False)),
         "gesture_state": str(g_stat.get("gesture_state", "OFF")),
+        "pending_proposals_count": pending_proposals_count,
     }
 
 
@@ -673,3 +681,198 @@ def open_sim_lab_folder_endpoint(sim_id: str) -> Dict[str, Any]:
         return {"status": "success", "path": str(resolved)}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to open folder: {exc}")
+
+
+# ---------------------------------------------------------------------------
+# Cognitive Reflection Daemon Endpoints (Event/Idle LLM Awareness)
+# ---------------------------------------------------------------------------
+
+class CognitiveConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    min_interval_sec: Optional[float] = Field(default=None, ge=10.0, le=3600.0)
+    gpu_temp_ceiling_c: Optional[float] = Field(default=None, ge=50.0, le=95.0)
+    ram_ceiling_pct: Optional[float] = Field(default=None, ge=50.0, le=99.0)
+    min_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    model: Optional[str] = None
+
+
+class CognitiveReflectRequest(BaseModel):
+    force: bool = Field(default=False)
+
+
+class ProposalResolveRequest(BaseModel):
+    action: str = Field(..., description="'approve' or 'dismiss'")
+    note: str = Field(default="")
+
+
+@router.get("/cognitive/status")
+def get_cognitive_status_endpoint() -> Dict[str, Any]:
+    """Returns Cognitive Reflection Daemon config, counters, and pending proposal count."""
+    from backend.core.cognitive_loop import get_cognitive_config, list_proposals
+    info = get_cognitive_config()
+    pending = list_proposals(status="pending", limit=20)
+    return {
+        "status": "success",
+        **info,
+        "pending_proposals_count": len(pending),
+    }
+
+
+@router.post("/cognitive/configure")
+def configure_cognitive_endpoint(req: CognitiveConfigRequest) -> Dict[str, Any]:
+    """Updates Cognitive Reflection Daemon thermal/cooldown/confidence thresholds."""
+    from backend.core.cognitive_loop import configure_cognitive_loop
+    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    cfg = configure_cognitive_loop(updates)
+    return {"status": "success", "config": cfg}
+
+
+@router.post("/cognitive/reflect")
+def trigger_cognitive_reflect_endpoint(req: CognitiveReflectRequest) -> Dict[str, Any]:
+    """Triggers a single Cognitive Reflection cycle (respecting thermal & cooldown unless force=True)."""
+    from backend.core.cognitive_loop import reflect_once
+    return reflect_once(force=req.force)
+
+
+@router.get("/cognitive/proposals")
+def list_cognitive_proposals_endpoint(status: Optional[str] = None, limit: int = 20) -> Dict[str, Any]:
+    """Lists pending, approved, or dismissed proposals created by the Cognitive Reflection Daemon."""
+    from backend.core.cognitive_loop import list_proposals
+    props = list_proposals(status=status, limit=limit)
+    return {"status": "success", "count": len(props), "proposals": props}
+
+
+@router.post("/cognitive/proposals/{proposal_id}/resolve")
+def resolve_cognitive_proposal_endpoint(proposal_id: str, req: ProposalResolveRequest) -> Dict[str, Any]:
+    """Approves or dismisses a pending proposal (approved self_patch_proposals run sandboxed)."""
+    from backend.core.cognitive_loop import resolve_proposal
+    res = resolve_proposal(proposal_id=proposal_id, action=req.action, note=req.note)
+    if res.get("status") == "error":
+        raise HTTPException(status_code=400, detail=res.get("error", "Could not resolve proposal."))
+    return res
+
+
+@router.get("/cognitive/history")
+def list_cognitive_history_endpoint(limit: int = 20) -> Dict[str, Any]:
+    """Returns recent cognitive reflection decisions and reasoning traces."""
+    from backend.core.cognitive_loop import get_reflection_history
+    items = get_reflection_history(limit=limit)
+    return {"status": "success", "count": len(items), "reflections": items}
+
+
+@router.get("/cognitive/lessons")
+def list_strategy_lessons_endpoint(domain: Optional[str] = None, limit: int = 12) -> Dict[str, Any]:
+    """Returns learned behavioral/strategy outcomes from unleash_habits.db."""
+    from backend.core.habit_miner import get_strategy_lessons
+    items = get_strategy_lessons(domain=domain, limit=limit)
+    return {"status": "success", "count": len(items), "lessons": items}
+
+
+# ---------------------------------------------------------------------------
+# Sandboxed Self-Patching Orchestrator Endpoints
+# ---------------------------------------------------------------------------
+
+class SelfPatchStartRequest(BaseModel):
+    target_rel_path: str = Field(..., description="Relative repo path inside allowed backend/frontend dirs")
+    issue: str = Field(..., description="Bug or improvement description")
+    max_rounds: int = Field(default=3, ge=1, le=10)
+    max_diff_lines: int = Field(default=120, ge=10, le=500)
+    models: Optional[List[str]] = Field(default=None)
+
+
+class TrajectoryRecordRequest(BaseModel):
+    source: str = Field(default="user_correction")
+    instruction: str = Field(..., min_length=1)
+    response: str = Field(..., min_length=1)
+    metadata: Optional[Dict[str, Any]] = Field(default=None)
+
+
+class TrajectoryExportRequest(BaseModel):
+    output_name: str = Field(default="self_improvement_sft.jsonl")
+
+
+@router.post("/self-patch/start")
+def start_self_patch_endpoint(req: SelfPatchStartRequest) -> Dict[str, Any]:
+    """Starts a sandboxed, blast-radius-limited self-patch loop in a background thread."""
+    from backend.core.self_patcher import start_self_patch_async
+    res = start_self_patch_async(
+        target_rel_path=req.target_rel_path,
+        issue=req.issue,
+        max_rounds=req.max_rounds,
+        max_diff_lines=req.max_diff_lines,
+        models=req.models,
+    )
+    if res.get("status") == "blocked":
+        raise HTTPException(status_code=403, detail=res.get("error", "Self-patch target blocked."))
+    return res
+
+
+@router.get("/self-patch/runs")
+def list_self_patch_runs_endpoint(limit: int = 20) -> Dict[str, Any]:
+    """Lists recent self-patch attempts and their verification status."""
+    from backend.core.self_patcher import list_self_patches
+    runs = list_self_patches(limit=limit)
+    return {"status": "success", "count": len(runs), "runs": runs}
+
+
+@router.get("/self-patch/trajectories")
+def list_trajectories_endpoint(limit: int = 50) -> Dict[str, Any]:
+    """Lists harvested QLoRA trajectories (verified self-patches, passed Sim Lab runs, corrections)."""
+    from backend.core.self_patcher import list_trajectories, TRAJECTORIES_PATH
+    items = list_trajectories(limit=limit)
+    total_count = 0
+    if TRAJECTORIES_PATH.exists():
+        try:
+            total_count = sum(1 for ln in TRAJECTORIES_PATH.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip())
+        except Exception:
+            total_count = len(items)
+    return {"status": "success", "count": len(items), "total_count": total_count, "trajectories": items}
+
+
+@router.post("/self-patch/trajectories/record")
+def record_trajectory_endpoint(req: TrajectoryRecordRequest) -> Dict[str, Any]:
+    """Records a user-corrected turn or verified trajectory for Model Forge QLoRA training."""
+    from backend.core.self_patcher import record_training_trajectory
+    return record_training_trajectory(
+        source=req.source,
+        prompt_text=req.instruction,
+        completion_text=req.response,
+        metadata=req.metadata,
+    )
+
+
+@router.post("/self-patch/trajectories/export-to-forge")
+def export_trajectories_to_forge_endpoint(req: TrajectoryExportRequest) -> Dict[str, Any]:
+    """Exports harvested trajectories into Model Forge's SFT dataset JSONL for Kaggle Dual-T4 QLoRA."""
+    from backend.core.self_patcher import export_trajectories_for_forge
+    return export_trajectories_for_forge(output_name=req.output_name)
+
+
+@router.get("/self-patch/{patch_id}")
+def get_self_patch_run_endpoint(patch_id: str) -> Dict[str, Any]:
+    """Returns detailed round traces and verification status for a self-patch run."""
+    from backend.core.self_patcher import load_patch_state
+    st = load_patch_state(patch_id)
+    if not st:
+        raise HTTPException(status_code=404, detail=f"Patch '{patch_id}' not found.")
+    return {"status": "success", "patch": st}
+
+
+@router.post("/self-patch/{patch_id}/apply")
+def apply_self_patch_endpoint(patch_id: str) -> Dict[str, Any]:
+    """Applies a verified patch to the live repo with automatic backup & rollback on healthcheck failure."""
+    from backend.core.self_patcher import apply_verified_patch
+    res = apply_verified_patch(patch_id)
+    if res.get("status") in ("error", "blocked"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Patch could not be applied."))
+    return res
+
+
+@router.post("/self-patch/{patch_id}/rollback")
+def rollback_self_patch_endpoint(patch_id: str) -> Dict[str, Any]:
+    """Restores the original backed-up file for a previously applied self-patch."""
+    from backend.core.self_patcher import rollback_patch
+    res = rollback_patch(patch_id)
+    if res.get("status") in ("error", "blocked"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Rollback failed."))
+    return res

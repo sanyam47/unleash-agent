@@ -349,6 +349,7 @@ class BackendBridge:
                 hovered=self._visual_state.hovered,
                 gesture_active=self._visual_state.gesture_active,
                 gesture_state=self._visual_state.gesture_state,
+                pending_proposals_count=self._visual_state.pending_proposals_count,
             )
 
     def set_hovered(self, hovered: bool):
@@ -425,6 +426,7 @@ class BackendBridge:
                 self._visual_state.task_progress = float(data.get("top_task_progress", 0.0) or 0.0)
                 self._visual_state.gesture_active = bool(data.get("gesture_active", False))
                 self._visual_state.gesture_state = str(data.get("gesture_state", "OFF") or "OFF")
+                self._visual_state.pending_proposals_count = int(data.get("pending_proposals_count", 0) or 0)
                 if data.get("pending_meeting_summary"):
                     self._pending_meeting_summaries.append(str(data["pending_meeting_summary"]))
         return self.snapshot()

@@ -495,6 +495,17 @@ def send_chat_message(req: ChatRequest):
     from backend.core.intent_gate import classify_user_action_intent
     _, intent_type_quick = classify_user_action_intent(latest_prompt_quick)
 
+    if len(req.messages) >= 3 and latest_prompt_quick:
+        hist_snap = [{"role": m.role, "content": m.content or ""} for m in req.messages[:-1]]
+        corr_src = "voice_correction" if getattr(req, "is_voice", False) else "chat_correction"
+        def _bg_chat_corr() -> None:
+            try:
+                from backend.core.self_patcher import maybe_capture_user_correction_trajectory
+                maybe_capture_user_correction_trajectory(latest_prompt_quick, hist_snap, source=corr_src)
+            except Exception:
+                pass
+        threading.Thread(target=_bg_chat_corr, daemon=True, name="ChatCorrectionHarvester").start()
+
     # Determine whether vocal speech output is permitted:
     # 1. Hands-free voice or wake-word commands (req.is_voice == True) ALWAYS speak aloud irrespective of chat settings.
     # 2. Text chat commands only speak aloud if speak_reply is explicitly enabled via the Chat Speech toggle.

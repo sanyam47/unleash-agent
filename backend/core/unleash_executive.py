@@ -988,6 +988,15 @@ def dispatch_unleash_executive_action(prompt: str, history: Optional[List[Dict[s
         return None
 
     effective_history = history if history is not None else get_recent_voice_history()
+    if effective_history:
+        hist_snap = [dict(h) for h in effective_history]
+        def _bg_corr() -> None:
+            try:
+                from backend.core.self_patcher import maybe_capture_user_correction_trajectory
+                maybe_capture_user_correction_trajectory(clean, hist_snap, source="voice_correction")
+            except Exception:
+                pass
+        threading.Thread(target=_bg_corr, daemon=True, name="VoiceCorrectionHarvester").start()
     res = dispatch_semantic_executive_action(clean, history=effective_history, model=model or "unleash-qlora:latest")
     if isinstance(res, dict) and res.get("reply"):
         record_voice_turn(clean, res["reply"])

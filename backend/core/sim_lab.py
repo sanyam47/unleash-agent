@@ -665,6 +665,32 @@ def run_simulation_lab(
     state["report_path"] = str(report_path)
     state["report_markdown"] = report_md
     _save_sim_state(sid, state)
+    try:
+        from backend.core.habit_miner import record_strategy_outcome
+        record_strategy_outcome(
+            domain="sim_lab",
+            task_summary=str(state.get("goal") or "")[:180],
+            strategy=f"rounds={state.get('rounds_completed')},score={state.get('best_score')}",
+            outcome=str(state.get("status") or "partial"),
+            lesson=f"Best score {state.get('best_score', 0):.2f} in {state.get('rounds_completed', 0)} rounds",
+        )
+    except Exception:
+        pass
+    if state.get("status") == "passed":
+        try:
+            from backend.core.self_patcher import record_training_trajectory
+            record_training_trajectory(
+                source="sim_lab_passed",
+                prompt_text=str(state.get("goal") or ""),
+                completion_text=report_md[:2500],
+                metadata={
+                    "sim_id": sid,
+                    "best_score": state.get("best_score"),
+                    "rounds_completed": state.get("rounds_completed"),
+                },
+            )
+        except Exception:
+            pass
     with _SIM_LOCK:
         _SIM_CANCEL_FLAGS.pop(sid, None)
         _SIM_THREADS.pop(sid, None)

@@ -338,5 +338,13 @@ class DynamicIslandRenderer:
                 draw.ellipse([gx - 6, cy - 6, gx + 6, cy + 6], fill=g_col)
                 draw.ellipse([gx - 10, cy - 10, gx + 10, cy + 10], outline=(g_col[0], g_col[1], g_col[2], 105), width=2)
 
+        # Subtle amber proposal dot when Cognitive Core has pending proposals (visible in sleep & awake modes)
+        if int(getattr(state, "pending_proposals_count", 0) or 0) > 0:
+            px = right - 18
+            py = top + 14
+            pulse_a = int(190 + 65 * (0.5 + 0.5 * math.sin(self._phase * 2.6)))
+            draw.ellipse([px - 7, py - 7, px + 7, py + 7], fill=(251, 191, 36, pulse_a))
+            draw.ellipse([px - 10, py - 10, px + 10, py + 10], outline=(245, 158, 11, 120), width=2)
+
         resample = getattr(Image, "Resampling", Image).LANCZOS
         return img.resize((self.width, self.height), resample)

@@ -40,6 +40,7 @@ class SphereVisualState:
     hovered: bool = False
     gesture_active: bool = False    # Webcam hand-gesture OS control ON/OFF
     gesture_state: str = "OFF"      # OFF | READY | MOVE | CLICK | DBL_CLICK | DRAG | SCROLL | ZOOM_IN | ZOOM_OUT | PAUSED
+    pending_proposals_count: int = 0  # Cognitive Core pending proposals badge dot
 
 
 class GyroSphereRenderer:

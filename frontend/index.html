@@ -347,8 +347,12 @@
         <!-- TAB 3: LLM STUDIO (RESEARCH TERMINAL WORKFLOW) -->
         <!-- ============================================== -->
         <section id="llm-section" style="display: none;">
-            <div style="margin-bottom: 20px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px;flex-wrap:wrap;">
                 <h1 style="font-size: 1.4rem; font-weight: 600; letter-spacing: -0.02em; color: var(--text-primary); margin: 0;">Fine-Tuning Studio</h1>
+                <div style="display:flex;align-items:center;gap:8px;">
+                    <span id="forgeExportStatus" style="font-size:0.74rem;color:var(--text-muted);"></span>
+                    <button type="button" onclick="exportTrajectoriesToForge()" class="btn-quiet" style="font-size:0.75rem;padding:6px 11px;border-radius:6px;white-space:nowrap;" title="Export verified fixes, Sim Lab wins, and chat corrections into self_improvement_sft.jsonl">Export Training Data</button>
+                </div>
             </div>
 
             <!-- STEP 1: SPECIFICATION & SOURCES -->
@@ -1357,17 +1361,9 @@
                                 </div>
                             </div>
 
-                            <button type="button" id="btnHeaderSimLab" onclick="openSimLabModal()" class="btn-quiet" style="font-size: 0.72rem; height: 28px; padding: 0 9px; display: inline-flex; align-items: center; gap: 5px; color: #34d399; border-radius: 6px; border: 1px solid rgba(52, 211, 153, 0.35); background: rgba(16, 185, 129, 0.08); cursor: pointer;" title="Open Autonomous Simulation Lab (Build -> Mock -> Simulate -> Fix -> Report)">
-                                <span>Sim Lab</span>
-                            </button>
-
-                            <button type="button" id="btnHeaderGestureMode" onclick="toggleGestureControlMode()" class="btn-quiet" style="width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated); cursor: pointer;" title="Hand Gesture Control (Point=Move, Tap=Click/2x, Pinch=Drag, 2-Hand=Zoom)">
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                                    <path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v0"/>
-                                    <path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v6"/>
-                                    <path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/>
-                                    <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.9-2.5L3.3 16a2 2 0 0 1 2.9-2.8L8 15"/>
-                                </svg>
+                            <button type="button" id="btnHeaderLab" onclick="openLabDrawer('suggestions')" class="btn-quiet" style="font-size: 0.74rem; height: 28px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated); cursor: pointer; white-space: nowrap; flex-shrink: 0;" title="Open Lab (Suggestions, Sim Lab, Patches, Activity)">
+                                <span>Lab</span>
+                                <span id="labPendingDot" style="display:none;width:6px;height:6px;border-radius:50%;background:#f59e0b;flex-shrink:0;"></span>
                             </button>
 
                             <button type="button" id="btnHeaderGyroSphere" onclick="launchDesktopHUD()" class="btn-quiet" style="width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated);" title="Summon Floating Gyro Sphere (Ctrl+Shift+Space)">
@@ -1427,7 +1423,7 @@
                                 <button type="button" id="btnAttachPin" onclick="triggerChatImagePicker()" title="Attach Image, PDF, Word (.docx), PowerPoint (.pptx), or Text (drag &amp; drop supported)" class="btn-quiet" style="padding: 7px 9px; display: flex; align-items: center; justify-content: center; border-radius: 6px;">
                                     <svg class="nav-icon-svg" style="width:15px;height:15px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l7.88-7.88"/></svg>
                                 </button>
-                                <textarea id="chatInputMessage" placeholder="Ask your local models anything or paste a screenshot (Shift+Enter for newline, Enter to send)..." rows="2" style="border: none; background: transparent; padding: 4px; resize: none; font-size: 0.92rem; flex: 1; min-height: 28px; height: 28px;"></textarea>
+                                <textarea id="chatInputMessage" placeholder="Ask anything or paste a screenshot…" rows="1" style="border: none; background: transparent; padding: 6px 4px; resize: none; font-size: 0.92rem; flex: 1; min-height: 30px; height: 30px; line-height: 1.35;"></textarea>
                                 <div id="activeExecutionControls" style="display: none; align-items: center; gap: 6px;">
                                     <button type="button" id="btnPauseExecution" onclick="handlePauseExecutionClick()" class="btn-quiet" style="padding: 8px 12px; font-size: 0.8rem; border-radius: var(--radius-sm); display: inline-flex; align-items: center; gap: 5px; color: var(--text-secondary); border-color: rgba(255,255,255,0.1); background: rgba(255,255,255,0.04); cursor: pointer;" title="Pause execution safely after current step">
                                         <span id="btnPauseExecutionIcon"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg></span>
@@ -1758,7 +1754,7 @@
                                     </div>
                                 </div>
 
-                                <div style="color: var(--text-muted); font-size: 0.68rem; font-family: var(--font-mono);">
+                                <div style="color: var(--text-muted); font-size: 0.68rem; font-family: var(--font-mono); white-space: nowrap; flex-shrink: 0;">
                                     <span id="promptModelSpecsPill">8.0B • Q4_K_M</span>
                                 </div>
                             </div>
@@ -1899,6 +1895,8 @@
                                     btnMenu.style.borderColor = active ? 'rgba(34, 211, 238, 0.4)' : 'var(--border-subtle)';
                                     btnMenu.title = errMsg ? ('Gesture Error: ' + errMsg) : defaultTitle;
                                 }
+                                var chkSet = document.getElementById('settingsGestureToggle');
+                                if (chkSet) chkSet.checked = !!active;
                             }
 
                             async function refreshGestureControlUI() {
@@ -2878,6 +2876,35 @@
                         </div>
                         <input type="checkbox" id="chatHudStartupToggle" onchange="toggleHudStartupSetting(this.checked)" style="width: 16px; height: 16px; cursor: pointer;">
                     </div>
+
+                    <div style="height: 1px; background: var(--border-subtle);"></div>
+
+                    <!-- Background Awareness Toggle (internal thermal safety stays automatic) -->
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
+                        <div>
+                            <div style="font-size: 0.82rem; font-weight: 600; color: var(--text-primary);">Background Awareness</div>
+                            <div style="font-size: 0.71rem; color: var(--text-muted);">Quietly watches for helpful suggestions when idle and automatically pauses under heavy load.</div>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <select id="settingsAwarenessPace" onchange="saveCognitiveSettingsUI()" style="font-size: 0.74rem; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-input); color: var(--text-primary);">
+                                <option value="quiet">Quiet</option>
+                                <option value="balanced" selected>Balanced</option>
+                                <option value="active">Active</option>
+                            </select>
+                            <input type="checkbox" id="settingsAwarenessToggle" checked onchange="saveCognitiveSettingsUI()" style="width: 16px; height: 16px; cursor: pointer;">
+                        </div>
+                    </div>
+
+                    <div style="height: 1px; background: var(--border-subtle);"></div>
+
+                    <!-- Hand Gesture Control (moved from cluttered chat toolbar) -->
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
+                        <div>
+                            <div style="font-size: 0.82rem; font-weight: 600; color: var(--text-primary);">Hand Gesture Control</div>
+                            <div style="font-size: 0.71rem; color: var(--text-muted);">Control cursor, click, drag, and zoom using your webcam.</div>
+                        </div>
+                        <input type="checkbox" id="settingsGestureToggle" onchange="toggleGestureControlMode(this.checked)" style="width: 16px; height: 16px; cursor: pointer;">
+                    </div>
                 </div>
             </div>
 
@@ -3296,6 +3323,7 @@
 </footer>
 
 <script src="/static/js/sim_lab.js?v=1"></script>
+<script src="/static/js/cognitive_hud.js?v=1"></script>
 <script src="/static/js/memory_graph.js?v=1"></script>
 <script src="/static/js/voice_hud.js?v=1"></script>
 <script src="/static/script_v2.js?v=1795686000"></script>

@@ -32,7 +32,8 @@ def get_db():
 
 
 def init_habit_db():
-    with get_db() as conn:
+    conn = get_db()
+    try:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS activity_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -60,7 +61,21 @@ def init_habit_db():
                 last_feedback_at TEXT NOT NULL
             );
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS strategy_outcomes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                task_summary TEXT NOT NULL,
+                strategy TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                lesson TEXT DEFAULT '',
+                metadata_json TEXT DEFAULT '{}'
+            );
+        """)
         conn.commit()
+    finally:
+        conn.close()
 
 
 # Initialize database schema
@@ -342,3 +357,86 @@ def get_current_habit_summary() -> str:
     except Exception:
         pass
     return base
+
+
+def record_strategy_outcome(
+    domain: str,
+    task_summary: str,
+    strategy: str,
+    outcome: str,
+    lesson: str = "",
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Logs a real execution outcome (success / failure / corrected) into unleash_habits.db
+    so future planning can retrieve past failure & success patterns instead of repeating mistakes.
+    """
+    import json
+
+    init_habit_db()
+    now_iso = datetime.datetime.now().isoformat()
+    safe_domain = str(domain or "general").strip()[:60]
+    safe_task = str(task_summary or "").strip()[:240]
+    safe_strategy = str(strategy or "").strip()[:240]
+    safe_outcome = str(outcome or "unknown").strip().lower()[:32]
+    safe_lesson = str(lesson or "").strip()[:300]
+    meta_json = json.dumps(metadata or {}, ensure_ascii=False)
+
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO strategy_outcomes (timestamp, domain, task_summary, strategy, outcome, lesson, metadata_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (now_iso, safe_domain, safe_task, safe_strategy, safe_outcome, safe_lesson, meta_json),
+        )
+        conn.commit()
+        return {
+            "status": "success",
+            "id": cur.lastrowid,
+            "domain": safe_domain,
+            "outcome": safe_outcome,
+            "timestamp": now_iso,
+        }
+    finally:
+        conn.close()
+
+
+def get_strategy_lessons(
+    domain: Optional[str] = None,
+    limit: int = 8,
+) -> List[Dict[str, Any]]:
+    """Retrieves recent behavioral/strategy lessons (failures and verified successes) for planning."""
+    import json
+
+    init_habit_db()
+    safe_limit = max(1, min(50, int(limit)))
+    conn = get_db()
+    try:
+        if domain:
+            rows = conn.execute(
+                """
+                SELECT * FROM strategy_outcomes
+                WHERE domain = ?
+                ORDER BY id DESC LIMIT ?
+                """,
+                (str(domain).strip()[:60], safe_limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM strategy_outcomes ORDER BY id DESC LIMIT ?",
+                (safe_limit,),
+            ).fetchall()
+    finally:
+        conn.close()
+
+    results: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["metadata"] = json.loads(d.pop("metadata_json", "{}") or "{}")
+        except Exception:
+            d["metadata"] = {}
+        results.append(d)
+    return results

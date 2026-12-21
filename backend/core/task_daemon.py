@@ -643,6 +643,13 @@ def proactive_watchdog_tick() -> Dict[str, Any]:
             except Exception:
                 pass
 
+        # 7. Non-Hardcoded Event/Idle-Triggered Cognitive Reflection (thermal & cooldown gated)
+        try:
+            from backend.core.cognitive_loop import reflect_once
+            threading.Thread(target=reflect_once, daemon=True, name="CognitiveReflectionTick").start()
+        except Exception:
+            pass
+
     except Exception as e:
         print(f"[Watchdog Tick Exception]: {e}")
 
@@ -926,4 +933,9 @@ def start_proactive_watchdog_loop(interval_sec: int = 120):
 
     t = threading.Thread(target=_loop, daemon=True, name="UnleashProactiveWatchdog")
     t.start()
+    try:
+        from backend.core.cognitive_loop import start_cognitive_event_watcher
+        start_cognitive_event_watcher(poll_sec=5.0)
+    except Exception as e:
+        print(f"[Cognitive Watcher Startup Warning]: {e}")
     print(f"[Unleash Watchdog]: Autonomous observer loop active (interval={interval_sec}s).")

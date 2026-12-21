@@ -330,7 +330,7 @@ class LocalPermissionController:
                 "requires_approval": True,
                 "risk_level": "policy_enforced",
                 "action_title": f"🛡️ Policy Enforced: {tool_name}",
-                "action_desc": f"Project Governance Active: You instructed Jarvis to always request approval before executing actions in project '{project_name}'.",
+                "action_desc": f"Project Governance Active: You instructed Unleash to always request approval before executing actions in project '{project_name}'.",
                 "target": target_desc
             }
 
@@ -347,7 +347,7 @@ class LocalPermissionController:
                         "requires_approval": True,
                         "risk_level": "suspicious_advisory",
                         "action_title": "⚠️ Security Advisory: Suspicious Directive",
-                        "action_desc": f"Jarvis Discretion Warning: {preflight.get('reason')}{alt_note}",
+                        "action_desc": f"Unleash Discretion Warning: {preflight.get('reason')}{alt_note}",
                         "target": str(cmd_candidate)[:80],
                         "recommendation": preflight.get("recommendation")
                     }
@@ -361,7 +361,7 @@ class LocalPermissionController:
                         "requires_approval": True,
                         "risk_level": "suspicious_advisory",
                         "action_title": "⚠️ Security Advisory: Suspicious Network Target",
-                        "action_desc": f"Jarvis Discretion Warning: {preflight_url.get('reason')}",
+                        "action_desc": f"Unleash Discretion Warning: {preflight_url.get('reason')}",
                         "target": str(url_candidate)[:80],
                         "recommendation": preflight_url.get("recommendation")
                     }
@@ -513,7 +513,7 @@ class LocalPermissionController:
                 reason = f"{'Modifies' if target in existing_files else 'Creates'} project file '{target}'."
 
         # =====================================================================
-        # D. JARVIS OS EXECUTIVE ACTIONS (Windows Host Gateway)
+        # D. UNLEASH OS EXECUTIVE ACTIONS (Windows Host Gateway)
         # =====================================================================
         elif tool_name in ("launch_application", "launch_app", "open_app", "start_app"):
             app_n = tool_args.get("app_name") or tool_args.get("name") or "Application"
@@ -566,7 +566,7 @@ class LocalPermissionController:
             target = str(tool_args.get("title") or tool_args.get("prompt") or tool_args.get("filename") or "")[:80]
             is_sensitive = False
             risk_level = "low"
-            action_title = f"Jarvis Vision ({tool_name})"
+            action_title = f"Unleash Vision ({tool_name})"
             reason = f"Perceptual vision and window inspection: '{tool_name}' ({target})."
 
         elif tool_name in (
@@ -587,14 +587,14 @@ class LocalPermissionController:
             target = str(tool_args.get("text") or tool_args.get("mode") or tool_args.get("wake_words") or "")[:80]
             is_sensitive = False
             risk_level = "low"
-            action_title = f"Jarvis Voice ({tool_name})"
+            action_title = f"Unleash Voice ({tool_name})"
             reason = f"Speech audio output or voice mode switch: '{tool_name}' ({target})."
 
         elif tool_name in ("remember_fact", "remember", "memorize_fact", "recall_memory", "recall", "search_memory", "forget_memory", "forget", "multi_hop_query", "find_entity_path", "consolidate_memory"):
             target = str(tool_args.get("content") or tool_args.get("query") or tool_args.get("fact") or "")[:80]
             is_sensitive = False
             risk_level = "low"
-            action_title = f"Jarvis Cognitive Memory ({tool_name})"
+            action_title = f"Unleash Cognitive Memory ({tool_name})"
             reason = f"Personal knowledge graph operation: '{tool_name}' ({target})."
 
         elif tool_name in ("start_background_task", "check_background_tasks", "control_background_task", "set_project_permission_policy", "inspect_preflight_safety"):

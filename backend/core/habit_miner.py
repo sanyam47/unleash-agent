@@ -5,7 +5,7 @@ Silently and continuously observes user workstation habits without requiring man
 1. Active App & Session Tracker: Periodically logs running creative/dev tools.
 2. Temporal Pattern Extraction: Identifies peak productive hours (e.g. night coding).
 3. Stack & Ecosystem Affinity: Measures reliance on Python, Docker, Node, Windows CLI.
-4. Autonomous Habit Synthesis: Produces a high-signal behavioral persona memory for Jarvis.
+4. Autonomous Habit Synthesis: Produces a high-signal behavioral persona memory for Unleash.
 """
 
 import os
@@ -21,7 +21,7 @@ from backend.core.desktop_perception import get_interactive_session_processes
 
 HABITS_DIR = Path("backend/data/habits")
 HABITS_DIR.mkdir(parents=True, exist_ok=True)
-DB_PATH = HABITS_DIR / "jarvis_habits.db"
+DB_PATH = HABITS_DIR / "unleash_habits.db"
 
 
 def get_db():

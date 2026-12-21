@@ -167,7 +167,7 @@ def run_scout_phase(user_prompt: str, project_dir: Optional[Path] = None) -> Dic
             except Exception:
                 pass
 
-    # 3. Jarvis/Ultron Autonomous File & Architecture Synthesizer
+    # 3. Unleash/Ultron Autonomous File & Architecture Synthesizer
     # Dynamically deduces the ideal multi-file architecture from tech stack and domain intent
     files_plan = []
 

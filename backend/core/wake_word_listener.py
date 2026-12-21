@@ -1,11 +1,11 @@
 """
 Native Background Wake Word Listener - Phase 5 / OS Level
 
-Listens in the background for "Hey Jarvis", "Jarvis", or configured wake words.
+Listens in the background for "Hey Unleash", "Unleash", or configured wake words.
 When detected:
 1. Plays the Arc Reactor activation prompt chime or speaks "At your service, Sir."
 2. Captures user voice command.
-3. Transcribes and executes via dispatch_jarvis_executive_action.
+3. Transcribes and executes via dispatch_unleash_executive_action.
 4. Speaks back the response using cultured British speech.
 """
 
@@ -24,7 +24,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.core.voice_pilot import speak_aloud, is_speaking, stop_speaking, get_duplex_state
-from backend.core.jarvis_executive import dispatch_jarvis_executive_action, send_desktop_notification
+from backend.core.unleash_executive import dispatch_unleash_executive_action, send_desktop_notification
 
 CONFIG_PATH = PROJECT_ROOT / "backend" / "data" / "voice_profiles" / "voice_config.json"
 
@@ -93,7 +93,7 @@ def _get_active_voice_model() -> str:
                 return cfg_m
     except Exception:
         pass
-    return "jarvis-qlora:latest"
+    return "unleash-qlora:latest"
 
 
 def start_brainstorm_session() -> Dict[str, Any]:
@@ -124,7 +124,7 @@ def stop_brainstorm_session(reason: str = "user_ended") -> Dict[str, Any]:
             except Exception as e:
                 print(f"[Brainstorm Archive Notice]: {e}")
 
-        threading.Thread(target=_persist, daemon=True, name="JarvisBrainstormArchive").start()
+        threading.Thread(target=_persist, daemon=True, name="UnleashBrainstormArchive").start()
 
     return {
         "status": "success",
@@ -181,7 +181,7 @@ def _handle_brainstorm_utterance(raw_text: str, wake_words: List[str]) -> str:
 
     if _detect_brainstorm_exit(raw_text):
         stop_brainstorm_session(reason="voice_exit")
-        exit_msg = "Got it, I saved our full conversation to memory. Say Jarvis whenever you need me."
+        exit_msg = "Got it, I saved our full conversation to memory. Say Unleash whenever you need me."
         _DUPLEX_STATE = "SPEAKING"
         speak_aloud(exit_msg)
         deadline = time.monotonic() + 6.0
@@ -198,7 +198,7 @@ def _handle_brainstorm_utterance(raw_text: str, wake_words: List[str]) -> str:
     _append_brainstorm_turn("user", turn_text)
     next_state = "LISTENING"
     try:
-        from backend.core.jarvis_executive import dispatch_brainstorm_turn
+        from backend.core.unleash_executive import dispatch_brainstorm_turn
         with _BRAINSTORM_LOCK:
             hist_snap = list(_BRAINSTORM_HISTORY[:-1])
         b_res = dispatch_brainstorm_turn(turn_text, history=hist_snap, model=_get_active_voice_model())
@@ -226,7 +226,7 @@ def _handle_brainstorm_utterance(raw_text: str, wake_words: List[str]) -> str:
 
 
 def _open_voice_followup_window(seconds: Optional[float] = None, wait_for_tts: bool = True) -> None:
-    """Opens a short wake-word-free listen window after Jarvis finishes speaking a question or HIL prompt."""
+    """Opens a short wake-word-free listen window after Unleash finishes speaking a question or HIL prompt."""
     global _FOLLOWUP_LISTEN_UNTIL
     if wait_for_tts:
         deadline = time.monotonic() + 8.0
@@ -314,7 +314,7 @@ def _handle_pending_voice_approval(raw_text: str) -> Optional[str]:
                 LocalPermissionController.set_mode("default_project", "turbo")
                 try:
                     res = run_agentic_react_loop(
-                        model=str(pending.get("model") or "jarvis-qlora:latest"),
+                        model=str(pending.get("model") or "unleash-qlora:latest"),
                         user_prompt=orig_prompt,
                         max_steps=12,
                     )
@@ -327,7 +327,7 @@ def _handle_pending_voice_approval(raw_text: str) -> Optional[str]:
                 speak_aloud(ans)
             except Exception as e:
                 print(f"[Voice HIL Resume Error]: {e}")
-        threading.Thread(target=_resume_approved, daemon=True, name="JarvisHILResume").start()
+        threading.Thread(target=_resume_approved, daemon=True, name="UnleashHILResume").start()
         return "Confirmed. Completing that now."
     return "Confirmed."
 _VAD_MODEL = None
@@ -422,7 +422,7 @@ def _get_openwakeword_model():
             return _OWW_MODEL if _OWW_MODEL is not False else None
         try:
             from openwakeword.model import Model
-            oww_name = (os.environ.get("UNLEASH_OPENWAKEWORD_MODEL") or "hey_jarvis").strip()
+            oww_name = (os.environ.get("UNLEASH_OPENWAKEWORD_MODEL") or "hey_unleash").strip()
             try:
                 _OWW_MODEL = Model(wakeword_models=[oww_name], inference_framework="onnx")
             except Exception:
@@ -441,8 +441,8 @@ def _openwakeword_acoustic_gate(audio, wake_words: list) -> bool:
     Fast (<20ms) acoustic pre-filter before running Whisper.
     Returns True if Whisper should transcribe this clip; False to skip background chatter.
     """
-    if not any("jarvis" in str(w).lower() for w in (wake_words or [])):
-        return True  # Custom non-Jarvis wake word configured; let Whisper handle it
+    if not any("unleash" in str(w).lower() for w in (wake_words or [])):
+        return True  # Custom non-Unleash wake word configured; let Whisper handle it
     oww = _get_openwakeword_model()
     if oww is None:
         return True
@@ -490,7 +490,7 @@ def _prewarm_executive_llm() -> None:
     try:
         import requests
         from backend.core.paths import get_ollama_base_url
-        model_name = (os.environ.get("UNLEASH_EXECUTIVE_MODEL") or "jarvis-qlora:latest").strip()
+        model_name = (os.environ.get("UNLEASH_EXECUTIVE_MODEL") or "unleash-qlora:latest").strip()
         requests.post(
             f"{get_ollama_base_url()}/api/chat",
             json={"model": model_name, "messages": [], "keep_alive": "10m"},
@@ -888,7 +888,7 @@ def trigger_manual_barge_in(reason: str = "manual_api") -> Dict[str, Any]:
 
 def load_wake_words() -> list:
     """Reads configured wake words from voice_config.json."""
-    defaults = ["hey jarvis", "hi jarvis", "hello jarvis", "ok jarvis", "okay jarvis", "jarvis"]
+    defaults = ["hey unleash", "hi unleash", "hello unleash", "ok unleash", "okay unleash", "unleash"]
     try:
         if CONFIG_PATH.exists():
             with open(CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -912,9 +912,9 @@ def match_wake_word(transcribed_text: str, wake_words: Optional[list] = None) ->
         return None, ""
 
     candidates = [w.strip().lower() for w in (wake_words or load_wake_words()) if w and w.strip()]
-    # Only include phonetic spellings of 'jarvis' if 'jarvis' is actually an active wake word
-    if any("jarvis" in w for w in candidates):
-        for alias in ("hey jarvis", "jarvis", "jarvus", "jervis", "jarvish"):
+    # Only include phonetic spellings of 'unleash' if 'unleash' is actually an active wake word
+    if any("unleash" in w for w in candidates):
+        for alias in ("hey unleash", "unleash", "jarvus", "jervis", "unleashh"):
             if alias not in candidates:
                 candidates.append(alias)
     # Match multi-word wake phrases before single words so 'hey' doesn't linger in command_part
@@ -931,7 +931,7 @@ def match_wake_word(transcribed_text: str, wake_words: Optional[list] = None) ->
             if prefix and len(prefix.split()) > 2:
                 continue
             trailing = clean_words[m.end():].strip()
-            # Strip repeated wake-word echo (e.g. "hey jarvis, jarvis," -> "")
+            # Strip repeated wake-word echo (e.g. "hey unleash, unleash," -> "")
             echoes = tuple(sorted(set(candidates), key=len, reverse=True))
             changed = True
             while changed and trailing:
@@ -951,7 +951,7 @@ _BARGE_IN_STOP_KEYWORDS = ("stop", "quiet", "shut up", "pause", "never mind", "c
 
 def is_valid_barge_in_text(transcribed_text: str, wake_words: Optional[list] = None) -> tuple[bool, str]:
     """
-    Guards against acoustic speaker self-echo cutting off Jarvis's own voice:
+    Guards against acoustic speaker self-echo cutting off Unleash's own voice:
     Only interrupts active playback on explicit stop directives or addressed wake phrases.
     Returns `(should_interrupt, directive_text)`.
     """
@@ -1072,7 +1072,7 @@ def listen_for_wake_words(
 
                 # ================================================================
                 # DUPLEX BARGE-IN PROTOCOL:
-                # When Jarvis is speaking, monitor ONLY for explicit stop or wake-word
+                # When Unleash is speaking, monitor ONLY for explicit stop or wake-word
                 # commands at elevated threshold so laptop speaker echo never cuts off reply.
                 # ================================================================
                 if is_speaking():
@@ -1148,7 +1148,7 @@ def listen_for_wake_words(
                                 speak_aloud(fast_reply)
                             else:
                                 _DUPLEX_STATE = "THINKING"
-                                res = dispatch_jarvis_executive_action(directive)
+                                res = dispatch_unleash_executive_action(directive)
                                 reply = (res or {}).get("reply", "Standing by.")
                                 _DUPLEX_STATE = "SPEAKING"
                                 speak_aloud(reply)
@@ -1278,7 +1278,7 @@ def _fallback_voice_reply(text: str) -> str:
         try:
             import urllib.request
             payload = json.dumps({
-                "model": "jarvis-qlora:latest",
+                "model": "unleash-qlora:latest",
                 "messages": [
                     {"role": "system", "content": "Answer concisely in 1-2 natural spoken sentences with no markdown."},
                     {"role": "user", "content": text},
@@ -1329,7 +1329,7 @@ def dispatch_complex_background_task(text: str) -> str:
         try:
             from backend.core.agent_engine import run_agentic_react_loop
             env_agent_model = os.environ.get("UNLEASH_AGENT_MODEL", "").strip()
-            model_name = (env_agent_model or _get_active_voice_model() or "jarvis-qlora:latest").strip()
+            model_name = (env_agent_model or _get_active_voice_model() or "unleash-qlora:latest").strip()
 
             res = run_agentic_react_loop(model=model_name, user_prompt=text, max_steps=12)
             summary = ""
@@ -1387,7 +1387,7 @@ def dispatch_complex_background_task(text: str) -> str:
         finally:
             _DUPLEX_STATE = "IDLE"
 
-    threading.Thread(target=_runner, daemon=True, name="JarvisVoiceComplexTask").start()
+    threading.Thread(target=_runner, daemon=True, name="UnleashVoiceComplexTask").start()
     return "On it. Running that task in the background now."
 
 
@@ -1404,7 +1404,7 @@ def handle_wake_activation(initial_command: str, recognizer, source):
             start_brainstorm_session()
             _append_brainstorm_turn("user", text)
             try:
-                from backend.core.jarvis_executive import dispatch_brainstorm_turn
+                from backend.core.unleash_executive import dispatch_brainstorm_turn
                 b_res = dispatch_brainstorm_turn(text, history=[], model=_get_active_voice_model())
                 reply = (b_res or {}).get("reply") or "Live brainstorming mode is on. What are we looking at?"
             except Exception:
@@ -1433,7 +1433,7 @@ def handle_wake_activation(initial_command: str, recognizer, source):
 
         if not reply:
             try:
-                res = dispatch_jarvis_executive_action(text, model=_get_active_voice_model())
+                res = dispatch_unleash_executive_action(text, model=_get_active_voice_model())
                 if isinstance(res, dict) and res.get("action") == "brainstorm_start":
                     if _detect_brainstorm_enter(text):
                         start_brainstorm_session()
@@ -1511,7 +1511,7 @@ def _acquire_wakeword_os_mutex() -> bool:
     try:
         import ctypes
         kernel32 = ctypes.windll.kernel32
-        handle = kernel32.CreateMutexW(None, False, "Local\\UnleashJarvisWakeWordMutex")
+        handle = kernel32.CreateMutexW(None, False, "Local\\UnleashUnleashWakeWordMutex")
         err = kernel32.GetLastError()
         if not handle:
             return True
@@ -1554,7 +1554,7 @@ def start_native_wake_word_daemon(in_background: bool = True):
         target=listen_for_wake_words,
         kwargs={"stop_event": _STOP_EVENT},
         daemon=True,
-        name="JarvisNativeWakeWordThread"
+        name="UnleashNativeWakeWordThread"
     )
     _LISTENER_THREAD.start()
     print("[WakeWord]: Native Windows Wake Word Thread dispatched.")
@@ -1574,5 +1574,5 @@ def stop_native_wake_word_daemon():
 
 
 if __name__ == "__main__":
-    print("Testing Native Jarvis OS Wake Word Daemon. Say 'Hey Jarvis' or 'Jarvis'...")
+    print("Testing Native Unleash OS Wake Word Daemon. Say 'Hey Unleash' or 'Unleash'...")
     listen_for_wake_words()

@@ -93,9 +93,9 @@ def run_tests():
         "fallback_voice": "male"
     }
     from backend.core.voice_pilot import get_model_voice_profile
-    # Check that jarvis directory on disk resolves its configured RyanNeural
-    j_net, j_sapi = get_model_voice_profile("jarvis:latest")
-    print(f"Model 'jarvis:latest' voice profile from disk: Internet='{j_net}', Fallback='{j_sapi}'")
+    # Check that unleash directory on disk resolves its configured RyanNeural
+    j_net, j_sapi = get_model_voice_profile("unleash:latest")
+    print(f"Model 'unleash:latest' voice profile from disk: Internet='{j_net}', Fallback='{j_sapi}'")
     assert j_net == "en-GB-RyanNeural", f"Expected en-GB-RyanNeural, got {j_net}"
     
     # Check that generic model resolves global default
@@ -108,7 +108,7 @@ def run_tests():
     from backend.core.voice_pilot import AVAILABLE_INTERNET_VOICES
     for v in AVAILABLE_INTERNET_VOICES:
         v_name = v.get("name", "")
-        assert "jarvis" not in v_name.lower(), f"Trademark found in voice: {v_name}"
+        assert "unleash" not in v_name.lower(), f"Trademark found in voice: {v_name}"
         assert "friday" not in v_name.lower(), f"Trademark found in voice: {v_name}"
     print("-> PASS: All voice labels are clean and neutral!\n")
 

@@ -1,7 +1,7 @@
 """
-GUI Pilot - Phase 4: Desktop Mouse, Keyboard & GUI Automation for Jarvis AI Assistant.
+GUI Pilot - Phase 4: Desktop Mouse, Keyboard & GUI Automation for Unleash AI Assistant.
 
-Enables Jarvis to:
+Enables Unleash to:
 1. Click anywhere on desktop or within application windows (left, right, double-click).
 2. Type arbitrary Unicode text into focused desktop inputs (e.g. WhatsApp, VS Code, Notepad, Terminal).
 3. Trigger native Windows keyboard shortcuts and hotkeys (Ctrl+C, Ctrl+V, Win+D, Alt+Tab, Enter, Esc).

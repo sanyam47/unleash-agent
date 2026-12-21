@@ -197,7 +197,7 @@ def ensure_gyro_sphere_armed(start_visible: bool = False) -> bool:
             pass
 
     _, py_gui = _resolve_python_executables()
-    hud_script = PROJECT_ROOT / "backend" / "scripts" / "jarvis_desktop_hud.py"
+    hud_script = PROJECT_ROOT / "backend" / "scripts" / "unleash_desktop_hud.py"
     flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0
     arg = "--visible" if start_visible else "--hidden"
     subprocess.Popen(

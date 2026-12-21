@@ -25,8 +25,8 @@ def classify_user_action_intent(prompt: str) -> Tuple[bool, str]:
     if not clean:
         return False, "empty"
 
-    # Check for Jarvis Host Executive OS actions (takes precedence over question starters)
-    jarvis_os_patterns = (
+    # Check for Unleash Host Executive OS actions (takes precedence over question starters)
+    unleash_os_patterns = (
         r"\b(?:open|launch|start)\s+(?:the\s+|my\s+)?(whatsapp|telegram|discord|slack|teams|email|mail|sms)\s+(?:and|to|then)\s+(?:send\s+(?:a\s+)?message|message|text|mail|email)\b",
         r"\b(?:you\s+didn['’]t\s+(?:actually\s+)?(?:send\s+(?:a\s+)?message\s+(?:to\s+)?|message|text)|why\s+didn['’]t\s+you\s+(?:message|text|send)|didn['’]t\s+message)\s+([a-zA-Z0-9_\s]+?)\b",
         r"\b(?:can\s+you\s+)?(?:send\s+(?:a\s+)?message|message|text|want\s+to\s+message|wanna\s+message)\s+(?:(?:to|me)\s+)?([a-zA-Z0-9_\s]+?)\s+(?:on|via|through|using)\s+(whatsapp|telegram|discord|slack|teams|email|mail|sms)\b",
@@ -80,19 +80,19 @@ def classify_user_action_intent(prompt: str) -> Tuple[bool, str]:
         r"\b(pause\s+(?:the\s+)?(?:background\s+)?task|resume\s+(?:the\s+)?(?:background\s+)?task|cancel\s+(?:the\s+)?(?:background\s+)?task|stop\s+(?:the\s+)?(?:background\s+)?task)\b",
         r"\b(always\s+ask\s+me|ask\s+me\s+every\s*time|require\s+(?:my\s+)?approval|never\s+run\s+without\s+asking|prompt\s+me\s+before)\b"
     )
-    if any(re.search(pat, clean) for pat in jarvis_os_patterns):
-        return True, "jarvis_os_action"
+    if any(re.search(pat, clean) for pat in unleash_os_patterns):
+        return True, "unleash_os_action"
 
-    # Check for direct Jarvis conversational greetings & check-ins
+    # Check for direct Unleash conversational greetings & check-ins
     greeting_patterns = (
-        r"^(?:hey|hello|hi|he|yo|greetings|good\s+(?:morning|afternoon|evening))\s*(?:jarvis|friday|buddy|there|assistant)?[.?!]*$",
-        r"^(?:jarvis|friday)[,.]?\s*(?:hey|hello|hi|yo|are\s+you\s+there)?[.?!]*$",
-        r"^(?:what(?:'s|\s+is)?\s*up|whatsup|whatsapp|wassup)\s*(?:jarvis|friday)?[.?!]*$",
-        r"^(?:how\s+(?:are\s+you|are\s+things|is\s+it\s+going)|are\s+you\s+there|you\s+there)\s*(?:jarvis|friday)?[.?!]*$",
-        r"^(?:are\s+you\s+listening|can\s+you\s+hear\s+me|do\s+you\s+hear\s+me|you\s+listening|listening)\s*(?:jarvis|friday|to\s+me)?[.?!]*$"
+        r"^(?:hey|hello|hi|he|yo|greetings|good\s+(?:morning|afternoon|evening))\s*(?:unleash|friday|buddy|there|assistant)?[.?!]*$",
+        r"^(?:unleash|friday)[,.]?\s*(?:hey|hello|hi|yo|are\s+you\s+there)?[.?!]*$",
+        r"^(?:what(?:'s|\s+is)?\s*up|whatsup|whatsapp|wassup)\s*(?:unleash|friday)?[.?!]*$",
+        r"^(?:how\s+(?:are\s+you|are\s+things|is\s+it\s+going)|are\s+you\s+there|you\s+there)\s*(?:unleash|friday)?[.?!]*$",
+        r"^(?:are\s+you\s+listening|can\s+you\s+hear\s+me|do\s+you\s+hear\s+me|you\s+listening|listening)\s*(?:unleash|friday|to\s+me)?[.?!]*$"
     )
     if any(re.search(pat, clean) for pat in greeting_patterns):
-        return True, "jarvis_greeting"
+        return True, "unleash_greeting"
 
     # Check for Audio / Voice Output Checks ("can't hear you", "i can't hear you", "can't listen you", "not speaking")
     audio_check_patterns = (
@@ -101,23 +101,23 @@ def classify_user_action_intent(prompt: str) -> Tuple[bool, str]:
         r"\b(?:no\s+(?:sound|audio|voice)|not\s+(?:audible|speaking|saying\s+anything)|can\s+you\s+speak(?:\s+up)?|i\s+hear\s+nothing|where\s+is\s+your\s+voice|i\s+can\s+not\s+hear\s+you)\b"
     )
     if any(re.search(pat, clean) for pat in audio_check_patterns):
-        return True, "jarvis_audio_check"
+        return True, "unleash_audio_check"
 
     # Check for natural conversational dismissal
     dismissal_patterns = (
-        r"^(?:(?:thanks?|thank\s+you)(?:\s+jarvis)?(?:[,\s]+that(?:'s|\s+is)\s+all)?|that(?:'s|\s+is)\s+all|dismissed|go\s+to\s+sleep|never\s+mind|goodbye|bye\s+jarvis)[.?!]*$",
+        r"^(?:(?:thanks?|thank\s+you)(?:\s+unleash)?(?:[,\s]+that(?:'s|\s+is)\s+all)?|that(?:'s|\s+is)\s+all|dismissed|go\s+to\s+sleep|never\s+mind|goodbye|bye\s+unleash)[.?!]*$",
     )
     if any(re.search(pat, clean) for pat in dismissal_patterns):
-        return True, "jarvis_dismissal"
+        return True, "unleash_dismissal"
 
     # Emergency Voice Stop / Cancel Directives
     is_negated_stop = bool(re.search(r"\b(never|didn['’]?t|did\s+not|don['’]?t|do\s+not|haven['’]?t|have\s+not|why|who|not|without|stop\s+repeating)\b", clean))
     stop_patterns = (
-        r"^(?:(?:hey\s+)?(?:jarvis\s+)?)?(?:stop(?:\s+the\s+process|\s+everything|\s+execution|\s+it|\s+task|\s+running|\s+generation)?|cancel(?:\s+execution|\s+task|\s+the\s+process)?|abort|halt|pause\s+execution|terminate\s+task|kill\s+task|stop\s+it|shut\s+up)[.?!]*$",
+        r"^(?:(?:hey\s+)?(?:unleash\s+)?)?(?:stop(?:\s+the\s+process|\s+everything|\s+execution|\s+it|\s+task|\s+running|\s+generation)?|cancel(?:\s+execution|\s+task|\s+the\s+process)?|abort|halt|pause\s+execution|terminate\s+task|kill\s+task|stop\s+it|shut\s+up)[.?!]*$",
         r"\b(?:stop\s+the\s+process|stop\s+execution|cancel\s+execution|abort\s+mission|kill\s+task|terminate\s+process|halt\s+execution)\b"
     )
     if not is_negated_stop and any(re.search(pat, clean) for pat in stop_patterns):
-        return True, "jarvis_stop"
+        return True, "unleash_stop"
 
     # Explicit question patterns -> Conversational
     # Explicit question starters
@@ -189,7 +189,7 @@ def classify_user_action_intent_adaptive(prompt: str, is_frontier_tier: bool = F
     - Small & mid local models (<=29B / is_frontier_tier=False): keeps the full fast regex gate
       to block conversational prompts from entering expensive tool loops and steer OS actions.
     - Cloud / Frontier models (>=30B / Cloud / is_frontier_tier=True): drops brittle phrase-matching
-      regexes (no jarvis_os_action hijack) and keeps only minimal trivial chat/stop guards so the
+      regexes (no unleash_os_action hijack) and keeps only minimal trivial chat/stop guards so the
       frontier model itself decides cleanly via tools or direct text.
     """
     if not is_frontier_tier:
@@ -206,7 +206,7 @@ def classify_user_action_intent_adaptive(prompt: str, is_frontier_tier: bool = F
         r"\b(?:stop\s+the\s+process|stop\s+execution|cancel\s+execution|abort\s+mission|kill\s+task|terminate\s+process|halt\s+execution)\b",
     )
     if not is_negated_stop and any(re.search(pat, clean) for pat in stop_patterns):
-        return True, "jarvis_stop"
+        return True, "unleash_stop"
 
     # Obvious trivial greeting / 1-2 char typo fast-path (avoid wasting an agent turn on "hi" or "9")
     if len(clean) <= 2 and not re.search(r"[./\\]", clean):

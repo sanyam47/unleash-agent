@@ -374,7 +374,7 @@ class MeetingWatcher:
         try:
             from backend.core.paths import get_ollama_base_url
             req_body = json.dumps({
-                "model": (os.environ.get("UNLEASH_SUMMARY_MODEL") or "jarvis-qlora:latest").strip(),
+                "model": (os.environ.get("UNLEASH_SUMMARY_MODEL") or "unleash-qlora:latest").strip(),
                 "messages": [
                     {"role": "system", "content": sys_msg},
                     {"role": "user", "content": user_msg},

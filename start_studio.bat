@@ -60,11 +60,11 @@ for /f "tokens=5" %%a in ('netstat -aon ^| findstr :8001 ^| findstr LISTENING') 
 :: 5. Arm Floating Gyro Sphere Hotkey in Standby (Ctrl+Shift+Space to show/hide)
 where "%PYW_BIN%" >nul 2>&1
 if %errorlevel% equ 0 (
-    start /B "" "%PYW_BIN%" backend\scripts\jarvis_desktop_hud.py --hidden
+    start /B "" "%PYW_BIN%" backend\scripts\unleash_desktop_hud.py --hidden
 ) else if exist "%PYW_BIN%" (
-    start /B "" "%PYW_BIN%" backend\scripts\jarvis_desktop_hud.py --hidden
+    start /B "" "%PYW_BIN%" backend\scripts\unleash_desktop_hud.py --hidden
 ) else (
-    start /B "" "%PY_BIN%" backend\scripts\jarvis_desktop_hud.py --hidden
+    start /B "" "%PY_BIN%" backend\scripts\unleash_desktop_hud.py --hidden
 )
 
 :: 6. Launch Browser in background

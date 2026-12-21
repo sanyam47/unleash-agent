@@ -34,7 +34,7 @@ def get_ollama_chat_url() -> str:
 
 DEFAULT_MAX_STEPS = 24
 
-JARVIS_EXECUTIVE_TOOLS = {
+UNLEASH_EXECUTIVE_TOOLS = {
     "get_workstation_telemetry",
     "launch_application", "open_browser_url", "system_control",
     "send_desktop_notification", "run_host_cli", "browser_navigate",
@@ -1278,7 +1278,7 @@ def run_agentic_react_loop(
     - 'frontier' (Deliberative Frontier Mode): Plan first via update_plan, inspect/read before acting,
       edit surgically, verify via run_command, and self-correct on errors.
     - 'builder': Full-stack greenfield application scaffolding with Scout + Goal Stepper + Acceptance Gate.
-    - 'executive': High-speed 1-turn Jarvis OS shortcut (launch app, mute, time, weather).
+    - 'executive': High-speed 1-turn Unleash OS shortcut (launch app, mute, time, weather).
 
     """
 
@@ -1289,7 +1289,7 @@ def run_agentic_react_loop(
 
     p_lower = (user_prompt or "").lower().strip()
     is_trivial_os_shortcut = (
-        intent_type == "jarvis_os_action"
+        intent_type == "unleash_os_action"
         and bool(re.search(r"^(?:hey\s+|please\s+)?(?:open|launch|start|mute|unmute|volume|lock|what(?:'s|\s+is)\s+(?:the\s+)?(?:time|date|weather)|send\s+desktop\s+notification)\b", p_lower))
         and not re.search(r"\b(and|then|step\s+by\s+step|slowly|file|code|script|bug|fix|read|search|click|type|extract|summarize|inspect|find)\b", p_lower)
     )
@@ -1302,22 +1302,22 @@ def run_agentic_react_loop(
     )
     if agent_mode == "frontier":
         is_frontier_mode = True
-        is_jarvis_action = False
+        is_unleash_action = False
     elif agent_mode == "executive":
         is_frontier_mode = False
-        is_jarvis_action = True
+        is_unleash_action = True
     elif agent_mode == "builder":
         is_frontier_mode = False
-        is_jarvis_action = False
+        is_unleash_action = False
     else:
-        if is_trivial_os_shortcut or (intent_type == "jarvis_os_action" and not is_coding_task):
-            is_jarvis_action = True
+        if is_trivial_os_shortcut or (intent_type == "unleash_os_action" and not is_coding_task):
+            is_unleash_action = True
             is_frontier_mode = False
         elif is_greenfield_app:
-            is_jarvis_action = False
+            is_unleash_action = False
             is_frontier_mode = False
         else:
-            is_jarvis_action = False
+            is_unleash_action = False
             is_frontier_mode = True
 
     # Register start with Execution Controller
@@ -1426,7 +1426,7 @@ def run_agentic_react_loop(
     if agent_mode not in ("frontier", "builder", "executive") and param_profile.get("param_tier") == "compact":
         is_frontier_mode = False
         if not is_greenfield_app and not is_coding_task:
-            is_jarvis_action = True
+            is_unleash_action = True
     param_scaff = param_profile.get("scaffolding") or {}
     if temperature == 0.35 and "agent_temperature" in param_scaff:
         temperature = float(param_scaff["agent_temperature"])
@@ -1435,7 +1435,7 @@ def run_agentic_react_loop(
     if not caller_custom_steps:
         max_steps = tier_profile["max_steps"]
 
-    if is_jarvis_action and not caller_custom_steps:
+    if is_unleash_action and not caller_custom_steps:
         max_steps = 3
     elif is_frontier_mode and not caller_custom_steps:
         tier_key = tier_profile.get("tier", "lite_edge")
@@ -1492,7 +1492,7 @@ def run_agentic_react_loop(
 
     existing_files = []
 
-    if proj_dir.exists() and not is_jarvis_action:
+    if proj_dir.exists() and not is_unleash_action:
 
         for entry in os.listdir(proj_dir):
 
@@ -1526,7 +1526,7 @@ def run_agentic_react_loop(
     # Detect if user is asking to build a completely new project/application
     # CRITICAL: If resuming a saved checkpoint, NEVER treat as a brand new app and NEVER wipe existing files!
     is_resume = bool(resume_checkpoint)
-    is_new_app_creation = (not is_resume) and (not is_jarvis_action) and (not is_frontier_mode) and bool(re.search(r'\b(make|build|create|code|develop)\s+(?:a|an)\s+([a-zA-Z0-9_\-\s]{3,40})\b', user_prompt, re.IGNORECASE))
+    is_new_app_creation = (not is_resume) and (not is_unleash_action) and (not is_frontier_mode) and bool(re.search(r'\b(make|build|create|code|develop)\s+(?:a|an)\s+([a-zA-Z0-9_\-\s]{3,40})\b', user_prompt, re.IGNORECASE))
 
     # If starting a brand new project in default sandbox, reset so previous unrelated project files do not collide
     # NOTE: Never wipe an existing custom directory! Only sandbox projects if requested to build new.
@@ -1547,7 +1547,7 @@ def run_agentic_react_loop(
 
 
     toolset_mode = tier_profile.get("toolset_mode", "full")
-    if is_jarvis_action:
+    if is_unleash_action:
         # Static Prefix + Double-Tag Two-Tier ToolRAG (keeps KV-cache prefix fixed, avoids 35-tool bloat)
         from backend.core.agent_tools import get_all_tool_schemas
         from backend.core.tool_rag import retrieve_tools_two_tier, CORE_OS_HOT_TOOLS
@@ -1573,7 +1573,7 @@ def run_agentic_react_loop(
         }
         exec_schemas = [
             t for t in get_all_tool_schemas()
-            if t["name"] in JARVIS_EXECUTIVE_TOOLS
+            if t["name"] in UNLEASH_EXECUTIVE_TOOLS
             and (allow_write_exec or t["name"] not in _WRITE_EXEC_BLOCKLIST)
         ]
         rag_res = retrieve_tools_two_tier(
@@ -1682,9 +1682,9 @@ Final Answer: <clear 1-2 sentence spoken response>"""
     except Exception as e:
         print(f"[Memory Pilot] Injection notice: {e}")
 
-    if is_jarvis_action:
+    if is_unleash_action:
         from backend.core.agent_progress import set_project_progress
-        set_project_progress(clean_proj, phase="executive", headline="Jarvis OS Bridge Active", detail="Executing host executive action", step=1)
+        set_project_progress(clean_proj, phase="executive", headline="Unleash OS Bridge Active", detail="Executing host executive action", step=1)
         scout_res = {
             "is_data_app": False, "is_game": False, "is_tool": False, "is_cli": False,
             "keywords": [], "dataset_info": None, "files_plan": [], "dom_contract": {},
@@ -1764,14 +1764,14 @@ Final Answer: <clear 1-2 sentence spoken response>"""
 
 
 
-    if is_jarvis_action:
+    if is_unleash_action:
         steps: List[Dict[str, Any]] = [
             {
                 "step": 1,
-                "thought": f"Jarvis Executive: Dispatched user OS request '{user_prompt[:60]}'.",
-                "action": "jarvis_intent",
-                "args": {"intent": "jarvis_os_action", "task": user_prompt},
-                "observation": "Jarvis executive host bridge active.",
+                "thought": f"Unleash Executive: Dispatched user OS request '{user_prompt[:60]}'.",
+                "action": "unleash_intent",
+                "args": {"intent": "unleash_os_action", "task": user_prompt},
+                "observation": "Unleash executive host bridge active.",
                 "status": "success"
             }
         ]
@@ -1836,7 +1836,7 @@ Final Answer: <clear 1-2 sentence spoken response>"""
 
     is_conversational_interrupt = bool(re.search(stop_pattern, user_prompt, re.IGNORECASE))
 
-    is_build_request = bool(re.search(tool_intent_pattern, user_prompt, re.IGNORECASE)) and not is_conversational_interrupt and not is_jarvis_action and not is_frontier_mode
+    is_build_request = bool(re.search(tool_intent_pattern, user_prompt, re.IGNORECASE)) and not is_conversational_interrupt and not is_unleash_action and not is_frontier_mode
 
 
 
@@ -1886,7 +1886,7 @@ Final Answer: <clear 1-2 sentence spoken response>"""
     import shutil
 
     has_docker = bool(get_docker_desktop_executable()) or bool(shutil.which("docker"))
-    use_docker = (not is_jarvis_action) and (not is_frontier_mode) and (os.getenv("UNLEASH_DOCKER_ENABLED", "1" if has_docker else "0") == "1")
+    use_docker = (not is_unleash_action) and (not is_frontier_mode) and (os.getenv("UNLEASH_DOCKER_ENABLED", "1" if has_docker else "0") == "1")
 
     with DockerEphemeralSession(enabled=use_docker):
         self_repair_attempts = 0
@@ -1899,7 +1899,7 @@ Final Answer: <clear 1-2 sentence spoken response>"""
 
         is_compact_tier = (param_profile.get("param_tier") == "compact")
         allow_parallel_reads = is_frontier_mode and (not token_saver) and (not is_compact_tier)
-        if token_saver or is_jarvis_action:
+        if token_saver or is_unleash_action:
             hard_step_ceiling = max_steps
         elif is_compact_tier:
             hard_step_ceiling = min(20, max_steps + 3)
@@ -2477,7 +2477,7 @@ Final Answer: <clear 1-2 sentence spoken response>"""
 
 
                     obs_str = json.dumps(tool_result, indent=2)
-                    if not is_jarvis_action and not token_saver:
+                    if not is_unleash_action and not token_saver:
                         if tool_result.get("status") == "success":
                             if action in ("edit_file", "edit_project_file", "patch_project_file", "write_file", "write_project_file", "append_project_file"):
                                 ef = str((args or {}).get("file_path") or (args or {}).get("path") or (args or {}).get("filename") or "")
@@ -2540,7 +2540,7 @@ Final Answer: <clear 1-2 sentence spoken response>"""
 
 
                 # Check Milestone progress after tool execution (for software projects)
-                if not is_jarvis_action and goals:
+                if not is_unleash_action and goals:
                     from backend.core.goal_stepper import verify_milestones
                     milestone_res = verify_milestones(proj_dir, goals, current_step=step_num)
                     if milestone_res["completed_count"] > 0 or milestone_res.get("next_uncompleted"):
@@ -2600,7 +2600,7 @@ Final Answer: <clear 1-2 sentence spoken response>"""
 
             elif final_ans:
                 max_verify_prompts = 1 if is_compact_tier else 2
-                if is_frontier_mode or is_jarvis_action or (not is_build_request):
+                if is_frontier_mode or is_unleash_action or (not is_build_request):
                     if edited_since_last_cmd and (not token_saver) and verification_prompts_sent < max_verify_prompts:
                         if step_num >= max_steps:
                             _maybe_extend_step_budget("Post-edit verification gate", increment=2)
@@ -2613,7 +2613,7 @@ Final Answer: <clear 1-2 sentence spoken response>"""
                             messages.append({"role": "assistant", "content": content})
                             messages.append({"role": "user", "content": f"Observation: VERIFICATION GATE: You modified [{unverified_list}] without a passing `run_command` check afterward. Run a syntax check or test suite via `run_command` and confirm exit_code == 0 before giving your Final Answer:."})
                             continue
-                if (is_frontier_mode or is_jarvis_action) and (not token_saver):
+                if (is_frontier_mode or is_unleash_action) and (not token_saver):
                     max_plan_prompts = 2 if is_compact_tier else 3
                     if plan_gate_prompts_sent < max_plan_prompts:
                         try:
@@ -2638,11 +2638,11 @@ Final Answer: <clear 1-2 sentence spoken response>"""
                                 messages.append({"role": "assistant", "content": content})
                                 messages.append({"role": "user", "content": f"Observation: PLAN GATE: You still have {len(_incomplete)} unfinished step(s) in your plan ({preview_titles}). Do NOT give Final Answer: while work remains unexecuted. Execute the next pending step now using your tools (`write_file`, `edit_file`, `run_command`, `analyze_screen_vision`, etc.) and update your plan with `update_plan` as steps complete."})
                                 continue
-                if is_jarvis_action:
+                if is_unleash_action:
                     from backend.core.agent_progress import set_project_progress
-                    set_project_progress(clean_proj, phase="completed", headline="Jarvis Action Complete", detail="Executed OS task successfully", step=step_num+1)
+                    set_project_progress(clean_proj, phase="completed", headline="Unleash Action Complete", detail="Executed OS task successfully", step=step_num+1)
                     step_record["status"] = "completed"
-                    step_record["observation"] = "Jarvis executive action completed."
+                    step_record["observation"] = "Unleash executive action completed."
                     steps.append(step_record)
                     final_reply = final_ans
                     break
@@ -2769,8 +2769,8 @@ Final Answer: <clear 1-2 sentence spoken response>"""
             # Case D: Model concluded with prose -> Check 3-Layer Acceptance Gate before accepting
 
             else:
-                if is_jarvis_action:
-                    has_executed_tool = any(s.get("action") in JARVIS_EXECUTIVE_TOOLS for s in steps)
+                if is_unleash_action:
+                    has_executed_tool = any(s.get("action") in UNLEASH_EXECUTIVE_TOOLS for s in steps)
                     if not has_executed_tool and step_num < 3:
                         step_record["status"] = "re-prompted"
                         step_record["observation"] = "Instructed model to call executive tool rather than answering in prose."
@@ -2780,9 +2780,9 @@ Final Answer: <clear 1-2 sentence spoken response>"""
                         continue
                     else:
                         from backend.core.agent_progress import set_project_progress
-                        set_project_progress(clean_proj, phase="completed", headline="Jarvis Action Complete", detail="Completed OS action", step=step_num+1)
+                        set_project_progress(clean_proj, phase="completed", headline="Unleash Action Complete", detail="Completed OS action", step=step_num+1)
                         step_record["status"] = "completed"
-                        step_record["observation"] = "Jarvis executive action concluded."
+                        step_record["observation"] = "Unleash executive action concluded."
                         steps.append(step_record)
                         final_reply = content
                         break
@@ -2960,15 +2960,15 @@ Final Answer: <clear 1-2 sentence spoken response>"""
 
 
         if not final_reply:
-            if is_jarvis_action:
-                executed_tools = [s for s in steps if s.get("action") in JARVIS_EXECUTIVE_TOOLS]
+            if is_unleash_action:
+                executed_tools = [s for s in steps if s.get("action") in UNLEASH_EXECUTIVE_TOOLS]
                 if executed_tools:
                     last_tool = executed_tools[-1]
                     obs = last_tool.get("observation", {})
                     msg = obs.get("message") if isinstance(obs, dict) else str(obs)
-                    final_reply = msg or f"Executed Jarvis command '{last_tool.get('action')}' successfully."
+                    final_reply = msg or f"Executed Unleash command '{last_tool.get('action')}' successfully."
                 else:
-                    final_reply = "Jarvis executive command processed."
+                    final_reply = "Unleash executive command processed."
             elif is_frontier_mode:
                 try:
                     synth_msgs = list(messages) + [{
@@ -3025,7 +3025,7 @@ Final Answer: <clear 1-2 sentence spoken response>"""
 
     # ensuring the project workspace is never empty and preview never 404s.
 
-    if proj_dir.exists() and not is_jarvis_action and not is_frontier_mode:
+    if proj_dir.exists() and not is_unleash_action and not is_frontier_mode:
 
         all_texts = [final_reply] + [m.get("content", "") for m in messages if m.get("role") == "assistant"]
 

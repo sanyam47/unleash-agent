@@ -1,5 +1,5 @@
 """
-Hand Gesture OS Control Pilot for Unleash-Agent / Jarvis.
+Hand Gesture OS Control Pilot for Unleash-Agent / Unleash.
 
 Provides full hands-free workstation & creative-editing control from a standard
 laptop webcam using MediaPipe HandLandmarker (CPU-only, 0 GPU VRAM) and native

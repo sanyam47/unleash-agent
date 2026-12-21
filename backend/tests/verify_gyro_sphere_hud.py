@@ -1,9 +1,9 @@
 """
 Verification Test Suite for the Floating Gyroscopic Sphere HUD:
-1. GyroSphereRenderer orbital motion, Jarvis speech "pop", emerald Mic state, & task progress arc.
+1. GyroSphereRenderer orbital motion, Unleash speech "pop", emerald Mic state, & task progress arc.
 2. Voice Pilot real-time speech energy envelope & duplex state integration.
 3. FastAPI `/api/daemon/hud/state` contract & sub-50ms latency.
-4. Native Win32 layered window (`jarvis_desktop_hud.py`) show/hide/standby lifecycle & independent Mic state.
+4. Native Win32 layered window (`unleash_desktop_hud.py`) show/hide/standby lifecycle & independent Mic state.
 """
 
 import ctypes
@@ -23,7 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 
 def test_gyro_renderer_states_and_pop():
-    print("\n[1/5] Testing GyroSphereRenderer states, motion, and Jarvis speech pop...")
+    print("\n[1/5] Testing GyroSphereRenderer states, motion, and Unleash speech pop...")
     from backend.core.gyro_sphere_renderer import GyroSphereRenderer, SphereVisualState
 
     r = GyroSphereRenderer(size=104)
@@ -59,7 +59,7 @@ def test_gyro_renderer_states_and_pop():
         f_speak = np.array(r.render_frame(SphereVisualState(mode="SPEAKING", mic_active=True, speech_energy=0.95), dt=1 / 30.0))
     assert r._pop > max(0.45, idle_pop + 0.35), f"Expected strong speech pop spring displacement, got {r._pop:.3f}"
     assert int(f_speak[:, :, 1].sum()) > int(f_idle_1[:, :, 1].sum()), "Speaking core should bloom brighter on voice peak"
-    print(f"PASS: Rotation, emerald Mic, sapphire 70% arc ({blue_arc_pixels} px), & Jarvis pop ({r._pop:.2f}) verified.")
+    print(f"PASS: Rotation, emerald Mic, sapphire 70% arc ({blue_arc_pixels} px), & Unleash pop ({r._pop:.2f}) verified.")
 
 
 def test_voice_pilot_speech_energy():
@@ -125,9 +125,9 @@ def test_hud_state_api_endpoint():
 def test_independent_mic_and_bgra_helper():
     print("\n[4/5] Testing premultiplied BGRA conversion & Mic independence during show/hide...")
     from PIL import Image
-    from backend.scripts.jarvis_desktop_hud import (
+    from backend.scripts.unleash_desktop_hud import (
         BackendBridge,
-        JarvisFloatingHUD,
+        UnleashFloatingHUD,
         WINDOW_CLASS,
         WINDOW_TITLE,
         rgba_to_premultiplied_bgra,
@@ -141,7 +141,7 @@ def test_independent_mic_and_bgra_helper():
     assert arr[0, 0, 3] == 0, "Outer corner pixels must remain fully click-through alpha == 0"
 
     # Verify hide() leaves user's mic_active state untouched whether ON or OFF
-    hud = JarvisFloatingHUD(start_visible=False)
+    hud = UnleashFloatingHUD(start_visible=False)
     try:
         with hud.bridge._state_lock:
             hud.bridge._visual_state.mic_active = True
@@ -167,7 +167,7 @@ def test_live_win32_process_standby_and_show():
     from starlette.testclient import TestClient
     from backend.api.main import app
 
-    script = str(PROJECT_ROOT / "backend" / "scripts" / "jarvis_desktop_hud.py")
+    script = str(PROJECT_ROOT / "backend" / "scripts" / "unleash_desktop_hud.py")
     p = subprocess.Popen(
         [sys.executable, script, "--hidden"],
         stdout=subprocess.PIPE,
@@ -250,8 +250,8 @@ def test_local_stt_complex_routing_and_tray_shutdown():
         transcribe_audio_local_or_cloud,
     )
     from backend.core.app_discovery import find_best_app_match, refresh_app_cache
-    from backend.core.jarvis_executive import launch_app
-    from backend.scripts.jarvis_desktop_hud import JarvisFloatingHUD, WM_QUERYENDSESSION
+    from backend.core.unleash_executive import launch_app
+    from backend.scripts.unleash_desktop_hud import UnleashFloatingHUD, WM_QUERYENDSESSION
 
     assert _get_local_whisper_model() is not None, "Cached offline faster-whisper model should load cleanly"
 
@@ -259,11 +259,11 @@ def test_local_stt_complex_routing_and_tray_shutdown():
     assert has_human_speech(np.zeros(16000, dtype=np.float32)) is False, "Pure silence must be rejected by VAD"
 
     # Verify anchored wake matching, mid-sentence rejection, and repeated wake echo stripping
-    w, cmd = match_wake_word("Hey, Jarvis! Check my GPU temperature.")
-    assert w in ("hey jarvis", "jarvis") and "check my gpu temperature" in cmd, f"Got {(w, cmd)}"
-    w_echo, cmd_echo = match_wake_word("hey jarvis, jarvis,")
-    assert w_echo == "hey jarvis" and cmd_echo == "", f"Repeated wake echo must strip cleanly, got {(w_echo, cmd_echo)}"
-    w_mid, _ = match_wake_word("I was just talking about jarvis earlier today")
+    w, cmd = match_wake_word("Hey, Unleash! Check my GPU temperature.")
+    assert w in ("hey unleash", "unleash") and "check my gpu temperature" in cmd, f"Got {(w, cmd)}"
+    w_echo, cmd_echo = match_wake_word("hey unleash, unleash,")
+    assert w_echo == "hey unleash" and cmd_echo == "", f"Repeated wake echo must strip cleanly, got {(w_echo, cmd_echo)}"
+    w_mid, _ = match_wake_word("I was just talking about unleash earlier today")
     assert w_mid is None, f"Mid-sentence casual mention must NOT trigger wake word, got {w_mid}"
     w_fri, _ = match_wake_word("Let us grab lunch on Friday afternoon")
     assert w_fri is None, f"Non-configured word 'friday' must NOT trigger wake word, got {w_fri}"
@@ -277,19 +277,19 @@ def test_local_stt_complex_routing_and_tray_shutdown():
 
     # Verify acoustic speaker self-echo protection in barge-in
     cut_noise, _ = is_valid_barge_in_text("I don't know where there is a name.")
-    assert cut_noise is False, "Random noise / self-echo must NOT cut off Jarvis mid-sentence"
+    assert cut_noise is False, "Random noise / self-echo must NOT cut off Unleash mid-sentence"
     cut_stop, _ = is_valid_barge_in_text("stop")
     assert cut_stop is True
-    cut_wake, dir_wake = is_valid_barge_in_text("Hey Jarvis, open notepad")
+    cut_wake, dir_wake = is_valid_barge_in_text("Hey Unleash, open notepad")
     assert cut_wake is True and "open notepad" in dir_wake
 
-    # Synthesize a real 'Hey Jarvis' audio clip & verify offline faster-whisper recognizes it
+    # Synthesize a real 'Hey Unleash' audio clip & verify offline faster-whisper recognizes it
     try:
         import soundfile as sf
         import speech_recognition as sr
         from backend.core.voice_pilot import synthesize_speech
 
-        synth = synthesize_speech("Hey Jarvis, open calculator")
+        synth = synthesize_speech("Hey Unleash, open calculator")
         if synth.get("success") and synth.get("audio_path"):
             data, rate = sf.read(synth["audio_path"], dtype="float32")
             if data.ndim > 1:
@@ -307,7 +307,7 @@ def test_local_stt_complex_routing_and_tray_shutdown():
     except Exception as e:
         raise AssertionError(f"Offline wake-word end-to-end test failed: {e}")
 
-    hud = JarvisFloatingHUD(start_visible=False)
+    hud = UnleashFloatingHUD(start_visible=False)
     try:
         assert hud._tray_icon_handle, "16x16 orb HICON must be created cleanly"
         if ctypes.windll.user32.FindWindowW("Shell_TrayWnd", None):
@@ -320,7 +320,7 @@ def test_local_stt_complex_routing_and_tray_shutdown():
 
 def test_gdi_handle_leak_and_sleep_safety():
     print("\n[8/8] Testing 100-frame GDI handle leak stability (GR_GDIOBJECTS)...")
-    from backend.scripts.jarvis_desktop_hud import JarvisFloatingHUD
+    from backend.scripts.unleash_desktop_hud import UnleashFloatingHUD
 
     GR_GDIOBJECTS = 0
     ctypes.windll.kernel32.GetCurrentProcess.restype = ctypes.c_void_p
@@ -329,7 +329,7 @@ def test_gdi_handle_leak_and_sleep_safety():
     get_gui.restype = ctypes.c_uint
     hproc = ctypes.windll.kernel32.GetCurrentProcess()
 
-    hud = JarvisFloatingHUD(start_visible=False)
+    hud = UnleashFloatingHUD(start_visible=False)
     try:
         hud.show()
         # Warm up first frame

@@ -1,6 +1,6 @@
 """
 Autonomous Goal-Completion Engine & Dynamic Milestone Stepper for Unleash-Agent.
-Frontier Jarvis / Ultron Architecture:
+Frontier Unleash / Ultron Architecture:
 1. Decomposes any software task (Python backends, React apps, CLI scripts, full-stack microservices)
    into atomic, verifiable milestones tailored to the specific tech stack.
 2. Inspects workspace files across arbitrary directory structures (AST, compilation, endpoints, schemas).

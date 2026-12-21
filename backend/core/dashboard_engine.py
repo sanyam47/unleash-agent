@@ -234,7 +234,7 @@ def _resolve_dashboard_model(ollama_base_url: str, requested_model: Optional[str
         r = urllib.request.urlopen(f"{ollama_base_url}/api/tags", timeout=2.0)
         names = [m.get("name", "") for m in json.loads(r.read().decode("utf-8")).get("models", []) if m.get("name")]
         candidates = [n for n in names if not any(bad in n.lower() for bad in ("embed", "moondream", "llava", "bakllava"))]
-        preferred_order = ("qwen2.5", "mistral", "llama3.1", "llama3", "dolphin3", "gemma2", "jarvis:latest", "jarvis")
+        preferred_order = ("qwen2.5", "mistral", "llama3.1", "llama3", "dolphin3", "gemma2", "unleash:latest", "unleash")
         for pref in preferred_order:
             for n in candidates:
                 if pref in n.lower() and "qlora" not in n.lower():
@@ -243,7 +243,7 @@ def _resolve_dashboard_model(ollama_base_url: str, requested_model: Optional[str
             return candidates[0]
     except Exception:
         pass
-    return req or "jarvis-qlora:latest"
+    return req or "unleash-qlora:latest"
 
 
 def _parse_json_lenient(raw_text: str) -> Optional[Dict[str, Any]]:

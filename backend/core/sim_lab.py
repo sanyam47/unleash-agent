@@ -226,7 +226,7 @@ def build_isolated_compose_spec(sim_id: str, image: str = "python:3.11-slim") ->
     }
 
 
-def _call_local_ollama(prompt: str, model: str = "jarvis-qlora:latest", timeout_sec: float = 90.0) -> str:
+def _call_local_ollama(prompt: str, model: str = "unleash-qlora:latest", timeout_sec: float = 90.0) -> str:
     url = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/") + "/api/chat"
     payload = {
         "model": model,
@@ -465,7 +465,7 @@ def run_simulation_lab(
     goal: str,
     max_rounds: int = 5,
     max_minutes: float = 15.0,
-    model: str = "jarvis-qlora:latest",
+    model: str = "unleash-qlora:latest",
     personas: Optional[List[str]] = None,
     strict_sandbox: bool = False,
     llm_fn: Optional[Callable[[str], str]] = None,
@@ -480,7 +480,7 @@ def run_simulation_lab(
     if not ok_goal:
         return {"status": "blocked", "error": reason}
 
-    from backend.core.jarvis_executive import _resolve_available_executive_model, _resolve_timeout_for_hardware
+    from backend.core.unleash_executive import _resolve_available_executive_model, _resolve_timeout_for_hardware
     from backend.core.paths import get_ollama_base_url
 
     active_model = _resolve_available_executive_model(model, get_ollama_base_url())
@@ -675,7 +675,7 @@ def start_simulation_lab_async(
     goal: str,
     max_rounds: int = 5,
     max_minutes: float = 15.0,
-    model: str = "jarvis-qlora:latest",
+    model: str = "unleash-qlora:latest",
     personas: Optional[List[str]] = None,
     strict_sandbox: bool = False,
 ) -> Dict[str, Any]:

@@ -1,14 +1,14 @@
 // Extracted from frontend/index.html
-// Jarvis Voice & Speech Engine UI Handlers
-let jarvisWakeRecognizer = null;
+// Unleash Voice & Speech Engine UI Handlers
+let unleashWakeRecognizer = null;
 let isWakeWordListening = false;
-let jarvisWakeWords = ['hey jarvis', 'jarvis', 'hi jarvis', 'hello jarvis', 'ok jarvis', 'okay jarvis', 'he jarvis', 'friday', 'hey friday'];
-let jarvisWakeSound = true;
-let jarvisAutoSubmit = true;
-let jarvisSpeakReplies = false;
+let unleashWakeWords = ['hey unleash', 'unleash', 'hi unleash', 'hello unleash', 'ok unleash', 'okay unleash', 'he unleash', 'friday', 'hey friday'];
+let unleashWakeSound = true;
+let unleashAutoSubmit = true;
+let unleashSpeakReplies = false;
 let isProcessingCommand = false;
 
-function playJarvisWakeChime() {
+function playUnleashWakeChime() {
     try {
         const AudioContext = window.AudioContext || window.webkitAudioContext;
         if (!AudioContext) return;
@@ -79,19 +79,19 @@ async function toggleHudStartupSetting(enabled) {
     }
 }
 
-async function initJarvisVoiceUI() {
+async function initUnleashVoiceUI() {
     try {
         const res = await fetch('/api/voice/config');
         if (res.ok) {
             const data = await res.json();
             const cfg = data.config || {};
-            updateJarvisVoiceUI(cfg.mode || 'work');
+            updateUnleashVoiceUI(cfg.mode || 'work');
             const defaultWords = ['hey unleash', 'unleash'];
             const configured = (Array.isArray(cfg.wake_words) && cfg.wake_words.length > 0) ? cfg.wake_words : defaultWords;
-            jarvisWakeWords = Array.from(new Set(configured));
-            jarvisWakeSound = cfg.wake_sound !== false;
-            jarvisAutoSubmit = cfg.auto_submit_speech !== false;
-            jarvisSpeakReplies = window.jarvisSpeakReplies = cfg.auto_speak_replies !== false;
+            unleashWakeWords = Array.from(new Set(configured));
+            unleashWakeSound = cfg.wake_sound !== false;
+            unleashAutoSubmit = cfg.auto_submit_speech !== false;
+            unleashSpeakReplies = window.unleashSpeakReplies = cfg.auto_speak_replies !== false;
             
             // Populate settings modal inputs
             const wakeToggle = document.getElementById('chatWakeWordToggle');
@@ -101,9 +101,9 @@ async function initJarvisVoiceUI() {
             const speakToggle = document.getElementById('chatSpeakRepliesToggle');
             
             if (wakeToggle) wakeToggle.checked = !!cfg.wake_word_enabled;
-            if (wordsInput) wordsInput.value = jarvisWakeWords.join(', ');
-            if (soundToggle) soundToggle.checked = jarvisWakeSound;
-            if (autoSubmitToggle) autoSubmitToggle.checked = jarvisAutoSubmit;
+            if (wordsInput) wordsInput.value = unleashWakeWords.join(', ');
+            if (soundToggle) soundToggle.checked = unleashWakeSound;
+            if (autoSubmitToggle) autoSubmitToggle.checked = unleashAutoSubmit;
             
             // Discover any local custom models or extra Windows SAPI voices
             await loadAvailableVoices();
@@ -117,7 +117,7 @@ async function initJarvisVoiceUI() {
             if (fallbackVoiceSelect && cfg.default_fallback_voice) {
                 fallbackVoiceSelect.value = cfg.default_fallback_voice;
             }
-            window._jarvisSttKeysConfigured = (data.stt_status && data.stt_status.keys_configured) || {};
+            window._unleashSttKeysConfigured = (data.stt_status && data.stt_status.keys_configured) || {};
             if (sttModelSelect) {
                 sttModelSelect.value = cfg.stt_model || 'auto';
             }
@@ -170,36 +170,36 @@ function updateChatSpeechUI(enabled) {
 function initChatSpeechToggle() {
     let saved = null;
     try {
-        saved = localStorage.getItem('jarvis_chat_speech_enabled');
+        saved = localStorage.getItem('unleash_chat_speech_enabled');
     } catch(e) {}
     // Default to false so typing is completely silent unless user explicitly turns it on
     const isEnabled = saved === 'true';
-    window.jarvisChatSpeechEnabled = isEnabled;
-    window.jarvisSpeakReplies = isEnabled;
+    window.unleashChatSpeechEnabled = isEnabled;
+    window.unleashSpeakReplies = isEnabled;
     updateChatSpeechUI(isEnabled);
 }
 
 window.toggleChatSpeech = function(forcedState) {
-    const currentState = Boolean(window.jarvisChatSpeechEnabled);
+    const currentState = Boolean(window.unleashChatSpeechEnabled);
     const newState = (typeof forcedState === 'boolean') ? forcedState : !currentState;
-    window.jarvisChatSpeechEnabled = newState;
-    window.jarvisSpeakReplies = newState;
+    window.unleashChatSpeechEnabled = newState;
+    window.unleashSpeakReplies = newState;
     try {
-        localStorage.setItem('jarvis_chat_speech_enabled', newState ? 'true' : 'false');
+        localStorage.setItem('unleash_chat_speech_enabled', newState ? 'true' : 'false');
     } catch(e) {}
     updateChatSpeechUI(newState);
 };
 
 function updateWakeWordBadge(active, customText = '') {
-    const badge = document.getElementById('jarvisWakeWordBadge');
-    const txt = document.getElementById('jarvisWakeWordText');
+    const badge = document.getElementById('unleashWakeWordBadge');
+    const txt = document.getElementById('unleashWakeWordText');
     if (badge) {
         badge.style.display = 'inline-flex';
         if (active) {
             badge.style.background = 'rgba(16, 185, 129, 0.12)';
             badge.style.borderColor = 'rgba(16, 185, 129, 0.3)';
             badge.style.color = '#10b981';
-            const first = jarvisWakeWords[0] || 'Hey Jarvis';
+            const first = unleashWakeWords[0] || 'Hey Unleash';
             if (txt) txt.textContent = customText || `Wake: "${first}" (Listening)`;
         } else {
             badge.style.background = 'rgba(239, 68, 68, 0.12)';
@@ -309,7 +309,7 @@ function renderSttSettingsUI() {
     const keyBox = document.getElementById('chatSttApiKeyContainer');
     const provLabel = document.getElementById('chatSttProviderLabel');
     const badge = document.getElementById('chatSttKeyStatusBadge');
-    const keys = window._jarvisSttKeysConfigured || {};
+    const keys = window._unleashSttKeysConfigured || {};
 
     if (!provider) {
         if (keyBox) keyBox.style.display = 'none';
@@ -351,7 +351,7 @@ async function saveSttApiKeyFromSettings() {
         });
         if (res.ok) {
             const data = await res.json();
-            window._jarvisSttKeysConfigured = (data.stt_status && data.stt_status.keys_configured) || {};
+            window._unleashSttKeysConfigured = (data.stt_status && data.stt_status.keys_configured) || {};
             if (input) input.value = '';
             renderSttSettingsUI();
         }
@@ -374,7 +374,7 @@ async function clearSttApiKeyFromSettings() {
         });
         if (res.ok) {
             const data = await res.json();
-            window._jarvisSttKeysConfigured = (data.stt_status && data.stt_status.keys_configured) || {};
+            window._unleashSttKeysConfigured = (data.stt_status && data.stt_status.keys_configured) || {};
             renderSttSettingsUI();
         }
     } catch(e) {
@@ -393,15 +393,15 @@ async function saveVoiceSettings() {
     const sttModelSelect = document.getElementById('chatSttModelSelect');
 
     if (wordsInput) {
-        jarvisWakeWords = wordsInput.value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-        if (jarvisWakeWords.length === 0) jarvisWakeWords = ['hey jarvis', 'jarvis'];
+        unleashWakeWords = wordsInput.value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+        if (unleashWakeWords.length === 0) unleashWakeWords = ['hey unleash', 'unleash'];
     }
-    if (soundToggle) jarvisWakeSound = soundToggle.checked;
-    if (autoSubmitToggle) jarvisAutoSubmit = autoSubmitToggle.checked;
+    if (soundToggle) unleashWakeSound = soundToggle.checked;
+    if (autoSubmitToggle) unleashAutoSubmit = autoSubmitToggle.checked;
     if (speakToggle) {
-        jarvisSpeakReplies = window.jarvisSpeakReplies = speakToggle.checked;
-        window.jarvisChatSpeechEnabled = speakToggle.checked;
-        try { localStorage.setItem('jarvis_chat_speech_enabled', speakToggle.checked ? 'true' : 'false'); } catch(e) {}
+        unleashSpeakReplies = window.unleashSpeakReplies = speakToggle.checked;
+        window.unleashChatSpeechEnabled = speakToggle.checked;
+        try { localStorage.setItem('unleash_chat_speech_enabled', speakToggle.checked ? 'true' : 'false'); } catch(e) {}
         updateChatSpeechUI(speakToggle.checked);
     }
 
@@ -409,10 +409,10 @@ async function saveVoiceSettings() {
 
     const payload = {
         wake_word_enabled: enabled,
-        wake_words: jarvisWakeWords,
-        wake_sound: jarvisWakeSound,
-        auto_submit_speech: jarvisAutoSubmit,
-        auto_speak_replies: jarvisSpeakReplies,
+        wake_words: unleashWakeWords,
+        wake_sound: unleashWakeSound,
+        auto_submit_speech: unleashAutoSubmit,
+        auto_speak_replies: unleashSpeakReplies,
         default_internet_voice: internetVoiceSelect ? internetVoiceSelect.value : 'en-US-GuyNeural',
         default_fallback_voice: fallbackVoiceSelect ? fallbackVoiceSelect.value : 'default',
         stt_model: sttModelSelect ? sttModelSelect.value : 'auto'
@@ -427,7 +427,7 @@ async function saveVoiceSettings() {
         if (res.ok) {
             const data = await res.json();
             if (data.stt_status && data.stt_status.keys_configured) {
-                window._jarvisSttKeysConfigured = data.stt_status.keys_configured;
+                window._unleashSttKeysConfigured = data.stt_status.keys_configured;
                 renderSttSettingsUI();
             }
         }
@@ -450,47 +450,47 @@ async function toggleWakeWordListening(enable) {
     }
 }
 
-let jarvisAwaitingFollowUp = false;
-let jarvisFollowUpTimer = null;
-let jarvisSilenceTimer = null;
+let unleashAwaitingFollowUp = false;
+let unleashFollowUpTimer = null;
+let unleashSilenceTimer = null;
 
 function _cancelFollowUpListening() {
-    jarvisAwaitingFollowUp = false;
-    if (jarvisFollowUpTimer) { clearTimeout(jarvisFollowUpTimer); jarvisFollowUpTimer = null; }
-    if (jarvisSilenceTimer) { clearTimeout(jarvisSilenceTimer); jarvisSilenceTimer = null; }
+    unleashAwaitingFollowUp = false;
+    if (unleashFollowUpTimer) { clearTimeout(unleashFollowUpTimer); unleashFollowUpTimer = null; }
+    if (unleashSilenceTimer) { clearTimeout(unleashSilenceTimer); unleashSilenceTimer = null; }
     const inputArea = document.getElementById('chatInputMessage');
     if (inputArea && inputArea.placeholder && inputArea.placeholder.includes('listening... speak your command now')) {
         inputArea.placeholder = 'Type an instruction, question, or command...';
     }
-    const micBtn = document.getElementById('btnJarvisMic');
+    const micBtn = document.getElementById('btnUnleashMic');
     if (micBtn) micBtn.style.color = 'var(--text-secondary)';
     updateWakeWordBadge(isWakeWordListening);
 }
 
-window.activateJarvisConversationalWindow = function(durationMs = 20000) {
+window.activateUnleashConversationalWindow = function(durationMs = 20000) {
     if (!isWakeWordListening) {
         startWakeWordListening();
     }
-    jarvisAwaitingFollowUp = true;
+    unleashAwaitingFollowUp = true;
     updateWakeWordBadge(true, 'Voice Attentive (Hands-free)');
     const inputArea = document.getElementById('chatInputMessage');
     if (inputArea) {
         inputArea.placeholder = 'Listening... (speak hands-free)';
     }
-    const micBtn = document.getElementById('btnJarvisMic');
+    const micBtn = document.getElementById('btnUnleashMic');
     if (micBtn) micBtn.style.color = '#10b981';
 
-    clearTimeout(jarvisFollowUpTimer);
-    jarvisFollowUpTimer = setTimeout(() => {
+    clearTimeout(unleashFollowUpTimer);
+    unleashFollowUpTimer = setTimeout(() => {
         _cancelFollowUpListening();
     }, durationMs);
 };
 
-window.dismissJarvisConversation = function() {
+window.dismissUnleashConversation = function() {
     _cancelFollowUpListening();
 };
 
-function isJarvisExecutiveQuery(text) {
+function isUnleashExecutiveQuery(text) {
     if (!text) return false;
     const t = text.toLowerCase().trim();
     return (
@@ -511,11 +511,11 @@ function isJarvisExecutiveQuery(text) {
     );
 }
 
-window.showJarvisExecutiveHUD = function(title, message, durationMs = 7000) {
-    let hud = document.getElementById('jarvisExecutiveHUD');
+window.showUnleashExecutiveHUD = function(title, message, durationMs = 7000) {
+    let hud = document.getElementById('unleashExecutiveHUD');
     if (!hud) {
         hud = document.createElement('div');
-        hud.id = 'jarvisExecutiveHUD';
+        hud.id = 'unleashExecutiveHUD';
         hud.style.cssText = `
             position: fixed;
             top: 24px;
@@ -547,7 +547,7 @@ window.showJarvisExecutiveHUD = function(title, message, durationMs = 7000) {
             <div style="font-size: 0.78rem; text-transform: uppercase; font-weight: 700; letter-spacing: 0.05em; color: #38bdf8;">${title}</div>
             <div style="font-size: 0.88rem; margin-top: 4px; line-height: 1.45; color: #e2e8f0;">${message}</div>
         </div>
-        <button onclick="document.getElementById('jarvisExecutiveHUD').style.opacity='0'" style="background:none; border:none; color:#94a3b8; cursor:pointer; font-size:14px; padding:0 4px;"></button>
+        <button onclick="document.getElementById('unleashExecutiveHUD').style.opacity='0'" style="background:none; border:none; color:#94a3b8; cursor:pointer; font-size:14px; padding:0 4px;"></button>
     `;
 
     hud.style.display = 'flex';
@@ -556,21 +556,21 @@ window.showJarvisExecutiveHUD = function(title, message, durationMs = 7000) {
         hud.style.opacity = '1';
     });
 
-    clearTimeout(window._jarvisHudTimer);
-    window._jarvisHudTimer = setTimeout(() => {
+    clearTimeout(window._unleashHudTimer);
+    window._unleashHudTimer = setTimeout(() => {
         hud.style.transform = 'translateY(-20px)';
         hud.style.opacity = '0';
         setTimeout(() => { if (hud.style.opacity === '0') hud.style.display = 'none'; }, 300);
     }, durationMs);
 };
 
-window.executeConcurrentJarvisExecutive = async function(commandText) {
+window.executeConcurrentUnleashExecutive = async function(commandText) {
     if (!commandText || !commandText.trim()) return;
     const cleanCmd = commandText.trim();
-    console.log("[Jarvis Concurrent Executive]: Dispatching query:", cleanCmd);
+    console.log("[Unleash Concurrent Executive]: Dispatching query:", cleanCmd);
 
-    if (jarvisWakeSound) playJarvisWakeChime();
-    window.showJarvisExecutiveHUD("Jarvis Voice Pilot", `Processing: "${cleanCmd}"...`, 3000);
+    if (unleashWakeSound) playUnleashWakeChime();
+    window.showUnleashExecutiveHUD("Unleash Voice Pilot", `Processing: "${cleanCmd}"...`, 3000);
 
     try {
         const res = await fetch('/api/chat/executive', {
@@ -586,42 +586,42 @@ window.executeConcurrentJarvisExecutive = async function(commandText) {
         const data = await res.json();
         const reply = data.reply || "Directive executed.";
 
-        window.showJarvisExecutiveHUD("Jarvis Executive", reply, 8000);
+        window.showUnleashExecutiveHUD("Unleash Executive", reply, 8000);
     } catch (err) {
-        console.error("[Jarvis Concurrent Executive Error]:", err);
-        window.showJarvisExecutiveHUD("Jarvis Alert", `Voice query error: ${err.message}`, 4000);
+        console.error("[Unleash Concurrent Executive Error]:", err);
+        window.showUnleashExecutiveHUD("Unleash Alert", `Voice query error: ${err.message}`, 4000);
     }
 };
 
-function _executeJarvisVoiceCommand(commandText) {
+function _executeUnleashVoiceCommand(commandText) {
     if (isProcessingCommand) return;
     _cancelFollowUpListening();
 
     // Reset speech recognizer session so subsequent utterances start fresh at index 0
-    if (jarvisWakeRecognizer && isWakeWordListening) {
-        try { jarvisWakeRecognizer.stop(); } catch(e) {}
+    if (unleashWakeRecognizer && isWakeWordListening) {
+        try { unleashWakeRecognizer.stop(); } catch(e) {}
     }
 
-    // If chat is generating, handle concurrently via Jarvis Executive so active build is unhindered!
+    // If chat is generating, handle concurrently via Unleash Executive so active build is unhindered!
     if (window.isChatGenerating) {
-        window.executeConcurrentJarvisExecutive(commandText);
+        window.executeConcurrentUnleashExecutive(commandText);
         return;
     }
 
     isProcessingCommand = true;
-    window.jarvisLastPromptWasVoice = true;
+    window.unleashLastPromptWasVoice = true;
 
     const inputArea = document.getElementById('chatInputMessage');
     if (inputArea && commandText) {
         inputArea.value = commandText;
     }
 
-    const micBtn = document.getElementById('btnJarvisMic');
+    const micBtn = document.getElementById('btnUnleashMic');
     if (micBtn) micBtn.style.color = '#3b82f6';
 
     updateWakeWordBadge(true, 'Executing Voice Command...');
 
-    if (jarvisAutoSubmit && typeof window.sendChatArenaMessage === 'function') {
+    if (unleashAutoSubmit && typeof window.sendChatArenaMessage === 'function') {
         setTimeout(() => {
             window.sendChatArenaMessage();
             setTimeout(() => {
@@ -655,21 +655,21 @@ function startWakeWordListening() {
         if (toggle) toggle.checked = false;
         return;
     }
-    if (isWakeWordListening && jarvisWakeRecognizer) return;
+    if (isWakeWordListening && unleashWakeRecognizer) return;
 
     try {
-        jarvisWakeRecognizer = new SpeechRecognition();
-        jarvisWakeRecognizer.continuous = true;
-        jarvisWakeRecognizer.interimResults = true;
+        unleashWakeRecognizer = new SpeechRecognition();
+        unleashWakeRecognizer.continuous = true;
+        unleashWakeRecognizer.interimResults = true;
         // Dynamically adopt host / browser system locale (e.g. en-IN, en-US, en-GB) for native regional name recognition
-        jarvisWakeRecognizer.lang = window.jarvisSpeechLang || (navigator.language ? navigator.language : 'en-US');
+        unleashWakeRecognizer.lang = window.unleashSpeechLang || (navigator.language ? navigator.language : 'en-US');
 
-        jarvisWakeRecognizer.onstart = () => {
+        unleashWakeRecognizer.onstart = () => {
             isWakeWordListening = true;
             updateWakeWordBadge(true);
         };
 
-        jarvisWakeRecognizer.onresult = (evt) => {
+        unleashWakeRecognizer.onresult = (evt) => {
             // Extract complete full sentence transcript across all results from start of this utterance
             let finalAccumulated = '';
             let interimAccumulated = '';
@@ -689,24 +689,24 @@ function startWakeWordListening() {
             fullRawSpeech = correctSpeechPhonetics(fullRawSpeech);
             const cleanSpeech = fullRawSpeech.toLowerCase();
 
-            // 0. Filter out acoustic self-echo from Jarvis's own TTS speaker playback
-            const isJarvisSelfEcho = (
+            // 0. Filter out acoustic self-echo from Unleash's own TTS speaker playback
+            const isUnleashSelfEcho = (
                 cleanSpeech.includes("stopping all active") ||
                 cleanSpeech.includes("workstation operations halted") ||
                 cleanSpeech.includes("subroutines right away") ||
                 cleanSpeech.includes("operations were cancelled")
             );
-            if (isJarvisSelfEcho) {
-                console.log("[Jarvis Voice]: Ignoring acoustic self-echo from speakers:", cleanSpeech);
+            if (isUnleashSelfEcho) {
+                console.log("[Unleash Voice]: Ignoring acoustic self-echo from speakers:", cleanSpeech);
                 return;
             }
 
-            // 0.1 Filter out acoustic self-echo from active TTS speech transcript ONLY while Jarvis is speaking
-            if (window.jarvisIsSpeaking && window.jarvisCurrentSpeechTranscript && cleanSpeech.length > 2) {
+            // 0.1 Filter out acoustic self-echo from active TTS speech transcript ONLY while Unleash is speaking
+            if (window.unleashIsSpeaking && window.unleashCurrentSpeechTranscript && cleanSpeech.length > 2) {
                 const words = cleanSpeech.split(/\s+/).filter(w => w.length > 2);
-                const isPart = words.length > 0 && words.every(w => window.jarvisCurrentSpeechTranscript.includes(w));
-                if (isPart && !jarvisWakeWords.some(w => cleanSpeech.includes(w))) {
-                    console.log("[Jarvis Voice]: Ignoring acoustic self-echo matching TTS playback:", cleanSpeech);
+                const isPart = words.length > 0 && words.every(w => window.unleashCurrentSpeechTranscript.includes(w));
+                if (isPart && !unleashWakeWords.some(w => cleanSpeech.includes(w))) {
+                    console.log("[Unleash Voice]: Ignoring acoustic self-echo matching TTS playback:", cleanSpeech);
                     return;
                 }
             }
@@ -714,77 +714,77 @@ function startWakeWordListening() {
             // 0.2 Check for negative context or explanations (e.g. "i never told to stop", "why did you stop", "don't stop")
             const isNegatedStop = /\b(never|didn['’]?t|did\s+not|don['’]?t|do\s+not|haven['’]?t|have\s+not|why|who|not|without|stop\s+repeating)\b/i.test(cleanSpeech);
 
-            const hasExplicitWakeWord = jarvisWakeWords.some(w => cleanSpeech.includes(w));
+            const hasExplicitWakeWord = unleashWakeWords.some(w => cleanSpeech.includes(w));
 
             // Emergency Task Abort directive (require wake word unless a task/speech is actively running)
-            const isTaskHaltCmd = !isNegatedStop && (hasExplicitWakeWord || window.isChatGenerating || window.jarvisIsSpeaking) && (
+            const isTaskHaltCmd = !isNegatedStop && (hasExplicitWakeWord || window.isChatGenerating || window.unleashIsSpeaking) && (
                 /\b(abort\s+mission|terminate\s+process|stop\s+execution|cancel\s+execution|stop\s+the\s+process|cancel\s+the\s+process)\b/i.test(cleanSpeech)
             );
-            // Voice Mute directive (only mute without wake word when Jarvis is actively speaking)
-            const isVoiceMuteCmd = !isNegatedStop && (hasExplicitWakeWord || window.jarvisIsSpeaking) && (
-                /^(?:hey\s+)?(?:jarvis\s+)?(?:stop(?:\s+talking|\s+speaking|\s+audio)?|shut\s+up|quiet|silence|be\s+quiet|hush|pause)[.?!]*$/i.test(cleanSpeech)
+            // Voice Mute directive (only mute without wake word when Unleash is actively speaking)
+            const isVoiceMuteCmd = !isNegatedStop && (hasExplicitWakeWord || window.unleashIsSpeaking) && (
+                /^(?:hey\s+)?(?:unleash\s+)?(?:stop(?:\s+talking|\s+speaking|\s+audio)?|shut\s+up|quiet|silence|be\s+quiet|hush|pause)[.?!]*$/i.test(cleanSpeech)
             );
 
             if (isTaskHaltCmd) {
-                console.log("[Jarvis Voice Interrupt]: Genuine task halt directive received:", cleanSpeech);
+                console.log("[Unleash Voice Interrupt]: Genuine task halt directive received:", cleanSpeech);
                 try { fetch('/api/voice/stop', { method: 'POST' }).catch(() => {}); } catch(e) {}
-                window.jarvisIsSpeaking = false;
-                window.jarvisCurrentSpeechTranscript = '';
-                if (window._jarvisVoicePollInterval) { clearInterval(window._jarvisVoicePollInterval); window._jarvisVoicePollInterval = null; }
-                if (window._jarvisSpeechTimer) { clearTimeout(window._jarvisSpeechTimer); window._jarvisSpeechTimer = null; }
-                if (typeof window.stopAllJarvisOperations === 'function') {
-                    window.stopAllJarvisOperations('Voice interrupt: ' + cleanSpeech);
+                window.unleashIsSpeaking = false;
+                window.unleashCurrentSpeechTranscript = '';
+                if (window._unleashVoicePollInterval) { clearInterval(window._unleashVoicePollInterval); window._unleashVoicePollInterval = null; }
+                if (window._unleashSpeechTimer) { clearTimeout(window._unleashSpeechTimer); window._unleashSpeechTimer = null; }
+                if (typeof window.stopAllUnleashOperations === 'function') {
+                    window.stopAllUnleashOperations('Voice interrupt: ' + cleanSpeech);
                 }
                 return;
             }
 
             if (isVoiceMuteCmd) {
-                console.log("[Jarvis Voice Mute]: Muting active speech playback:", cleanSpeech);
+                console.log("[Unleash Voice Mute]: Muting active speech playback:", cleanSpeech);
                 try { fetch('/api/voice/stop', { method: 'POST' }).catch(() => {}); } catch(e) {}
-                window.jarvisIsSpeaking = false;
-                window.jarvisCurrentSpeechTranscript = '';
-                if (window._jarvisVoicePollInterval) { clearInterval(window._jarvisVoicePollInterval); window._jarvisVoicePollInterval = null; }
-                if (window._jarvisSpeechTimer) { clearTimeout(window._jarvisSpeechTimer); window._jarvisSpeechTimer = null; }
-                if (typeof window.dismissJarvisConversation === 'function') window.dismissJarvisConversation();
+                window.unleashIsSpeaking = false;
+                window.unleashCurrentSpeechTranscript = '';
+                if (window._unleashVoicePollInterval) { clearInterval(window._unleashVoicePollInterval); window._unleashVoicePollInterval = null; }
+                if (window._unleashSpeechTimer) { clearTimeout(window._unleashSpeechTimer); window._unleashSpeechTimer = null; }
+                if (typeof window.dismissUnleashConversation === 'function') window.dismissUnleashConversation();
                 return;
             }
 
-            // Duplex Barge-in: If Jarvis is currently speaking, ONLY an explicit wake word or genuine STOP directive can interrupt!
-            if (window.jarvisIsSpeaking) {
-                const hasWake = jarvisWakeWords.some(w => cleanSpeech.includes(w));
+            // Duplex Barge-in: If Unleash is currently speaking, ONLY an explicit wake word or genuine STOP directive can interrupt!
+            if (window.unleashIsSpeaking) {
+                const hasWake = unleashWakeWords.some(w => cleanSpeech.includes(w));
                 if (hasWake || isVoiceMuteCmd || isTaskHaltCmd) {
-                    console.log("[Jarvis Duplex Barge-in]: User interrupted speech with directive:", cleanSpeech);
+                    console.log("[Unleash Duplex Barge-in]: User interrupted speech with directive:", cleanSpeech);
                     try { fetch('/api/voice/stop', { method: 'POST' }).catch(() => {}); } catch(e) {}
-                    window.jarvisIsSpeaking = false;
-                    window.jarvisCurrentSpeechTranscript = '';
-                    if (window._jarvisVoicePollInterval) { clearInterval(window._jarvisVoicePollInterval); window._jarvisVoicePollInterval = null; }
-                    if (window._jarvisSpeechTimer) { clearTimeout(window._jarvisSpeechTimer); window._jarvisSpeechTimer = null; }
+                    window.unleashIsSpeaking = false;
+                    window.unleashCurrentSpeechTranscript = '';
+                    if (window._unleashVoicePollInterval) { clearInterval(window._unleashVoicePollInterval); window._unleashVoicePollInterval = null; }
+                    if (window._unleashSpeechTimer) { clearTimeout(window._unleashSpeechTimer); window._unleashSpeechTimer = null; }
                     if (isVoiceMuteCmd || isTaskHaltCmd) {
-                        if (typeof window.dismissJarvisConversation === 'function') window.dismissJarvisConversation();
+                        if (typeof window.dismissUnleashConversation === 'function') window.dismissUnleashConversation();
                         return;
                     }
                     let cmdAfterWake = cleanSpeech;
-                    for (const w of jarvisWakeWords) {
+                    for (const w of unleashWakeWords) {
                         cmdAfterWake = cmdAfterWake.replace(w, '').trim().replace(/^[,.:;!?-]+|[,.:;!?-]+$/g, '').trim();
                     }
                     if (cmdAfterWake.length < 2) {
-                        if (typeof window.activateJarvisConversationalWindow === 'function') {
-                            window.activateJarvisConversationalWindow(20000);
+                        if (typeof window.activateUnleashConversationalWindow === 'function') {
+                            window.activateUnleashConversationalWindow(20000);
                         }
                         return;
                     }
                 } else {
-                    // While Jarvis is speaking, ignore ambient audio or self-echo that lacks a wake word or stop directive!
+                    // While Unleash is speaking, ignore ambient audio or self-echo that lacks a wake word or stop directive!
                     return;
                 }
             }
 
             // --- CONCURRENT VOICE DIRECTIVE (Active while chat/task is generating) ---
             if (window.isChatGenerating) {
-                const isExec = isJarvisExecutiveQuery(cleanSpeech);
+                const isExec = isUnleashExecutiveQuery(cleanSpeech);
                 let hasWake = false;
                 let cmdAfterWake = cleanSpeech;
-                for (const w of jarvisWakeWords) {
+                for (const w of unleashWakeWords) {
                     const idx = cleanSpeech.indexOf(w);
                     if (idx !== -1) {
                         hasWake = true;
@@ -795,9 +795,9 @@ function startWakeWordListening() {
 
                 if (hasWake && cmdAfterWake.length > 2) {
                     const targetCmd = cmdAfterWake;
-                    clearTimeout(jarvisSilenceTimer);
-                    jarvisSilenceTimer = setTimeout(() => {
-                        window.executeConcurrentJarvisExecutive(targetCmd);
+                    clearTimeout(unleashSilenceTimer);
+                    unleashSilenceTimer = setTimeout(() => {
+                        window.executeConcurrentUnleashExecutive(targetCmd);
                     }, 1000);
                 }
                 return;
@@ -807,20 +807,20 @@ function startWakeWordListening() {
             if (isProcessingCommand) return;
 
             const inputArea = document.getElementById('chatInputMessage');
-            const micBtn = document.getElementById('btnJarvisMic');
+            const micBtn = document.getElementById('btnUnleashMic');
 
-            // --- STATE A: Jarvis is ALREADY awake and capturing follow-up ---
-            if (jarvisAwaitingFollowUp) {
-                clearTimeout(jarvisFollowUpTimer);
-                jarvisFollowUpTimer = setTimeout(() => {
+            // --- STATE A: Unleash is ALREADY awake and capturing follow-up ---
+            if (unleashAwaitingFollowUp) {
+                clearTimeout(unleashFollowUpTimer);
+                unleashFollowUpTimer = setTimeout(() => {
                     _cancelFollowUpListening();
                 }, 15000);
 
-                // Re-awaken check: If user said "Hey Jarvis" while already in follow-up mode, acknowledge & re-arm
-                const isJustWakeWord = jarvisWakeWords.some(w => cleanSpeech === w || cleanSpeech === `${w}.` || cleanSpeech === `${w}!`);
+                // Re-awaken check: If user said "Hey Unleash" while already in follow-up mode, acknowledge & re-arm
+                const isJustWakeWord = unleashWakeWords.some(w => cleanSpeech === w || cleanSpeech === `${w}.` || cleanSpeech === `${w}!`);
                 if (isJustWakeWord) {
-                    console.log("[Jarvis Voice]: Re-alerted with wake word in follow-up mode:", cleanSpeech);
-                    if (jarvisWakeSound) playJarvisWakeChime();
+                    console.log("[Unleash Voice]: Re-alerted with wake word in follow-up mode:", cleanSpeech);
+                    if (unleashWakeSound) playUnleashWakeChime();
                     if (micBtn) micBtn.style.color = '#10b981';
                     if (inputArea) {
                         inputArea.value = '';
@@ -832,7 +832,7 @@ function startWakeWordListening() {
                 }
 
                 let speechText = fullRawSpeech;
-                for (const w of jarvisWakeWords) {
+                for (const w of unleashWakeWords) {
                     const regex = new RegExp(`\\b${w}\\b`, 'gi');
                     speechText = speechText.replace(regex, '').trim().replace(/^[,.:;!?-]+|[,.:;!?-]+$/g, '').trim();
                 }
@@ -841,12 +841,12 @@ function startWakeWordListening() {
                     inputArea.value = speechText;
                 }
 
-                clearTimeout(jarvisSilenceTimer);
+                clearTimeout(unleashSilenceTimer);
                 const silenceDelay = hasFinal ? 2400 : 3500;
-                jarvisSilenceTimer = setTimeout(() => {
+                unleashSilenceTimer = setTimeout(() => {
                     const finalVal = (inputArea ? inputArea.value : '').trim();
                     if (finalVal.length > 1) {
-                        _executeJarvisVoiceCommand(finalVal);
+                        _executeUnleashVoiceCommand(finalVal);
                     }
                 }, silenceDelay);
 
@@ -857,7 +857,7 @@ function startWakeWordListening() {
             let detectedWakeWord = null;
             let commandText = fullRawSpeech;
 
-            for (const word of jarvisWakeWords) {
+            for (const word of unleashWakeWords) {
                 const idx = cleanSpeech.indexOf(word);
                 if (idx !== -1) {
                     detectedWakeWord = word;
@@ -871,24 +871,24 @@ function startWakeWordListening() {
             if (detectedWakeWord) {
                 if (commandText.length > 2) {
                     if (inputArea) inputArea.value = commandText;
-                    clearTimeout(jarvisSilenceTimer);
+                    clearTimeout(unleashSilenceTimer);
                     const silenceDelay = hasFinal ? 2200 : 3200;
-                    jarvisSilenceTimer = setTimeout(() => {
-                        _executeJarvisVoiceCommand(commandText);
+                    unleashSilenceTimer = setTimeout(() => {
+                        _executeUnleashVoiceCommand(commandText);
                     }, silenceDelay);
                 } else {
-                    // Two-stage wake: User said "Hey Jarvis" and paused
-                    if (jarvisWakeSound) playJarvisWakeChime();
+                    // Two-stage wake: User said "Hey Unleash" and paused
+                    if (unleashWakeSound) playUnleashWakeChime();
                     if (micBtn) micBtn.style.color = '#10b981';
-                    jarvisAwaitingFollowUp = true;
+                    unleashAwaitingFollowUp = true;
                     if (inputArea) {
                         inputArea.value = '';
                         inputArea.placeholder = 'Unleash is listening... speak your command now';
                         inputArea.focus();
                     }
                     updateWakeWordBadge(true, 'Voice Listening...');
-                    clearTimeout(jarvisFollowUpTimer);
-                    jarvisFollowUpTimer = setTimeout(() => {
+                    clearTimeout(unleashFollowUpTimer);
+                    unleashFollowUpTimer = setTimeout(() => {
                         _cancelFollowUpListening();
                     }, 12000);
                 }
@@ -899,7 +899,7 @@ function startWakeWordListening() {
             return;
         };
 
-        jarvisWakeRecognizer.onerror = (e) => {
+        unleashWakeRecognizer.onerror = (e) => {
             if (e.error === 'not-allowed') {
                 isWakeWordListening = false;
                 updateWakeWordBadge(false, 'Mic Blocked: Click here to Allow');
@@ -910,11 +910,11 @@ function startWakeWordListening() {
             }
         };
 
-        jarvisWakeRecognizer.onend = () => {
+        unleashWakeRecognizer.onend = () => {
             if (isWakeWordListening) {
                 setTimeout(() => {
                     if (isWakeWordListening) {
-                        try { jarvisWakeRecognizer.start(); } catch(err) {}
+                        try { unleashWakeRecognizer.start(); } catch(err) {}
                     }
                 }, 200);
             } else {
@@ -923,15 +923,15 @@ function startWakeWordListening() {
         };
 
         // Watchdog to guarantee recognizer never goes deaf or stays frozen
-        if (!window._jarvisWakeWatchdog) {
-            window._jarvisWakeWatchdog = setInterval(() => {
-                if (isWakeWordListening && jarvisWakeRecognizer) {
-                    try { jarvisWakeRecognizer.start(); } catch(e) {}
+        if (!window._unleashWakeWatchdog) {
+            window._unleashWakeWatchdog = setInterval(() => {
+                if (isWakeWordListening && unleashWakeRecognizer) {
+                    try { unleashWakeRecognizer.start(); } catch(e) {}
                 }
             }, 3000);
         }
 
-        jarvisWakeRecognizer.start();
+        unleashWakeRecognizer.start();
     } catch(e) {
         console.error('Failed to start wake word recognizer:', e);
         isWakeWordListening = false;
@@ -943,18 +943,18 @@ function stopWakeWordListening() {
     isWakeWordListening = false;
     window.isWakeWordListening = false;
     window._nativeHostMicActive = false;
-    if (window._jarvisWakeWatchdog) {
-        clearInterval(window._jarvisWakeWatchdog);
-        window._jarvisWakeWatchdog = null;
+    if (window._unleashWakeWatchdog) {
+        clearInterval(window._unleashWakeWatchdog);
+        window._unleashWakeWatchdog = null;
     }
-    if (jarvisWakeRecognizer) {
-        try { jarvisWakeRecognizer.stop(); } catch(e) {}
-        jarvisWakeRecognizer = null;
+    if (unleashWakeRecognizer) {
+        try { unleashWakeRecognizer.stop(); } catch(e) {}
+        unleashWakeRecognizer = null;
     }
     updateWakeWordBadge(false);
 }
 
-function updateJarvisVoiceUI(_mode) {
+function updateUnleashVoiceUI(_mode) {
     const settingsBadge = document.getElementById('settingsVoiceModeBadge');
     if (settingsBadge) {
         settingsBadge.textContent = 'Neural + Offline Fallback';
@@ -974,25 +974,25 @@ window.closeStandardSettings = function() {
     }
 };
 
-let jarvisSpeechRec = null;
-let jarvisMediaRec = null;
-let jarvisAudioChunks = [];
+let unleashSpeechRec = null;
+let unleashMediaRec = null;
+let unleashAudioChunks = [];
 
-async function toggleJarvisVoiceRecording() {
-    const micBtn = document.getElementById('btnJarvisMic');
+async function toggleUnleashVoiceRecording() {
+    const micBtn = document.getElementById('btnUnleashMic');
     const inputArea = document.getElementById('chatInputMessage');
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
     // If media recorder is active, stop and transcribe
-    if (jarvisMediaRec && jarvisMediaRec.state === 'recording') {
-        jarvisMediaRec.stop();
+    if (unleashMediaRec && unleashMediaRec.state === 'recording') {
+        unleashMediaRec.stop();
         if (micBtn) micBtn.style.color = 'var(--text-secondary)';
         return;
     }
 
-    if (jarvisSpeechRec) {
-        jarvisSpeechRec.stop();
-        jarvisSpeechRec = null;
+    if (unleashSpeechRec) {
+        unleashSpeechRec.stop();
+        unleashSpeechRec = null;
         if (micBtn) { micBtn.style.color = 'var(--text-secondary)'; }
         return;
     }
@@ -1000,32 +1000,32 @@ async function toggleJarvisVoiceRecording() {
     // Attempt 1: Web Speech API (Instant client-side)
     if (SpeechRecognition) {
         try {
-            jarvisSpeechRec = new SpeechRecognition();
-            jarvisSpeechRec.lang = 'en-US';
-            jarvisSpeechRec.interimResults = false;
-            jarvisSpeechRec.onstart = () => {
+            unleashSpeechRec = new SpeechRecognition();
+            unleashSpeechRec.lang = 'en-US';
+            unleashSpeechRec.interimResults = false;
+            unleashSpeechRec.onstart = () => {
                 if (micBtn) { micBtn.style.color = '#ef4444'; }
             };
-            jarvisSpeechRec.onresult = (evt) => {
+            unleashSpeechRec.onresult = (evt) => {
                 const transcript = evt.results[0][0].transcript;
                 if (inputArea) {
                     inputArea.value = (inputArea.value ? inputArea.value + ' ' : '') + transcript;
                     inputArea.focus();
                 }
-                window.jarvisLastPromptWasVoice = true;
+                window.unleashLastPromptWasVoice = true;
                 if (typeof window.sendChatArenaMessage === 'function') {
                     setTimeout(window.sendChatArenaMessage, 300);
                 }
             };
-            jarvisSpeechRec.onerror = (e) => {
+            unleashSpeechRec.onerror = (e) => {
                 console.warn('Web Speech error, activating MediaRecorder Gemini fallback:', e.error);
                 _startMediaRecorderFallback(micBtn, inputArea);
             };
-            jarvisSpeechRec.onend = () => {
-                jarvisSpeechRec = null;
+            unleashSpeechRec.onend = () => {
+                unleashSpeechRec = null;
                 if (micBtn) { micBtn.style.color = 'var(--text-secondary)'; }
             };
-            jarvisSpeechRec.start();
+            unleashSpeechRec.start();
             return;
         } catch(e) {
             console.warn('SpeechRecognition start failed, falling back:', e);
@@ -1039,14 +1039,14 @@ async function toggleJarvisVoiceRecording() {
 async function _startMediaRecorderFallback(micBtn, inputArea) {
     try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        jarvisAudioChunks = [];
-        jarvisMediaRec = new MediaRecorder(stream);
-        jarvisMediaRec.ondataavailable = (e) => { if (e.data.size > 0) jarvisAudioChunks.push(e.data); };
-        jarvisMediaRec.onstop = async () => {
+        unleashAudioChunks = [];
+        unleashMediaRec = new MediaRecorder(stream);
+        unleashMediaRec.ondataavailable = (e) => { if (e.data.size > 0) unleashAudioChunks.push(e.data); };
+        unleashMediaRec.onstop = async () => {
             stream.getTracks().forEach(t => t.stop());
             if (micBtn) micBtn.style.color = 'var(--text-secondary)';
-            if (jarvisAudioChunks.length > 0) {
-                const blob = new Blob(jarvisAudioChunks, { type: 'audio/mp3' });
+            if (unleashAudioChunks.length > 0) {
+                const blob = new Blob(unleashAudioChunks, { type: 'audio/mp3' });
                 const formData = new FormData();
                 formData.append('file', blob, 'recording.mp3');
                 if (inputArea) inputArea.placeholder = 'Transcribing voice...';
@@ -1056,7 +1056,7 @@ async function _startMediaRecorderFallback(micBtn, inputArea) {
                     if (data.text && inputArea) {
                         inputArea.value = (inputArea.value ? inputArea.value + ' ' : '') + data.text;
                         inputArea.focus();
-                        window.jarvisLastPromptWasVoice = true;
+                        window.unleashLastPromptWasVoice = true;
                         if (typeof window.sendChatArenaMessage === 'function') {
                             setTimeout(window.sendChatArenaMessage, 300);
                         }
@@ -1068,7 +1068,7 @@ async function _startMediaRecorderFallback(micBtn, inputArea) {
                 }
             }
         };
-        jarvisMediaRec.start();
+        unleashMediaRec.start();
         if (micBtn) micBtn.style.color = '#ef4444';
     } catch(err) {
         console.warn('Microphone permission blocked:', err);

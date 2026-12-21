@@ -1,5 +1,5 @@
 """
-Unleash Jarvis Phase 1 Executive Engine: Host OS & Desktop Automation
+Unleash Unleash Phase 1 Executive Engine: Host OS & Desktop Automation
 
 Empowers Unleash with real executive capability on Windows:
   1. Desktop App & Protocol Launcher (WhatsApp, Terminal, VS Code, Spotify, Calc, Settings)
@@ -710,7 +710,7 @@ def system_control(action: str, value: Optional[str] = None) -> Dict[str, Any]:
 
 def send_desktop_notification(title: str, message: str) -> Dict[str, Any]:
     """Displays a native Windows desktop alert / notification."""
-    clean_title = (title or "Unleash Jarvis").replace("'", "''")
+    clean_title = (title or "Unleash Unleash").replace("'", "''")
     clean_msg = (message or "").replace("'", "''")
 
     try:
@@ -835,7 +835,7 @@ def run_host_cli(command: str, timeout: int = 15, confirm: bool = False, cwd: Op
 def get_live_weather(location: Optional[str] = None) -> Dict[str, Any]:
     """
     Fetches real-time weather using wttr.in with sub-second response.
-    Returns rich dictionary with clean formatted text for Jarvis spoken voice.
+    Returns rich dictionary with clean formatted text for Unleash spoken voice.
     """
     import urllib.request
     import urllib.parse
@@ -876,7 +876,7 @@ def get_live_weather(location: Optional[str] = None) -> Dict[str, Any]:
 
 
 # ============================================================================
-# 6. INSTANTANEOUS JARVIS GREETING & CHECK-IN SYNTHESIZER
+# 6. INSTANTANEOUS UNLEASH GREETING & CHECK-IN SYNTHESIZER
 # ============================================================================
 
 import random
@@ -917,7 +917,7 @@ GREETING_REPLIES = [
     "Greetings. Standing by for your command."
 ]
 
-def get_jarvis_greeting_response(prompt: str) -> str:
+def get_unleash_greeting_response(prompt: str) -> str:
     """Returns an instantaneous response for greetings and check-ins."""
     clean = (prompt or "").strip().lower()
 
@@ -947,7 +947,7 @@ def get_jarvis_greeting_response(prompt: str) -> str:
 
 
 # ============================================================================
-# 7. DIRECT JARVIS EXECUTIVE ACTION DISPATCHER
+# 7. DIRECT UNLEASH EXECUTIVE ACTION DISPATCHER
 # ============================================================================
 
 _VOICE_HISTORY_LOCK = threading.Lock()
@@ -977,7 +977,7 @@ def record_voice_turn(user_text: str, assistant_reply: str, max_messages: int = 
             del _VOICE_HISTORY[:-max_messages]
 
 
-def dispatch_jarvis_executive_action(prompt: str, history: Optional[List[Dict[str, str]]] = None, allow_semantic: bool = True, model: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def dispatch_unleash_executive_action(prompt: str, history: Optional[List[Dict[str, str]]] = None, allow_semantic: bool = True, model: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """
     Universal Dynamic Executive Action Dispatcher:
     Routes executive commands directly to the neural model via dynamic semantic tool execution.
@@ -988,7 +988,7 @@ def dispatch_jarvis_executive_action(prompt: str, history: Optional[List[Dict[st
         return None
 
     effective_history = history if history is not None else get_recent_voice_history()
-    res = dispatch_semantic_executive_action(clean, history=effective_history, model=model or "jarvis-qlora:latest")
+    res = dispatch_semantic_executive_action(clean, history=effective_history, model=model or "unleash-qlora:latest")
     if isinstance(res, dict) and res.get("reply"):
         record_voice_turn(clean, res["reply"])
     return res
@@ -996,7 +996,7 @@ def dispatch_jarvis_executive_action(prompt: str, history: Optional[List[Dict[st
 
 def _get_grounding_app_candidates(prompt: str, limit: int = 5) -> List[str]:
     """Extracts up to `limit` real installed app display names relevant to words in `prompt`."""
-    tokens = [t for t in re.findall(r"[a-zA-Z0-9]{3,}", (prompt or "").lower()) if t not in {"open", "launch", "start", "run", "the", "app", "please", "can", "you", "for", "and", "hey", "jarvis"}]
+    tokens = [t for t in re.findall(r"[a-zA-Z0-9]{3,}", (prompt or "").lower()) if t not in {"open", "launch", "start", "run", "the", "app", "please", "can", "you", "for", "and", "hey", "unleash"}]
     seen = set()
     hits: List[str] = []
     # Check full phrase fragments and single tokens via dynamic app matcher
@@ -1107,11 +1107,11 @@ def _execute_fast_web_lookup(
     if not summary_reply:
         try:
             from backend.core.adaptive_tier import resolve_ollama_num_ctx
-            ctx_info = resolve_ollama_num_ctx(model or "jarvis-qlora:latest", requested_ctx=4096, ollama_url=ollama_url)
+            ctx_info = resolve_ollama_num_ctx(model or "unleash-qlora:latest", requested_ctx=4096, ollama_url=ollama_url)
             req = urllib.request.Request(
                 f"{ollama_url.rstrip('/')}/api/chat",
                 data=json.dumps({
-                    "model": model or "jarvis-qlora:latest",
+                    "model": model or "unleash-qlora:latest",
                     "messages": synth_messages,
                     "stream": False,
                     "options": {
@@ -1249,13 +1249,13 @@ def export_router_telemetry_qlora(
         out_dir = Path(BASE_DIR) / "backend" / "data" / "datasets"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    clean_fname = re.sub(r"[^\w\.-]", "_", output_filename or f"dataset_jarvis_router_qlora_{time.strftime('%Y%m%d_%H%M%S')}.jsonl")
+    clean_fname = re.sub(r"[^\w\.-]", "_", output_filename or f"dataset_unleash_router_qlora_{time.strftime('%Y%m%d_%H%M%S')}.jsonl")
     if not clean_fname.endswith(".jsonl"):
         clean_fname += ".jsonl"
     out_path = out_dir / clean_fname
 
     router_instruction = (
-        "Route the user's voice or OS request to the exact Jarvis Executive JSON schema "
+        "Route the user's voice or OS request to the exact Unleash Executive JSON schema "
         '{"action", "app", "url", "query", "command", "metric", "days_ago", "target_date", "include_details", "reply"}. '
         "Never invent facts; use recall_memory for personal notes/past sessions and web_lookup for public knowledge."
     )
@@ -1344,14 +1344,14 @@ def export_router_telemetry_qlora(
     }
 
 
-def get_jarvis_routing_modelfile_rules() -> str:
+def get_unleash_routing_modelfile_rules() -> str:
     """
-    Concise Jarvis Executive & Voice Routing Contract embedded into Persona
-    Modelfiles when Bake Jarvis Harness Rules is enabled.
+    Concise Unleash Executive & Voice Routing Contract embedded into Persona
+    Modelfiles when Bake Unleash Harness Rules is enabled.
     """
     return (
-        "### JARVIS EXECUTIVE & VOICE ROUTING CONTRACT\n"
-        "When handling Jarvis voice/OS requests (keep normal conversational chat natural unless routing an action):\n"
+        "### UNLEASH EXECUTIVE & VOICE ROUTING CONTRACT\n"
+        "When handling Unleash voice/OS requests (keep normal conversational chat natural unless routing an action):\n"
         "- recall_memory: Personal past sessions, saved ports/configs/notes, or what we discussed earlier (never guess personal facts).\n"
         "- web_lookup: General definitions, tech concepts, pricing, tutorials, or public facts from the internet.\n"
         "- open_url: Open a single website or search a site directly (e.g., search YouTube or open Google).\n"
@@ -1364,14 +1364,14 @@ def get_jarvis_routing_modelfile_rules() -> str:
     )
 
 
-def build_jarvis_qlora_routing_scenarios(
+def build_unleash_qlora_routing_scenarios(
     max_samples: int = 8,
     telemetry_path: Optional[str] = None,
     model_name: Optional[str] = None,
     since_ts: Optional[float] = None,
 ) -> List[Dict[str, str]]:
     """
-    Builds balanced Jarvis Executive routing alignment scenarios (prioritizing
+    Builds balanced Unleash Executive routing alignment scenarios (prioritizing
     real rescued routes from router_telemetry.jsonl alongside core boundary
     examples) for inclusion in Persona QLoRA datasets.
     """
@@ -1469,8 +1469,8 @@ def build_jarvis_qlora_routing_scenarios(
                             payload[k] = raw_args.get(k)
                     seen.add(prompt_text.lower())
                     telemetry_scenarios.append({
-                        "user": f"[Jarvis Executive] {prompt_text}",
-                        "thought": f"Telemetry-backed Jarvis route: classify request cleanly as '{act}'.",
+                        "user": f"[Unleash Executive] {prompt_text}",
+                        "thought": f"Telemetry-backed Unleash route: classify request cleanly as '{act}'.",
                         "assistant": json.dumps(payload, ensure_ascii=False),
                     })
         except Exception:
@@ -1478,14 +1478,14 @@ def build_jarvis_qlora_routing_scenarios(
 
     selected: List[Dict[str, str]] = []
     selected.extend(telemetry_scenarios)
-    seen_users = {s["user"].replace("[Jarvis Executive] ", "").strip().lower() for s in selected}
+    seen_users = {s["user"].replace("[Unleash Executive] ", "").strip().lower() for s in selected}
     for s in core_scenarios:
         if len(selected) >= budget:
             break
         if s["user"].strip().lower() in seen_users:
             continue
         selected.append({
-            "user": f"[Jarvis Executive] {s['user']}",
+            "user": f"[Unleash Executive] {s['user']}",
             "thought": s["thought"],
             "assistant": s["assistant"],
         })
@@ -1884,7 +1884,7 @@ def _call_executive_chat_text(
     num_predict: int = 260,
 ) -> str:
     """Unified local-first text completion helper for grounded synthesis and brainstorming."""
-    active_model = model or "jarvis-qlora:latest"
+    active_model = model or "unleash-qlora:latest"
     try:
         from backend.core.cloud_llm_client import is_cloud_model, call_cloud_llm_chat
         if is_cloud_model(active_model):
@@ -1944,7 +1944,7 @@ def _extract_temporal_filter_llm(prompt: str, model: str, ollama_url: str) -> tu
         req = urllib.request.Request(
             f"{ollama_url}/api/chat",
             data=json.dumps({
-                "model": model or "jarvis-qlora:latest",
+                "model": model or "unleash-qlora:latest",
                 "messages": [
                     {"role": "system", "content": sys_msg},
                     {"role": "user", "content": prompt},
@@ -2024,7 +2024,7 @@ def _execute_memory_recall_synthesis(
         if r in ("user", "assistant") and c:
             hist_msgs.append({"role": r, "content": c})
 
-    ctx_info = resolve_ollama_num_ctx(model or "jarvis-qlora:latest", requested_ctx=4096, ollama_url=ollama_url)
+    ctx_info = resolve_ollama_num_ctx(model or "unleash-qlora:latest", requested_ctx=4096, ollama_url=ollama_url)
     synth_msgs = [
         {
             "role": "system",
@@ -2078,7 +2078,7 @@ def schedule_event_reminders_from_text(
     from backend.core.memory_pilot import schedule_reminder
 
     url_base = ollama_url or get_ollama_base_url()
-    active_model = (model or "jarvis-qlora:latest").strip()
+    active_model = (model or "unleash-qlora:latest").strip()
     local_now = datetime.datetime.now().astimezone()
 
     schema = {
@@ -2163,7 +2163,7 @@ def handle_reminder_request_llm(
     from backend.core.memory_pilot import dismiss_reminder, list_active_reminders
 
     url_base = ollama_url or get_ollama_base_url()
-    active_model = (model or "jarvis-qlora:latest").strip()
+    active_model = (model or "unleash-qlora:latest").strip()
     active_list = list_active_reminders(include_dismissed=True)
     active_brief = [
         {
@@ -2560,7 +2560,7 @@ def _execute_parsed_executive_action(
 
 def _resolve_available_executive_model(requested_model: Optional[str], ollama_url: str) -> str:
     """Returns requested_model if installed in Ollama (or cloud), else falls back to first installed local model."""
-    target = (requested_model or "jarvis-qlora:latest").strip()
+    target = (requested_model or "unleash-qlora:latest").strip()
     try:
         from backend.core.cloud_llm_client import is_cloud_model
         if is_cloud_model(target):
@@ -2586,7 +2586,7 @@ def _resolve_available_executive_model(requested_model: Optional[str], ollama_ur
 def dispatch_semantic_executive_action(
     prompt: str,
     history: Optional[List[Dict[str, str]]] = None,
-    model: str = "jarvis-qlora:latest"
+    model: str = "unleash-qlora:latest"
 ) -> Optional[Dict[str, Any]]:
     """
     Parameter-Adaptive Semantic Executive Gateway:
@@ -2668,7 +2668,7 @@ def dispatch_semantic_executive_action(
         last_alert = get_latest_proactive_alert(max_age_sec=90.0)
         if last_alert:
             proactive_advisory_context = (
-                f"\n[Active Ambient Advisory]: Jarvis proactively interrupted the user {last_alert['age_seconds']}s ago with: "
+                f"\n[Active Ambient Advisory]: Unleash proactively interrupted the user {last_alert['age_seconds']}s ago with: "
                 f"\"{last_alert['message']}\" (Category: {last_alert['category']})\n"
                 "CRITICAL CONTINUITY DIRECTIVE: The user's input may be a direct follow-up or response to your advisory! "
                 "If user says 'yes', 'inspect it', 'what is it', 'check it', 'close it', 'terminate it', or refers to what you warned them about, "
@@ -2693,7 +2693,7 @@ def dispatch_semantic_executive_action(
         )
 
     system_instruction = (
-        "You are Unleash, an autonomous local AI executive OS pilot operating directly on this Windows workstation. If the user addresses you by a wake word (like 'jarvis') or asks about it, they mean YOU—never the fictional Marvel/MCU character.\n"
+        "You are Unleash, an autonomous local AI executive OS pilot operating directly on this Windows workstation. If the user addresses you by a wake word (like 'unleash') or asks about it, they mean YOU—never the fictional Marvel/MCU character.\n"
         f"Live Real-Time Clock: {now_clock_str}\n"
         f"{user_habit_context}"
         f"{live_ambient_narrative}"
@@ -2946,7 +2946,7 @@ def _parse_recall_hook_payload(raw_spec: str, fallback_query: str) -> Dict[str, 
 def dispatch_brainstorm_turn(
     prompt: str,
     history: Optional[List[Dict[str, str]]] = None,
-    model: str = "jarvis-qlora:latest",
+    model: str = "unleash-qlora:latest",
 ) -> Dict[str, Any]:
     """
     Continuous Pair-Programming / Brainstorming Turn Dispatcher (Zero-Hardcoding, Model-Weight Dynamic):
@@ -2971,7 +2971,7 @@ def dispatch_brainstorm_turn(
     from backend.core.adaptive_tier import get_model_parameter_profile, resolve_ollama_num_ctx
 
     ollama_url = get_ollama_base_url()
-    active_model = model or "jarvis-qlora:latest"
+    active_model = model or "unleash-qlora:latest"
     param_profile = get_model_parameter_profile(active_model, ollama_url=ollama_url)
     param_tier = param_profile.get("param_tier", "compact")
     ctx_info = resolve_ollama_num_ctx(active_model, requested_ctx=8192 if param_tier != "compact" else 4096, ollama_url=ollama_url)

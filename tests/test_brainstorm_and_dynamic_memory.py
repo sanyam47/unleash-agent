@@ -21,7 +21,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from backend.core import memory_pilot
 from backend.core import agent_tools
-from backend.core import jarvis_executive
+from backend.core import unleash_executive
 from backend.core import wake_word_listener
 from backend.core import fast_path_router
 from backend.core import tool_rag
@@ -140,7 +140,7 @@ class TestBrainstormAndDynamicMemory(unittest.TestCase):
             mock_resp = mock_open.return_value.__enter__.return_value
             mock_resp.read.return_value = json.dumps({"message": {"content": wrong_json}}).encode("utf-8")
 
-            res = jarvis_executive.dispatch_semantic_executive_action("what did we discuss parso?", model="jarvis-qlora:latest")
+            res = unleash_executive.dispatch_semantic_executive_action("what did we discuss parso?", model="unleash-qlora:latest")
 
         self.assertIsNotNone(res)
         self.assertEqual(res["action"], "recall_memory")
@@ -175,9 +175,9 @@ class TestBrainstormAndDynamicMemory(unittest.TestCase):
         with (
             patch("backend.core.adaptive_tier.get_model_parameter_profile", return_value=fake_balanced),
             patch("backend.core.adaptive_tier.resolve_ollama_num_ctx", return_value={"allocated_ctx": 8192}),
-            patch("backend.core.jarvis_executive._call_executive_chat_text", side_effect=_fake_recall_chat),
+            patch("backend.core.unleash_executive._call_executive_chat_text", side_effect=_fake_recall_chat),
         ):
-            res = jarvis_executive.dispatch_brainstorm_turn(
+            res = unleash_executive.dispatch_brainstorm_turn(
                 "remember what we fixed yesterday?",
                 history=[{"role": "user", "content": "let's debug the window layer"}],
                 model="qwen2.5-coder:7b",
@@ -201,11 +201,11 @@ class TestBrainstormAndDynamicMemory(unittest.TestCase):
         with (
             patch("backend.core.adaptive_tier.get_model_parameter_profile", return_value=fake_balanced),
             patch("backend.core.adaptive_tier.resolve_ollama_num_ctx", return_value={"allocated_ctx": 8192}),
-            patch("backend.core.jarvis_executive._call_executive_chat_text", side_effect=_fake_screen_chat),
+            patch("backend.core.unleash_executive._call_executive_chat_text", side_effect=_fake_screen_chat),
             patch("backend.core.visual_inspector.inspect_screen_on_demand", return_value={"reply": "VS Code showing TypeError on line 42"}),
             patch("backend.core.desktop_perception.get_ambient_desktop_context", return_value={"narrative": "VS Code active"}),
         ):
-            res_scr = jarvis_executive.dispatch_brainstorm_turn(
+            res_scr = unleash_executive.dispatch_brainstorm_turn(
                 "see this bug, what could be the problem?",
                 history=[],
                 model="qwen2.5-coder:7b",
@@ -274,9 +274,9 @@ class TestBrainstormAndDynamicMemory(unittest.TestCase):
             patch("backend.core.wake_word_listener.speak_aloud"),
             patch("backend.core.wake_word_listener.is_speaking", return_value=False),
             patch("backend.core.tool_rag.match_semantic_intent", return_value=None),
-            patch("backend.core.jarvis_executive.dispatch_brainstorm_turn", return_value={"status": "success", "action": "brainstorm_end", "reply": "Saved and wrapping up."}),
+            patch("backend.core.unleash_executive.dispatch_brainstorm_turn", return_value={"status": "success", "action": "brainstorm_end", "reply": "Saved and wrapping up."}),
         ):
-            next_st = wake_word_listener._handle_brainstorm_utterance("all done thanks", ["jarvis"])
+            next_st = wake_word_listener._handle_brainstorm_utterance("all done thanks", ["unleash"])
         self.assertEqual(next_st, "IDLE")
         self.assertFalse(wake_word_listener._BRAINSTORM_ACTIVE)
         self.assertEqual(len(wake_word_listener._BRAINSTORM_HISTORY), 0)
@@ -302,18 +302,18 @@ class TestBrainstormAndDynamicMemory(unittest.TestCase):
             td_path = Path(td)
             tel_path = td_path / "router_telemetry.jsonl"
             rows = [
-                {"ts": "2026-12-01T10:00:00", "action": "recall_memory", "model": "jarvis-qlora:latest", "status": "success", "fallback_used": "harness_memory_pull", "prompt": "what did we fix yesterday"},
-                {"ts": "2026-12-01T10:01:00", "action": "web_lookup", "model": "jarvis-qlora:latest", "status": "success", "fallback_used": None, "prompt": "what is AWS"},
+                {"ts": "2026-12-01T10:00:00", "action": "recall_memory", "model": "unleash-qlora:latest", "status": "success", "fallback_used": "harness_memory_pull", "prompt": "what did we fix yesterday"},
+                {"ts": "2026-12-01T10:01:00", "action": "web_lookup", "model": "unleash-qlora:latest", "status": "success", "fallback_used": None, "prompt": "what is AWS"},
             ]
             tel_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
             with patch("backend.core.synthetic_studio.DATASETS_DIR", td_path):
-                res_only = jarvis_executive.export_router_telemetry_qlora(
+                res_only = unleash_executive.export_router_telemetry_qlora(
                     output_filename="rescued_only.jsonl",
                     rescued_only=True,
                     telemetry_path=str(tel_path),
                 )
-                all_res = jarvis_executive.export_router_telemetry_qlora(
+                all_res = unleash_executive.export_router_telemetry_qlora(
                     output_filename="all_routes.jsonl",
                     rescued_only=False,
                     telemetry_path=str(tel_path),
@@ -331,7 +331,7 @@ class TestBrainstormAndDynamicMemory(unittest.TestCase):
                 return {"status": "success", "reply": "Prepared resume email draft."}
 
             with (
-                patch.dict(os.environ, {"UNLEASH_AGENT_MODEL": "jarvis-qlora:latest"}),
+                patch.dict(os.environ, {"UNLEASH_AGENT_MODEL": "unleash-qlora:latest"}),
                 patch("backend.core.agent_engine.run_agentic_react_loop", side_effect=fake_react),
                 patch("backend.core.wake_word_listener.speak_aloud"),
                 patch.object(wake_word_listener, "_BRAINSTORM_ACTIVE", True),
@@ -342,7 +342,7 @@ class TestBrainstormAndDynamicMemory(unittest.TestCase):
                 while time.monotonic() < deadline and not any("Prepared resume email draft." in h["content"] for h in wake_word_listener._BRAINSTORM_HISTORY):
                     time.sleep(0.05)
             self.assertIn("background", ack.lower())
-            self.assertEqual(captured.get("model"), "jarvis-qlora:latest")
+            self.assertEqual(captured.get("model"), "unleash-qlora:latest")
             self.assertEqual(captured.get("max_steps"), 12)
             self.assertTrue(any("Prepared resume email draft." in h["content"] for h in wake_word_listener._BRAINSTORM_HISTORY))
 

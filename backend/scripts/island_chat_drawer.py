@@ -215,7 +215,7 @@ class IslandChatDrawer:
                 prompt_to_send = f"{text}\n\n[Attached file path: {self._attached_file}]"
             self._messages.append({"role": "user", "content": prompt_to_send})
             payload = {
-                "model": "jarvis-qlora:latest",
+                "model": "unleash-qlora:latest",
                 "messages": self._messages[-8:],
                 "use_rag": False,
                 "use_vector_kv": bool(self._has_ingested_docs),

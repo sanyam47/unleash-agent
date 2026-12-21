@@ -242,7 +242,7 @@ def get_live_system_telemetry_endpoint():
 
 
 @router.post("/executive")
-def execute_jarvis_executive(req: ExecutiveRequest):
+def execute_unleash_executive(req: ExecutiveRequest):
     """
     Sub-second concurrent executive endpoint for live voice commands:
     Weather, hardware diagnostics, thermals, battery, active task audits, time, volume, emergency stops.
@@ -251,9 +251,9 @@ def execute_jarvis_executive(req: ExecutiveRequest):
     import re
     import threading
     from backend.core.intent_gate import classify_user_action_intent, normalize_voice_phonetics
-    from backend.core.jarvis_executive import (
-        dispatch_jarvis_executive_action,
-        get_jarvis_greeting_response,
+    from backend.core.unleash_executive import (
+        dispatch_unleash_executive_action,
+        get_unleash_greeting_response,
         get_live_weather
     )
     from backend.core.voice_pilot import speak_aloud, load_voice_config
@@ -271,7 +271,7 @@ def execute_jarvis_executive(req: ExecutiveRequest):
             threading.Thread(target=speak_aloud, args=(text,), daemon=True).start()
 
     # 1. Stop directive
-    if intent_type == "jarvis_stop":
+    if intent_type == "unleash_stop":
         from backend.core.task_daemon import list_active_tasks, cancel_task
         active_tasks = [t for t in list_active_tasks() if t.get('status') in ('running', 'queued')]
         cancelled_count = 0
@@ -295,7 +295,7 @@ def execute_jarvis_executive(req: ExecutiveRequest):
         if fast_res is not None:
             reply = fast_res.get("reply", "Action executed.")
             try:
-                from backend.core.jarvis_executive import record_voice_turn
+                from backend.core.unleash_executive import record_voice_turn
                 record_voice_turn(clean_cmd, reply)
             except Exception:
                 pass
@@ -312,13 +312,13 @@ def execute_jarvis_executive(req: ExecutiveRequest):
         print(f"[Executive Fast-Path Notice]: {e}")
 
     # 2. Greeting / Auditory check
-    if intent_type == "jarvis_greeting":
-        reply = get_jarvis_greeting_response(clean_cmd)
+    if intent_type == "unleash_greeting":
+        reply = get_unleash_greeting_response(clean_cmd)
         _speak_bg(reply)
         return {"status": "success", "reply": reply, "action": "greeting"}
 
     # 2.5 Audio output diagnostics check
-    if intent_type == "jarvis_audio_check":
+    if intent_type == "unleash_audio_check":
         reply = (
             "Testing audio transmission now. Vocal synthesizer is transmitting aloud through the host sound device. "
             "If you cannot hear this, please verify your Windows volume or ensure the browser tab is unmuted."
@@ -327,14 +327,14 @@ def execute_jarvis_executive(req: ExecutiveRequest):
         return {"status": "success", "reply": reply, "action": "audio_diagnostic"}
 
     # 3. Dismissal
-    if intent_type == "jarvis_dismissal":
+    if intent_type == "unleash_dismissal":
         reply = "Acknowledged. Standing by."
         _speak_bg(reply)
         return {"status": "success", "reply": reply, "action": "dismissal"}
 
     # 4. OS action / Weather / Thermals / Battery / Time / App launch
-    if intent_type == "jarvis_os_action":
-        res = dispatch_jarvis_executive_action(clean_cmd)
+    if intent_type == "unleash_os_action":
+        res = dispatch_unleash_executive_action(clean_cmd)
         if res and res.get("reply"):
             reply = res["reply"]
             _speak_bg(reply)
@@ -501,7 +501,7 @@ def send_chat_message(req: ChatRequest):
     allow_speech = bool(getattr(req, "is_voice", False) or getattr(req, "speak_reply", False))
 
     # Emergency Voice Stop / Cancellation (<10ms Subroutine Halt)
-    if intent_type_quick == "jarvis_stop":
+    if intent_type_quick == "unleash_stop":
         from backend.core.task_daemon import list_active_tasks, cancel_task
         active_tasks = [t for t in list_active_tasks() if t.get('status') in ('running', 'queued')]
         cancelled_count = 0
@@ -579,7 +579,7 @@ def send_chat_message(req: ChatRequest):
     # Zero-Prefill Vector-KV Unified Routing:
     # - Path A (Direct K,V Injection): when user selects a PyTorch/Vector-KV model (e.g. 'vector-kv:direct' or 'hf:...'),
     #   or when Ollama is offline while Vector-KV Pill is ON.
-    # - Path B (Universal Model Bridge): for ANY local Ollama/GGUF/persona/Cloud model (e.g. dolphin3:latest, jarvis-qlora),
+    # - Path B (Universal Model Bridge): for ANY local Ollama/GGUF/persona/Cloud model (e.g. dolphin3:latest, unleash-qlora),
     #   retrieves Vector-KV slots in ~40ms and feeds them to the user's selected model while preserving Agentic tools.
     vkv_bridge_res: Optional[Dict[str, Any]] = None
     _vkv_requested = bool(getattr(req, "use_vector_kv", False))
@@ -653,7 +653,7 @@ def send_chat_message(req: ChatRequest):
             except Exception as v_err:
                 print(f"[Vector-KV Bridge Notice]: {v_err}")
 
-    # High-Speed Jarvis OS & Host Hardware Diagnostics (<50ms Direct Execution)
+    # High-Speed Unleash OS & Host Hardware Diagnostics (<50ms Direct Execution)
     history_dicts = [{"role": m.role, "content": m.content} for m in req.messages[:-1]]
 
     from backend.core.cloud_llm_client import is_cloud_model
@@ -765,7 +765,7 @@ def send_chat_message(req: ChatRequest):
 
     is_custom_baked_persona = (
         clean_req_model in known_personas
-        or any(k in clean_req_model for k in ("jarvis", "persona", "custom-agent", "stark", "qlora", "my-custom"))
+        or any(k in clean_req_model for k in ("unleash", "persona", "custom-agent", "stark", "qlora", "my-custom"))
     )
 
     if not is_actionable:
@@ -1019,10 +1019,10 @@ def send_chat_message(req: ChatRequest):
             should_execute_agentic = True
         else:
             print(f"[Intent Gate]: Non-actionable inquiry detected ('{latest_prompt[:50]}'). Fast-routing directly to conversational chat without workspace overhead.")
-    elif is_actionable and intent_type == "jarvis_os_action" and not re.search(
+    elif is_actionable and intent_type == "unleash_os_action" and not re.search(
         r"\b(?:chat\s*gpt|gpt|gemini|claude)\s+said\b", latest_prompt, re.IGNORECASE
     ):
-        # Jarvis OS Executive Actions: seamlessly execute host tools (launch app, telemetry, volume, browser)
+        # Unleash OS Executive Actions: seamlessly execute host tools (launch app, telemetry, volume, browser)
         # without forcing the user to manually flip on the heavy multi-file coding agent mode.
         should_execute_agentic = True
 
@@ -1091,7 +1091,7 @@ def send_chat_message(req: ChatRequest):
                 re.search(r"\b(make|build|create|develop|generate)\s+(?:a|an)\s+(?:full[- ]?stack\s+)?(?:web\s*app|website|web\s*page|dashboard|landing\s*page|portfolio|calculator\s+app|todo\s+app|game|snake|tetris|chess|clone)\b", latest_prompt, re.IGNORECASE)
             )
             use_swarm_mode = (
-                intent_type != "jarvis_os_action" and (
+                intent_type != "unleash_os_action" and (
                     req.use_swarm is True
                     or bool(re.search(r'\b(swarm|multi-agent|pair-program)\b', latest_prompt, re.IGNORECASE))
                     or (is_greenfield_app and req.use_swarm is not False)

@@ -5,7 +5,7 @@ Provides human-like discernment before touching external networks or executing p
 1. Typosquatting & Unverified Package Inspection (PyPI, NPM).
 2. Malicious Command & Obfuscation Heuristics (Base64 payloads, curl | bash, eval).
 3. Suspicious Host & Network Egress Detection (Raw IPs, untrusted script sources).
-4. Conversational Warning Generation: Gives Jarvis clear reasons to pause and consult the user.
+4. Conversational Warning Generation: Gives Unleash clear reasons to pause and consult the user.
 """
 
 import re

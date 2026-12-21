@@ -1,7 +1,7 @@
 """
-Vision Pilot - Phase 3: Multi-Modal Vision & Screen Perception for Jarvis AI Assistant.
+Vision Pilot - Phase 3: Multi-Modal Vision & Screen Perception for Unleash AI Assistant.
 
-Enables Jarvis to:
+Enables Unleash to:
 1. Capture high-resolution desktop and application screenshots (Win32 GDI / PIL / DirectX).
 2. Perceive active open GUI application windows and their titles in <10ms (WinSta0 Win32 Enum).
 3. Focus / bring windows to the foreground via native SwitchToThisWindow and SetForegroundWindow.

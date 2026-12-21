@@ -188,15 +188,15 @@ def synthesize_persona_training_dataset(
                 "assistant": f"Analyzing metrics for {dom}{salutation}. Pipeline throughput is nominal and awaiting dispatch."
             })
 
-    # Optional balanced ~20-25% slice of Jarvis Executive routing + telemetry examples
+    # Optional balanced ~20-25% slice of Unleash Executive routing + telemetry examples
     final_scenarios = list(expanded_scenarios[:max(target_samples, len(scenarios))])
     harness_scenarios: List[Dict[str, str]] = []
     if bake_harness_rules:
         try:
-            from backend.core.jarvis_executive import build_jarvis_qlora_routing_scenarios
+            from backend.core.unleash_executive import build_unleash_qlora_routing_scenarios
             # ~20-25% of total combined samples regardless of whether domains padded expanded_scenarios
             harness_budget = max(2, min(10, round(len(final_scenarios) * 0.30)))
-            harness_scenarios = build_jarvis_qlora_routing_scenarios(
+            harness_scenarios = build_unleash_qlora_routing_scenarios(
                 max_samples=harness_budget,
                 model_name=model_name,
                 since_ts=telemetry_since_ts,
@@ -234,7 +234,7 @@ def synthesize_persona_training_dataset(
         "format": "ShareGPT / Unsloth QLoRA Format",
         "message": (
             f"Dynamically synthesized {len(samples)} reasoning pairs for {agent_name} "
-            f"({len(harness_scenarios)} Jarvis harness routing pairs included)."
+            f"({len(harness_scenarios)} Unleash harness routing pairs included)."
             if harness_scenarios
             else f"Dynamically synthesized {len(samples)} reasoning pairs for {agent_name} based on user configuration."
         ),

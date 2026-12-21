@@ -157,7 +157,7 @@ def test_api_cloud_quota():
 def test_api_persona_package_cloud_training():
     print_step(4, "Testing API POST /api/llm/persona/package_cloud_training")
     payload = {
-        "agent_name": "Jarvis Cloud Prime",
+        "agent_name": "Unleash Cloud Prime",
         "role_mandate": "Executive Tactical Operations Orchestrator",
         "specialist_domains": ["Cyber Defense", "Infrastructure Automation"],
         "user_addressing": "Sir",
@@ -188,7 +188,7 @@ def test_api_persona_package_cloud_training():
         print(f"Package response: {json.dumps(data, indent=2)}")
 
         assert data.get("status") == "packaged"
-        assert data.get("agent_name") == "Jarvis Cloud Prime"
+        assert data.get("agent_name") == "Unleash Cloud Prime"
         assert "download_url" in data
         assert data.get("sample_count", 0) >= 25
         assert len(data.get("accelerators_supported", [])) >= 2
@@ -199,7 +199,7 @@ def test_api_persona_package_cloud_training():
 
 def test_api_download_cloud_bundle(package_data):
     print_step(5, "Testing API GET /api/llm/persona/download_cloud_bundle/{agent_name}")
-    agent_tag = package_data.get("clean_tag", "jarvis-cloud-prime")
+    agent_tag = package_data.get("clean_tag", "unleash-cloud-prime")
     download_url = f"{BASE_URL}/api/llm/persona/download_cloud_bundle/{agent_tag}"
     print(f"Downloading from: {download_url}")
 
@@ -223,7 +223,7 @@ def test_api_download_cloud_bundle(package_data):
 def test_api_kaggle_launch_endpoint():
     print_step(6, "Testing API POST /api/llm/persona/kaggle_launch (Credential Guard)")
     payload = {
-        "agent_name": "Jarvis Cloud Prime",
+        "agent_name": "Unleash Cloud Prime",
         "role_mandate": "Executive Tactical Operations Orchestrator",
         "specialist_domains": ["Cyber Defense"],
         "user_addressing": "Sir",

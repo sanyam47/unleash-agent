@@ -1,5 +1,5 @@
 """
-Voice API Router for Jarvis Voice & Speech Engine.
+Voice API Router for Unleash Voice & Speech Engine.
 Endpoints for voice mode switching (Work vs Cinema), speech synthesis, and audio transcription.
 """
 
@@ -285,7 +285,7 @@ def generate_speech(req: SpeakRequest):
     return FileResponse(
         path=synth["audio_path"],
         media_type=media_type,
-        filename=f"jarvis_speech.{synth.get('format', 'mp3')}"
+        filename=f"unleash_speech.{synth.get('format', 'mp3')}"
     )
 
 
@@ -333,7 +333,7 @@ def toggle_voice_brainstorm():
 @router.get("/telemetry/bake-status")
 def get_telemetry_bake_status(model: str = "", threshold: int = 50):
     """Returns per-model QLoRA telemetry bake readiness (<=8B local models only) & saved persona presence."""
-    from backend.core.jarvis_executive import get_model_telemetry_bake_status
+    from backend.core.unleash_executive import get_model_telemetry_bake_status
     return get_model_telemetry_bake_status(model_name=model, threshold=threshold)
 
 
@@ -345,7 +345,7 @@ def export_voice_router_qlora_dataset(
     mark_baked: bool = False,
 ):
     """Exports logged router_telemetry.jsonl routes (especially harness rescues) into a QLoRA JSONL dataset."""
-    from backend.core.jarvis_executive import export_router_telemetry_qlora, mark_model_telemetry_baked
+    from backend.core.unleash_executive import export_router_telemetry_qlora, mark_model_telemetry_baked
     res = export_router_telemetry_qlora(
         output_filename=filename,
         rescued_only=rescued_only,

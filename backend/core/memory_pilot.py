@@ -1,5 +1,5 @@
 """
-Memory Pilot - Phase 6: Advanced Cognitive Knowledge Graph (The Brain of Jarvis).
+Memory Pilot - Phase 6: Advanced Cognitive Knowledge Graph (The Brain of Unleash).
 
 Implements Hollywood 10/10 Cognitive Memory:
 1. Semantic Knowledge Graph: Entities and multi-hop relationships with NetworkX.
@@ -7,7 +7,7 @@ Implements Hollywood 10/10 Cognitive Memory:
 3. Multi-Hop Graph Traversal: In-memory DiGraph reasoning over 2-4 relational hops (User -> Friend -> Company -> Project).
 4. Autonomous "Sleep Cycle" Consolidation: Background reflection, deduplication, conflict superseding, and habit synthesis.
 5. Hybrid Retrieval: Entity recognition + Multi-hop graph expansion + Dense semantic cosine + FTS5 BM25 + Procedural habits.
-6. Sub-millisecond context auto-injection (<jarvis_memory>) for Jarvis system prompt.
+6. Sub-millisecond context auto-injection (<unleash_memory>) for Unleash system prompt.
 """
 
 import os
@@ -24,7 +24,7 @@ import networkx as nx
 
 MEMORY_DIR = Path("backend/data/memory")
 MEMORY_DIR.mkdir(parents=True, exist_ok=True)
-DB_PATH = MEMORY_DIR / "jarvis_memory.db"
+DB_PATH = MEMORY_DIR / "unleash_memory.db"
 
 EMBEDDING_MODEL = "gemini-embedding-001"
 LOCAL_ST_MODEL_NAME = "all-MiniLM-L6-v2"
@@ -1414,14 +1414,14 @@ def run_sleep_cycle_consolidation() -> Dict[str, Any]:
 
 def get_injected_context(user_prompt: str, max_chars: int = 1800, top_k: int = 6) -> str:
     """
-    Fast query to construct the <jarvis_memory> block for prompt injection.
+    Fast query to construct the <unleash_memory> block for prompt injection.
     Includes multi-hop graph deductions and high-confidence semantic vector matches.
     """
     memories = recall_memory(user_prompt, top_k=max(1, int(top_k or 6)), allow_cold_import=False)
     if not memories:
         return ""
 
-    lines = ["<jarvis_memory>", "# Associative Knowledge Graph & Semantic Recall:"]
+    lines = ["<unleash_memory>", "# Associative Knowledge Graph & Semantic Recall:"]
 
     contacts = []
     preferences = []
@@ -1472,10 +1472,10 @@ def get_injected_context(user_prompt: str, max_chars: int = 1800, top_k: int = 6
         lines.append("## Connected Memory & Past Work:")
         lines.extend(general_facts[:6])
 
-    lines.append("</jarvis_memory>")
+    lines.append("</unleash_memory>")
     rendered = "\n".join(lines)
     if len(rendered) > max_chars:
-        rendered = rendered[: max_chars - 24] + "\n</jarvis_memory>"
+        rendered = rendered[: max_chars - 24] + "\n</unleash_memory>"
     return rendered
 
 
@@ -1612,7 +1612,7 @@ def extract_memories_from_turn(
     """
     Autonomous Reflection & Associative Graph Extraction:
     Learns contacts, preferences, technical stack nodes, project links, bug fixes,
-    configurations, and substantive turn summaries into jarvis_memory.db.
+    configurations, and substantive turn summaries into unleash_memory.db.
     """
     extracted: List[Dict[str, Any]] = []
     u_text = str(user_msg or "").strip()
@@ -2237,7 +2237,7 @@ def list_long_horizon_goals(status: str = "active", limit: int = 10) -> List[Dic
 
 
 def mark_goal_suggested(goal_id: int) -> None:
-    """Records when Jarvis proactively surfaced an advisory for this goal (cooldown guard)."""
+    """Records when Unleash proactively surfaced an advisory for this goal (cooldown guard)."""
     now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0).isoformat()
     with get_db_connection() as conn:
         conn.execute(

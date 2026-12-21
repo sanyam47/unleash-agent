@@ -136,7 +136,7 @@ def _write_email_audit(recipients: List[str], subject: str, attachment_names: Li
 def _extract_email_reminders_async(emails: List[Dict[str, Any]]) -> None:
     """Background commitment extractor: lets the executive LLM schedule reminders from fetched emails."""
     try:
-        from backend.core.jarvis_executive import schedule_event_reminders_from_text
+        from backend.core.unleash_executive import schedule_event_reminders_from_text
         for em in emails[:5]:
             blob = f"From: {em.get('from', '')}\nSubject: {em.get('subject', '')}\nDate: {em.get('date', '')}\nBody: {em.get('snippet', '')}"
             schedule_event_reminders_from_text(blob, source="email")

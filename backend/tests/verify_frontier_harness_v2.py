@@ -377,7 +377,7 @@ def test_7_telemetry_qlora_bake_ux_and_watermark():
     from fastapi.testclient import TestClient
     from backend.api.main import app
     from backend.core import paths as paths_mod
-    from backend.core import jarvis_executive as je_mod
+    from backend.core import unleash_executive as je_mod
     from backend.api import llm_studio_router as llm_router
     from backend.llm_studio import persona_synthesizer as ps_mod
 
@@ -452,10 +452,10 @@ def test_7_telemetry_qlora_bake_ux_and_watermark():
             st_other = client.get("/api/voice/telemetry/bake-status", params={"model": "dolphin3:latest", "threshold": 50}).json()
             assert st_other["eligible"] is True and st_other["new_rescued_count"] == 0 and st_other["ready_to_bake"] is False
 
-            # 7c. Package initial persona for qwen25-15b-jarvis based on qwen2.5:1.5b -> persists full persona_config.json & marks watermark
+            # 7c. Package initial persona for qwen25-15b-unleash based on qwen2.5:1.5b -> persists full persona_config.json & marks watermark
             pkg_res = client.post("/api/llm/persona/package_cloud_training", json={
-                "agent_name": "qwen25-15b-jarvis",
-                "role_mandate": "Jarvis Coding Pilot",
+                "agent_name": "qwen25-15b-unleash",
+                "role_mandate": "Unleash Coding Pilot",
                 "user_addressing": "Commander",
                 "sarcasm_level": 65,
                 "specialist_domains": ["Python", "FastAPI"],
@@ -466,7 +466,7 @@ def test_7_telemetry_qlora_bake_ux_and_watermark():
             assert pkg_res.status_code == 200, pkg_res.text
             assert pkg_res.json()["status"] == "packaged"
 
-            cfg_res = client.get("/api/llm/persona/config/qwen25-15b-jarvis:latest")
+            cfg_res = client.get("/api/llm/persona/config/qwen25-15b-unleash:latest")
             assert cfg_res.status_code == 200
             cfg_data = cfg_res.json()
             assert cfg_data["found"] is True
@@ -478,13 +478,13 @@ def test_7_telemetry_qlora_bake_ux_and_watermark():
             st_after_init = client.get("/api/voice/telemetry/bake-status", params={"model": "qwen2.5:1.5b", "threshold": 50}).json()
             assert st_after_init["new_rescued_count"] == 0 and st_after_init["ready_to_bake"] is False, st_after_init
 
-            # 7d. Simulate 50 NEW rescued mistakes accrued specifically while running qwen25-15b-jarvis:latest
+            # 7d. Simulate 50 NEW rescued mistakes accrued specifically while running qwen25-15b-unleash:latest
             later_ts = base_ts + 500.0
             with open(telemetry_file, "a", encoding="utf-8") as tf:
                 for i in range(50):
                     tf.write(json.dumps({
                         "ts": later_ts + i,
-                        "model": "qwen25-15b-jarvis:latest",
+                        "model": "qwen25-15b-unleash:latest",
                         "action": "recall_memory",
                         "fallback_used": "heuristic_override",
                         "status": "success",
@@ -492,13 +492,13 @@ def test_7_telemetry_qlora_bake_ux_and_watermark():
                         "parsed_args": {"query": f"topic {i}"},
                     }) + "\n")
 
-            st_persona_ready = client.get("/api/voice/telemetry/bake-status", params={"model": "qwen25-15b-jarvis:latest", "threshold": 50}).json()
+            st_persona_ready = client.get("/api/voice/telemetry/bake-status", params={"model": "qwen25-15b-unleash:latest", "threshold": 50}).json()
             assert st_persona_ready["ready_to_bake"] is True and st_persona_ready["has_persona_config"] is True
             assert st_persona_ready["new_rescued_count"] == 50
 
             # 7e. 1-click upgrade rebases from original qwen2.5:1.5b and advances watermark -> re-check drops to 0!
             up_res = client.post("/api/llm/persona/upgrade_from_telemetry", json={
-                "model_name": "qwen25-15b-jarvis:latest",
+                "model_name": "qwen25-15b-unleash:latest",
                 "mode": "bundle",
             })
             assert up_res.status_code == 200, up_res.text
@@ -507,21 +507,21 @@ def test_7_telemetry_qlora_bake_ux_and_watermark():
             assert up_json["rebased_from_base_model"] == "qwen2.5:1.5b"
             assert up_json["fresh_telemetry_count"] == 50
 
-            st_cleared = client.get("/api/voice/telemetry/bake-status", params={"model": "qwen25-15b-jarvis:latest", "threshold": 50}).json()
+            st_cleared = client.get("/api/voice/telemetry/bake-status", params={"model": "qwen25-15b-unleash:latest", "threshold": 50}).json()
             assert st_cleared["new_rescued_count"] == 0 and st_cleared["ready_to_bake"] is False, st_cleared
 
             # 7f. Only brand-new post-upgrade mistakes count going forward
             with open(telemetry_file, "a", encoding="utf-8") as tf:
                 tf.write(json.dumps({
                     "ts": later_ts + 999.0,
-                    "model": "qwen25-15b-jarvis:latest",
+                    "model": "qwen25-15b-unleash:latest",
                     "action": "web_lookup",
                     "fallback_used": "heuristic_override",
                     "status": "success",
                     "prompt": "Brand new mistake after upgrade",
                     "parsed_args": {"query": "brand new"},
                 }) + "\n")
-            st_post = je_mod.get_model_telemetry_bake_status("qwen25-15b-jarvis:latest", threshold=50)
+            st_post = je_mod.get_model_telemetry_bake_status("qwen25-15b-unleash:latest", threshold=50)
             assert st_post["new_rescued_count"] == 1 and st_post["ready_to_bake"] is False, st_post
 
     print("-> PASS: Small-local <=8B eligibility, unique threshold, persona_config persistence, clean rebase upgrade & watermark verified.")
@@ -681,29 +681,29 @@ def test_9_plan_completion_gate_and_screen_vision_tier():
     finally:
         Path(tmp_png).unlink(missing_ok=True)
 
-    # 9c. is_jarvis_action screen-inspection path in agent_mode='auto' must complete cleanly without UnboundLocalError on verify_milestones
-    jarvis_turns = [
+    # 9c. is_unleash_action screen-inspection path in agent_mode='auto' must complete cleanly without UnboundLocalError on verify_milestones
+    unleash_turns = [
         'Thought: Inspect screen.\nAction: analyze_screen_vision({"prompt": "Summarize active windows"})',
         'Thought: Done inspecting.\nFinal Answer: Active screen inspected cleanly (no missing apps).',
     ]
     j_idx = {"i": 0}
-    def fake_jarvis_chat(model, messages, **kwargs):
-        out = jarvis_turns[min(j_idx["i"], len(jarvis_turns) - 1)]
+    def fake_unleash_chat(model, messages, **kwargs):
+        out = unleash_turns[min(j_idx["i"], len(unleash_turns) - 1)]
         j_idx["i"] += 1
         return {"content": out, "eval_count": 20, "duration_sec": 0.02}
 
-    with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_jarvis_chat), \
+    with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_unleash_chat), \
          mock.patch.object(vp, "analyze_screen_vision", return_value={"success": True, "analysis": "Brave Browser open", "model_used": "desktop_perception_fallback"}):
         j_res = run_agentic_react_loop(
             model="dolphin3:latest",
-            user_prompt="Jarvis, inspect my active screen windows right now.",
-            project_name="jarvis_screen_ws",
+            user_prompt="Unleash, inspect my active screen windows right now.",
+            project_name="unleash_screen_ws",
             agent_mode="executive",
             token_saver=False,
         )
         assert j_res["status"] == "completed" and "Active screen inspected" in j_res["reply"], j_res
 
-    print("-> PASS: Plan-Completion Gate blocked 0/2 exit, Jarvis action completed cleanly, and screen vision fallback grounded cleanly.")
+    print("-> PASS: Plan-Completion Gate blocked 0/2 exit, Unleash action completed cleanly, and screen vision fallback grounded cleanly.")
 
 
 def test_10_tier_adaptive_routing_lazy_ctx_and_clipboard_read():
@@ -719,16 +719,16 @@ def test_10_tier_adaptive_routing_lazy_ctx_and_clipboard_read():
     from backend.core.agent_engine import format_frontier_system_prompt
     from backend.core.agent_tools import dispatch_tool
 
-    # 10a. Tier-adaptive intent_gate: small models (<=8B) keep jarvis_os_action regex hijack,
+    # 10a. Tier-adaptive intent_gate: small models (<=8B) keep unleash_os_action regex hijack,
     # while frontier/cloud models (>=14B) drop brittle OS phrase regexes & let the LLM decide tools.
     s_hit, s_cat = classify_user_action_intent_adaptive("check my screen", is_frontier_tier=False)
-    assert s_hit is True and s_cat == "jarvis_os_action", (s_hit, s_cat)
+    assert s_hit is True and s_cat == "unleash_os_action", (s_hit, s_cat)
 
     f_hit, f_cat = classify_user_action_intent_adaptive("check my screen", is_frontier_tier=True)
     assert f_hit is True and f_cat == "frontier_task", (f_hit, f_cat)
 
     # Guardrails still hold for both tiers (stop, short typo, greeting, pure factual conceptual inquiry)
-    assert classify_user_action_intent_adaptive("stop", is_frontier_tier=True) == (True, "jarvis_stop")
+    assert classify_user_action_intent_adaptive("stop", is_frontier_tier=True) == (True, "unleash_stop")
     assert classify_user_action_intent_adaptive("9", is_frontier_tier=True)[0] is False
     assert classify_user_action_intent_adaptive("hi", is_frontier_tier=True)[0] is False
     assert classify_user_action_intent_adaptive("what is polymorphism in python?", is_frontier_tier=True)[0] is False
@@ -989,7 +989,7 @@ def test_11_frontier_harness_industry_standard():
 
         with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_frontier_chat), \
              mock.patch("backend.core.permission_controller.LocalPermissionController.evaluate_action", return_value={"requires_approval": False}), \
-             mock.patch("backend.core.memory_pilot.get_injected_context", return_value="<jarvis_memory>SECRET</jarvis_memory>") as m_mem:
+             mock.patch("backend.core.memory_pilot.get_injected_context", return_value="<unleash_memory>SECRET</unleash_memory>") as m_mem:
             res = run_agentic_react_loop(
                 model="cloud:openai:gpt-4o",
                 user_prompt=f"Check my screen context and fix the bug in {td}\\calc.py",
@@ -1054,7 +1054,7 @@ def test_11_frontier_harness_industry_standard():
          mock.patch("backend.core.permission_controller.LocalPermissionController.evaluate_action", return_value={"requires_approval": False}), \
          mock.patch("backend.core.vision_pilot.list_open_windows", return_value={"status": "success", "windows": ["Chrome", "VS Code"]}), \
          mock.patch("backend.core.agent_tools.dispatch_tool", wraps=__import__("backend.core.agent_tools", fromlist=["dispatch_tool"]).dispatch_tool) as m_disp:
-        with mock.patch("backend.core.jarvis_executive.system_control", return_value={"status": "success", "message": "Audio muted."}):
+        with mock.patch("backend.core.unleash_executive.system_control", return_value={"status": "success", "message": "Audio muted."}):
             os_res = run_agentic_react_loop(
                 model="cloud:openai:gpt-4o",
                 user_prompt="Check what windows are open and mute my volume",
@@ -1239,7 +1239,7 @@ def test_13_balanced_harness_7b_to_29b_and_toolrag_diet():
 
         with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_8b_chat), \
              mock.patch("backend.core.permission_controller.LocalPermissionController.evaluate_action", return_value={"requires_approval": False}), \
-             mock.patch("backend.core.memory_pilot.get_injected_context", return_value="<jarvis_memory>NOISE</jarvis_memory>") as m_mem, \
+             mock.patch("backend.core.memory_pilot.get_injected_context", return_value="<unleash_memory>NOISE</unleash_memory>") as m_mem, \
              mock.patch("backend.core.agent_engine.execute_cloud_targeted_repair", side_effect=AssertionError("Tier 2 must NOT call Tier 3 Cloud!")):
             res_8b = run_agentic_react_loop(
                 model="qwen3:8b",
@@ -1368,7 +1368,7 @@ def test_14_compact_harness_tier1_and_dynamic_expansion():
 
         with mock.patch("backend.core.agent_engine.call_unified_chat", side_effect=fake_3b_chat), \
              mock.patch("backend.core.permission_controller.LocalPermissionController.evaluate_action", return_value={"requires_approval": False}), \
-             mock.patch("backend.core.memory_pilot.get_injected_context", return_value="<jarvis_memory>NOISE</jarvis_memory>") as m_mem, \
+             mock.patch("backend.core.memory_pilot.get_injected_context", return_value="<unleash_memory>NOISE</unleash_memory>") as m_mem, \
              mock.patch("backend.core.agent_engine.execute_cloud_targeted_repair", side_effect=AssertionError("Tier 1 must NOT call Cloud!")):
             res_3b = run_agentic_react_loop(
                 model="llama3.2:3b",

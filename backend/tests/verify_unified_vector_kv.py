@@ -1,7 +1,7 @@
 """
 E2E Verification for Unified Model-Aware Vector-KV Routing:
 - Path A: `vector-kv:direct` (Zero-Prefill PyTorch K,V injection)
-- Path B: Any local Ollama/GGUF/Persona model (`dolphin3:latest`, `jarvis-qlora:latest`)
+- Path B: Any local Ollama/GGUF/Persona model (`dolphin3:latest`, `unleash-qlora:latest`)
   receiving fast (~40ms) Vector-KV retrieved facts + VECTOR-KV rag_sources cleanly.
 """
 
@@ -79,14 +79,14 @@ def test_unified_model_aware_vector_kv() -> None:
         assert dd["telemetry"]["hit"] is True and "7440" in dd["reply"], dd
         print("[1] Path A (vector-kv:direct) PASS:", dd["reply"])
 
-        # 3. Path B: Universal Bridge -> ANY local Ollama/Persona model (`dolphin3:latest` & `jarvis-qlora:latest`)
+        # 3. Path B: Universal Bridge -> ANY local Ollama/Persona model (`dolphin3:latest` & `unleash-qlora:latest`)
         captured_payloads = []
         orig_urlopen = chat_router.urllib.request.urlopen
 
         def _intercept_ollama(req, timeout=10):
             url = req.full_url if hasattr(req, "full_url") else str(req)
             if "/api/tags" in url:
-                return _FakeHttpResp({"models": [{"name": "dolphin3:latest"}, {"name": "jarvis-qlora:latest"}]})
+                return _FakeHttpResp({"models": [{"name": "dolphin3:latest"}, {"name": "unleash-qlora:latest"}]})
             if "/api/chat" in url:
                 body = json.loads(req.data.decode("utf-8"))
                 captured_payloads.append(body)
@@ -124,11 +124,11 @@ def test_unified_model_aware_vector_kv() -> None:
             assert "VERIFIED VECTOR-KV MEMORY FACTS" in sys_sent and "7440" in sys_sent, sys_sent
             print("[3a] Path B (dolphin3:latest + Vector-KV Bridge) PASS:", d_dol["reply"])
 
-            # 3c) Test custom baked persona (`jarvis-qlora:latest`, which has base_sys='') also gets Vector-KV facts!
+            # 3c) Test custom baked persona (`unleash-qlora:latest`, which has base_sys='') also gets Vector-KV facts!
             r_persona = client.post(
                 "/api/chat/send",
                 json={
-                    "model": "jarvis-qlora:latest",
+                    "model": "unleash-qlora:latest",
                     "messages": [{"role": "user", "content": "aurora compute grid port?"}],
                     "use_vector_kv": True,
                 },
@@ -136,7 +136,7 @@ def test_unified_model_aware_vector_kv() -> None:
             assert r_persona.status_code == 200, r_persona.text
             sys_sent_p = captured_payloads[-1]["messages"][0]["content"]
             assert "VERIFIED VECTOR-KV MEMORY FACTS" in sys_sent_p and "7440" in sys_sent_p, sys_sent_p
-            print("[3b] Path B (jarvis-qlora:latest persona + Vector-KV Bridge) PASS:", r_persona.json()["reply"])
+            print("[3b] Path B (unleash-qlora:latest persona + Vector-KV Bridge) PASS:", r_persona.json()["reply"])
 
             # 3d) Verify unknown entity miss injects miss guardrail (stops guessing)
             trap_name = f"NeverStoredService{uuid.uuid4().hex[:8]}"

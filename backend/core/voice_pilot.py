@@ -30,7 +30,7 @@ CONFIG_FILE = VOICE_DIR / "voice_config.json"
 AUDIO_CACHE_DIR = VOICE_DIR / "cache"
 AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-# Phase 7: Serialized Speech Queue (Ensures two Jarvis voices never talk over each other)
+# Phase 7: Serialized Speech Queue (Ensures two Unleash voices never talk over each other)
 _SPEECH_QUEUE = queue.Queue()
 _SPEECH_WORKER_STARTED = False
 _SPEECH_LOCK = threading.RLock()
@@ -41,7 +41,7 @@ _SPEECH_SESSION: Dict[str, Any] = {"id": 0, "started_at": 0.0, "envelope": None}
 
 
 def is_speaking() -> bool:
-    """Returns True if Jarvis is currently outputting audio via system speakers."""
+    """Returns True if Unleash is currently outputting audio via system speakers."""
     global _IS_SPEAKING
     return _IS_SPEAKING or not _SPEECH_QUEUE.empty()
 
@@ -151,7 +151,7 @@ def _speech_queue_worker():
             if audio_path and os.path.exists(audio_path):
                 abs_path = os.path.abspath(audio_path)
                 _begin_speech_session(abs_path)
-                alias = f"jarvis_{int(time.time() * 1000)}"
+                alias = f"unleash_{int(time.time() * 1000)}"
                 file_type = "mpegvideo" if abs_path.lower().endswith(".mp3") else "waveaudio"
                 winmm.mciSendStringW(f'open "{abs_path}" type {file_type} alias {alias}', None, 0, None)
                 # Play with 'wait' so it completes before starting the next queued audio
@@ -249,7 +249,7 @@ def get_model_voice_profile(model_name: Optional[str] = None) -> Tuple[str, str]
     """
     Resolves the internet voice and fallback voice for a given model:
     1. If model has a baked persona config in backend/data/personas/<model>/persona_config.json, use it.
-    2. If model name suggests Jarvis/cyber-specialist, default to Ryan British.
+    2. If model name suggests Unleash/cyber-specialist, default to Ryan British.
     3. Otherwise, use global default_internet_voice and default_fallback_voice.
     """
     cfg = load_voice_config()
@@ -694,8 +694,8 @@ def synthesize_speech(
             }
 
     # Case 1: Internet voice is explicitly None / Null / Offline-only or Fallback is Piper ONNX
-    if str(target_voice).lower() in ("none", "null", "offline", "") or "jarvis-medium" in str(target_fallback):
-        if str(target_fallback).endswith(".onnx") or "jarvis-medium" in str(target_fallback):
+    if str(target_voice).lower() in ("none", "null", "offline", "") or "unleash-medium" in str(target_fallback):
+        if str(target_fallback).endswith(".onnx") or "unleash-medium" in str(target_fallback):
             piper_ok = synthesize_with_piper(clean_text, out_wav, model_filename=str(target_fallback))
             if piper_ok:
                 return {
@@ -783,7 +783,7 @@ def play_audio_file(audio_path: str, serialize: bool = True) -> Dict[str, Any]:
             "message": f"Queued audio via serialized speaker queue ({os.path.basename(abs_path)})"
         }
 
-    alias = f"jarvis_{int(time.time() * 1000)}"
+    alias = f"unleash_{int(time.time() * 1000)}"
     winmm = ctypes.windll.winmm
     file_type = "mpegvideo" if abs_path.lower().endswith(".mp3") else "waveaudio"
     res_open = winmm.mciSendStringW(f'open "{abs_path}" type {file_type} alias {alias}', None, 0, None)

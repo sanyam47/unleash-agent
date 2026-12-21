@@ -413,11 +413,11 @@ class TestGesturePilot(unittest.TestCase):
 
             # Fast-path voice/chat routing check
             from backend.core.fast_path_router import try_fast_path_os_dispatch
-            fp_on = try_fast_path_os_dispatch("Jarvis turn on gesture mode")
+            fp_on = try_fast_path_os_dispatch("Unleash turn on gesture mode")
             self.assertIsNotNone(fp_on)
             self.assertEqual(fp_on["action"], "gesture_on")
 
-            fp_off = try_fast_path_os_dispatch("Jarvis stop gesture control")
+            fp_off = try_fast_path_os_dispatch("Unleash stop gesture control")
             self.assertIsNotNone(fp_off)
             self.assertEqual(fp_off["action"], "gesture_off")
 

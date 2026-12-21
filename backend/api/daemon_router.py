@@ -1,5 +1,5 @@
 """
-FastAPI Router for Jarvis Autonomous Background Daemon & Policy Governance.
+FastAPI Router for Unleash Autonomous Background Daemon & Policy Governance.
 Provides endpoints for asynchronous background workers and project-level security policies.
 """
 
@@ -227,7 +227,7 @@ def _terminate_residual_unleash_processes(include_current: bool = False) -> None
     cur_pid = os.getpid()
     ps_cmd = (
         "Get-CimInstance Win32_Process | Where-Object { "
-        "($_.Name -like 'python*' -and (($_.CommandLine -like '*uvicorn*backend.api.main*') -or ($_.CommandLine -like '*jarvis_desktop_hud.py*'))) "
+        "($_.Name -like 'python*' -and (($_.CommandLine -like '*uvicorn*backend.api.main*') -or ($_.CommandLine -like '*unleash_desktop_hud.py*'))) "
         "-or ($_.Name -eq 'ollama.exe') "
         "} | ForEach-Object { "
         + (f"if ($_.ProcessId -ne {cur_pid}) {{ " if not include_current else "{ ")
@@ -327,7 +327,7 @@ def launch_desktop_hud_endpoint() -> Dict[str, Any]:
     if _hud_ipc_send("SHOW"):
         return {"status": "success", "hud_running": True, "message": "Existing Gyro Sphere surfaced on Windows display."}
 
-    script_path = Path(__file__).resolve().parent.parent / "scripts" / "jarvis_desktop_hud.py"
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "unleash_desktop_hud.py"
     try:
         creation_flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0
         hud_python = _resolve_hud_python_executable()
@@ -354,7 +354,7 @@ def _set_hud_startup_enabled(enabled: bool, spawn_if_missing: bool = True) -> Di
     from pathlib import Path
     shortcut_path = _get_hud_startup_shortcut_path()
     project_root = Path(__file__).resolve().parent.parent.parent
-    script_path = project_root / "backend" / "scripts" / "jarvis_desktop_hud.py"
+    script_path = project_root / "backend" / "scripts" / "unleash_desktop_hud.py"
 
     if enabled:
         if os.name != "nt":
@@ -424,7 +424,7 @@ def start_wakeword_listener_endpoint() -> Dict[str, Any]:
     try:
         from backend.core.wake_word_listener import start_native_wake_word_daemon
         start_native_wake_word_daemon(in_background=True)
-        return {"status": "success", "message": "Native OS Wake-Word daemon started. Listening for 'Hey Jarvis'..."}
+        return {"status": "success", "message": "Native OS Wake-Word daemon started. Listening for 'Hey Unleash'..."}
     except Exception as e:
         return {"status": "error", "error": str(e)}
 
@@ -591,7 +591,7 @@ class SimLabStartRequest(BaseModel):
     goal: str = Field(..., description="App, website, or defensive security tool to build and simulate")
     max_rounds: int = Field(default=5, ge=1, le=100)
     max_minutes: float = Field(default=15.0, ge=0.5, le=720.0)
-    model: str = Field(default="jarvis-qlora:latest")
+    model: str = Field(default="unleash-qlora:latest")
     personas: Optional[List[str]] = Field(default=None)
     strict_sandbox: bool = Field(default=False)
 

@@ -53,7 +53,7 @@ def check_js_syntax() -> str:
 
 
 def check_voice_history_and_memory_guard() -> None:
-    from backend.core import jarvis_executive as je
+    from backend.core import unleash_executive as je
     from backend.core.memory_pilot import is_ephemeral_test_entity
 
     # 1. Ephemeral test entity guard
@@ -72,8 +72,8 @@ def check_voice_history_and_memory_guard() -> None:
             {"status": "success", "action": "open_url", "reply": "Searching YouTube for bb ki vines."},
         ],
     ) as mocked:
-        je.dispatch_jarvis_executive_action("open yt")
-        je.dispatch_jarvis_executive_action("search for bb ki vines")
+        je.dispatch_unleash_executive_action("open yt")
+        je.dispatch_unleash_executive_action("search for bb ki vines")
         assert mocked.call_count == 2
         second_hist = mocked.call_args_list[1].kwargs["history"]
         assert len(second_hist) == 2 and second_hist[0]["content"] == "open yt"
@@ -84,7 +84,7 @@ def check_voice_history_and_memory_guard() -> None:
         ui_res = je._execute_parsed_executive_action(
             {"action": "ui_interact", "ui_action": "type_target", "target": "Search", "query": "bb ki vines", "press_enter": True, "reply": "Searching inside active window."},
             "search for bb ki vines",
-            "jarvis-qlora:latest",
+            "unleash-qlora:latest",
             "http://127.0.0.1:11434",
             {},
         )

@@ -717,7 +717,7 @@ class PersonaBakeRequest(BaseModel):
     pushback_rule: Optional[str] = Field(None, description="Pushback & advisory protocol")
     specialist_domains: List[str] = Field(default_factory=list, description="Knowledge domains")
     base_model: str = Field("cyber-specialist:latest", description="Base Ollama model to inherit from")
-    bake_harness_rules: bool = Field(True, description="Automatically bake Jarvis executive & voice routing rules into Modelfile and QLoRA dataset")
+    bake_harness_rules: bool = Field(True, description="Automatically bake Unleash executive & voice routing rules into Modelfile and QLoRA dataset")
 
 
 def _build_persona_config_payload(req: PersonaBakeRequest, clean_tag: str, model_tag: str) -> Dict[str, Any]:
@@ -837,7 +837,7 @@ def _mark_persona_telemetry_baked_if_enabled(
     _persist_persona_config_payload(clean_tag, persona_config)
     if not req.bake_harness_rules:
         return None
-    from backend.core.jarvis_executive import get_model_telemetry_bake_status, mark_model_telemetry_baked
+    from backend.core.unleash_executive import get_model_telemetry_bake_status, mark_model_telemetry_baked
 
     targets = [model_tag, req.base_model]
     if telemetry_model_name:
@@ -860,7 +860,7 @@ def _mark_persona_telemetry_baked_if_enabled(
 
 
 def _build_persona_system_prompt(req: PersonaBakeRequest) -> str:
-    """Builds the constitutional Persona system prompt, optionally appending Jarvis harness routing rules."""
+    """Builds the constitutional Persona system prompt, optionally appending Unleash harness routing rules."""
     addr = req.user_addressing.strip() if req.user_addressing else ""
     tone_desc = "high dry wit and irony" if req.sarcasm_level >= 70 else "subtle dry humor" if req.sarcasm_level >= 30 else "strictly direct, technical, and objective"
     verbosity_desc = "concise (strictly 1 to 2 sentences)" if req.verbosity <= 35 else "balanced (2 to 3 sentences)" if req.verbosity <= 65 else "detailed and analytical"
@@ -889,11 +889,11 @@ def _build_persona_system_prompt(req: PersonaBakeRequest) -> str:
 
     if req.bake_harness_rules:
         from backend.core.agent_tools import format_tools_for_modelfile_system
-        from backend.core.jarvis_executive import get_jarvis_routing_modelfile_rules
+        from backend.core.unleash_executive import get_unleash_routing_modelfile_rules
         lines.append("")
         lines.append(format_tools_for_modelfile_system())
         lines.append("")
-        lines.append(get_jarvis_routing_modelfile_rules())
+        lines.append(get_unleash_routing_modelfile_rules())
 
     return "\n".join(lines)
 
@@ -938,7 +938,7 @@ def bake_persona_endpoint(req: PersonaBakeRequest) -> Dict[str, Any]:
         clean_tag = "custom-agent"
     model_tag = f"{clean_tag}:latest"
 
-    # Construct Constitutional System Prompt (automatically includes Jarvis harness rules when enabled)
+    # Construct Constitutional System Prompt (automatically includes Unleash harness rules when enabled)
     addr = req.user_addressing.strip() if req.user_addressing else ""
     system_prompt = _build_persona_system_prompt(req)
 
@@ -1191,7 +1191,7 @@ class TelemetryUpgradeRequest(BaseModel):
 @router.get("/persona/config/{model_name:path}")
 def get_persona_config_endpoint(model_name: str) -> Dict[str, Any]:
     """Returns saved persona_config.json for an Ollama model tag if one exists."""
-    from backend.core.jarvis_executive import _find_saved_persona_config
+    from backend.core.unleash_executive import _find_saved_persona_config
     cfg = _find_saved_persona_config(model_name)
     return {"found": cfg is not None, "model_name": model_name, "persona_config": cfg}
 
@@ -1203,7 +1203,7 @@ def upgrade_persona_from_telemetry(req: TelemetryUpgradeRequest) -> Dict[str, An
     Rebuilds from the clean original base_model saved in persona_config.json, mixes in
     fresh telemetry mistakes since last_baked_ts, and advances the bake watermark.
     """
-    from backend.core.jarvis_executive import get_model_telemetry_bake_status
+    from backend.core.unleash_executive import get_model_telemetry_bake_status
 
     status = get_model_telemetry_bake_status(req.model_name, threshold=1)
     if not status.get("eligible"):

@@ -119,7 +119,7 @@ def test_capability_harness_freeform_vs_structured():
         assert resolve_dashboard_generation_mode("gemini-2.5-flash")["mode"] == "freeform_html"
         assert resolve_dashboard_generation_mode("cloud:groq:llama-3.3-70b-versatile")["mode"] == "structured"
         assert resolve_dashboard_generation_mode("qwen2.5:14b")["mode"] == "freeform_html"
-        assert resolve_dashboard_generation_mode("jarvis-qlora:latest")["mode"] == "structured"
+        assert resolve_dashboard_generation_mode("unleash-qlora:latest")["mode"] == "structured"
         assert resolve_dashboard_generation_mode("mistral:7b")["mode"] == "structured"
 
     with patch("backend.core.privacy_mode.get_privacy_mode", return_value="air_gapped"):

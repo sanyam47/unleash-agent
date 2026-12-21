@@ -6,7 +6,7 @@ Implements unbounded, persistent background workers with live telemetry:
 2. Non-Blocking Concurrency: Conversational chat & voice remain 100% active while tasks run.
 3. Telemetry & Live Heartbeat: Tracks progress (0-100%), current step descriptions, and logs.
 4. Lifecycle Controls: Pause, resume, cancel, and query status.
-5. Context Auto-Injection: Injects <active_daemon_tasks> telemetry into Jarvis's system prompt.
+5. Context Auto-Injection: Injects <active_daemon_tasks> telemetry into Unleash's system prompt.
 """
 
 import os
@@ -20,7 +20,7 @@ from typing import Dict, Any, List, Optional, Callable
 
 TASKS_DIR = Path(__file__).resolve().parent.parent / "data" / "tasks"
 TASKS_DIR.mkdir(parents=True, exist_ok=True)
-DB_PATH = TASKS_DIR / "jarvis_daemon_tasks.db"
+DB_PATH = TASKS_DIR / "unleash_daemon_tasks.db"
 
 _ACTIVE_THREADS: Dict[str, threading.Thread] = {}
 _PAUSE_EVENTS: Dict[str, threading.Event] = {}
@@ -197,10 +197,10 @@ def _daemon_worker_loop(task_id: str, steps: List[str], project_name: str):
 
             # Optional: trigger desktop notification
             try:
-                from backend.core.jarvis_executive import send_desktop_notification
+                from backend.core.unleash_executive import send_desktop_notification
                 task_data = get_task_status(task_id)
                 t_title = task_data.get("title", "Background Task") if task_data else "Background Task"
-                send_desktop_notification("Jarvis Background Worker", f"'{t_title}' has completed successfully.")
+                send_desktop_notification("Unleash Background Worker", f"'{t_title}' has completed successfully.")
             except Exception:
                 pass
 
@@ -302,7 +302,7 @@ def cancel_task(task_id: str) -> Dict[str, Any]:
 def get_daemon_context_injection() -> str:
     """
     Sub-millisecond query to construct the <active_daemon_tasks> block for system prompt injection.
-    Allows Jarvis to speak about background tasks in real time without being asked.
+    Allows Unleash to speak about background tasks in real time without being asked.
     """
     actives = list_active_tasks()
     if not actives:
@@ -467,8 +467,8 @@ def _emit_proactive_alert(
     # 1. Deliver native Windows desktop notification asynchronously
     if not silence_side_effects:
         try:
-            from backend.core.jarvis_executive import send_desktop_notification
-            threading.Thread(target=send_desktop_notification, args=("Jarvis Executive Watchdog", polite_text), daemon=True).start()
+            from backend.core.unleash_executive import send_desktop_notification
+            threading.Thread(target=send_desktop_notification, args=("Unleash Executive Watchdog", polite_text), daemon=True).start()
         except Exception:
             pass
 
@@ -924,6 +924,6 @@ def start_proactive_watchdog_loop(interval_sec: int = 120):
             curr_interval = _WATCHDOG_CONFIG.get("interval_sec", interval_sec)
             time.sleep(max(5, curr_interval))
 
-    t = threading.Thread(target=_loop, daemon=True, name="JarvisProactiveWatchdog")
+    t = threading.Thread(target=_loop, daemon=True, name="UnleashProactiveWatchdog")
     t.start()
-    print(f"[Jarvis Watchdog]: Autonomous observer loop active (interval={interval_sec}s).")
+    print(f"[Unleash Watchdog]: Autonomous observer loop active (interval={interval_sec}s).")

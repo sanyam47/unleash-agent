@@ -1,11 +1,11 @@
 """
-Desktop Perception Engine - Ambient Digital Perception for Jarvis.
+Desktop Perception Engine - Ambient Digital Perception for Unleash.
 
 Provides non-intrusive, continuous awareness of the user's desktop environment:
 1. Interactive Process & Workspace Perception: Discovers top running user applications in Session 1.
 2. Dev & Creative Stack Detection: Recognizes active IDEs (VS Code, Antigravity), Docker, Python, Node, Browsers.
 3. Resource Monopoly Auditor: Identifies high RAM/CPU processes before they cause system hitching.
-4. Ambient Narrative Formatter: Produces a high-signal situational brief for Jarvis's cognitive core.
+4. Ambient Narrative Formatter: Produces a high-signal situational brief for Unleash's cognitive core.
 """
 
 import os

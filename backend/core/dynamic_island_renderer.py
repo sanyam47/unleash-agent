@@ -1,7 +1,7 @@
 """
 Dynamic Island HUD Renderer (Optional Pill Mode with Animated White Eyes)
 
-Renders a 2x-supersampled per-pixel RGBA obsidian pill (`PIL.Image`) for `jarvis_desktop_hud.py`:
+Renders a 2x-supersampled per-pixel RGBA obsidian pill (`PIL.Image`) for `unleash_desktop_hud.py`:
 - IDLE / Sleep: Slim black notch with calm U-shaped resting white eyes (`◡  ◡`) & slow breathing pulse.
 - WARMING_UP: Animated `-  -` horizontal white dash eyes pulsing smoothly until Whisper/VAD calibration completes.
 - LISTENING / THINKING / SPEAKING: Bright open blinking white eyes reacting dynamically to live `mic_energy`, scan motion, or `speech_energy`.

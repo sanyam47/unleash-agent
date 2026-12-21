@@ -37,7 +37,7 @@ class TestStrictSandbox(unittest.TestCase):
 
         # Benign chat does not latch
         st_safe = LocalPermissionController.maybe_latch_strict_sandbox(
-            model_name="jarvis-qlora:latest", prompt_text="summarize my notes", agentic=False
+            model_name="unleash-qlora:latest", prompt_text="summarize my notes", agentic=False
         )
         self.assertFalse(st_safe["strict_sandbox"])
 
@@ -52,7 +52,7 @@ class TestStrictSandbox(unittest.TestCase):
         st_still = LocalPermissionController.set_strict_sandbox(False, reason="auto_clear", auto_latched=True)
         self.assertTrue(st_still["strict_sandbox"])
         st_after_benign = LocalPermissionController.maybe_latch_strict_sandbox(
-            model_name="jarvis-qlora:latest", prompt_text="hello there", agentic=False
+            model_name="unleash-qlora:latest", prompt_text="hello there", agentic=False
         )
         self.assertTrue(st_after_benign["strict_sandbox"])
 

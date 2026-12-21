@@ -91,9 +91,9 @@ Most AI tools on the market are superficial prompt wrappers around cloud APIs. I
 * **LSP Diagnostics & Persistent PTY:** Integrates live language-server diagnostics (`lsp_client.py`) and sandboxed persistent shells (`pty_manager.py` with Docker air-gap / Windows AppContainer isolation).
 
 ### 3️⃣ Full-Duplex Offline Voice & Floating 3D Gyro Sphere HUD
-* **Offline Silero VAD + `faster-whisper` (`base`, INT8 CPU):** Pairs quick ambient noise calibration (`adjust_for_ambient_noise`) and clamped energy bounds (`165–360`) with Silero VAD (`threshold=0.45`) and `no_speech_prob < 0.65` gating before STT runs, plus start-anchored wake-word matching (`"Hey Jarvis"`).
+* **Offline Silero VAD + `faster-whisper` (`base`, INT8 CPU):** Pairs quick ambient noise calibration (`adjust_for_ambient_noise`) and clamped energy bounds (`165–360`) with Silero VAD (`threshold=0.45`) and `no_speech_prob < 0.65` gating before STT runs, plus start-anchored wake-word matching (`"Hey Unleash"`).
 * **Sub-15ms Duplex Barge-In & Anti-Self-Echo Guard:** Hardware-level audio interrupt via Windows `winmm.dll` halts host speaker playback in `<15ms` on explicit stop/wake commands while ignoring speaker self-echo.
-* **Floating 3D Gyro Sphere HUD (`jarvis_desktop_hud.py`):** Per-pixel alpha Win32 desktop widget (`0` GDI leaks) toggled anytime with **`Ctrl+Shift+Space`**, featuring voice-reactive **Listening pop**, sapphire thinking sweep, and offline **Piper ONNX TTS** (`jarvis-medium.onnx`).
+* **Floating 3D Gyro Sphere HUD (`unleash_desktop_hud.py`):** Per-pixel alpha Win32 desktop widget (`0` GDI leaks) toggled anytime with **`Ctrl+Shift+Space`**, featuring voice-reactive **Listening pop**, sapphire thinking sweep, and offline **Piper ONNX TTS** (`unleash-medium.onnx`).
 
 ### 4️⃣ LLM Studio & Cloud QLoRA Bridge
 * **Zero-Overheating Dual-Tier Architecture:** Heavy fine-tuning runs on free cloud GPUs (Kaggle Dual T4), protecting local laptop GPUs from thermal stress.

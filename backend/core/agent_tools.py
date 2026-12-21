@@ -1767,7 +1767,7 @@ AGENT_TOOLS_SCHEMA = [
             "goal": "What app, website, or defensive security tool to build and test in simulation",
             "max_rounds": "Optional maximum fix iterations (1-100, default 5)",
             "max_minutes": "Optional wall-clock budget in minutes (default 15, up to 720 for overnight runs)",
-            "model": "Optional local Ollama model (default 'jarvis-qlora:latest')",
+            "model": "Optional local Ollama model (default 'unleash-qlora:latest')",
             "strict_sandbox": "Optional bool: require Docker container isolation and fail closed if Docker is offline"
         }
     },
@@ -2091,7 +2091,7 @@ def _prepare_desktop_message_hil(app_name: str, recipient: str, message: str, se
     if not clean_app or not clean_rec or not clean_msg:
         return {"status": "error", "error": "app_name, recipient, and message are all required."}
     try:
-        from backend.core.jarvis_executive import launch_app
+        from backend.core.unleash_executive import launch_app
         from backend.core.vision_pilot import focus_window
         from backend.core.gui_pilot import desktop_hotkey, desktop_type
 
@@ -2686,7 +2686,7 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         return validate_workspace(project_name)
 
     elif tool_name in ("launch_application", "launch_app", "open_app", "start_app"):
-        from backend.core.jarvis_executive import launch_app
+        from backend.core.unleash_executive import launch_app
         app_name = args.get("app_name") or args.get("name") or args.get("app") or ""
         app_args = args.get("args") or args.get("arguments") or ""
         return launch_app(str(app_name), str(app_args) if app_args else None)
@@ -2706,24 +2706,24 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         }
 
     elif tool_name in ("open_browser_url", "open_url", "browse_url", "open_browser", "browse"):
-        from backend.core.jarvis_executive import open_browser_url
+        from backend.core.unleash_executive import open_browser_url
         url = args.get("url") or args.get("link") or args.get("target") or ""
         return open_browser_url(str(url))
 
     elif tool_name in ("system_control", "os_control", "sys_control", "hardware_telemetry"):
-        from backend.core.jarvis_executive import system_control
+        from backend.core.unleash_executive import system_control
         action_val = args.get("action") or args.get("act") or args.get("command") or ""
         val = args.get("value") or args.get("val") or args.get("text") or None
         return system_control(str(action_val), str(val) if val is not None else None)
 
     elif tool_name in ("send_desktop_notification", "notify_user", "desktop_notification", "toast_notification", "notify"):
-        from backend.core.jarvis_executive import send_desktop_notification
-        title = args.get("title") or "Unleash Jarvis"
+        from backend.core.unleash_executive import send_desktop_notification
+        title = args.get("title") or "Unleash Unleash"
         message = args.get("message") or args.get("body") or args.get("msg") or ""
         return send_desktop_notification(str(title), str(message))
 
     elif tool_name in ("run_host_cli", "host_cli", "run_host_command", "execute_host_command"):
-        from backend.core.jarvis_executive import run_host_cli
+        from backend.core.unleash_executive import run_host_cli
         cmd = args.get("command") or args.get("cmd") or ""
         timeout = int(args.get("timeout") or 15)
         return run_host_cli(str(cmd), timeout=timeout)
@@ -2858,7 +2858,7 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
             goal=str(args.get("goal") or ""),
             max_rounds=int(args.get("max_rounds") or 5),
             max_minutes=float(args.get("max_minutes") or 15.0),
-            model=str(args.get("model") or "jarvis-qlora:latest"),
+            model=str(args.get("model") or "unleash-qlora:latest"),
             strict_sandbox=str(args.get("strict_sandbox") or "").strip().lower() in ("true", "1", "yes"),
         )
 

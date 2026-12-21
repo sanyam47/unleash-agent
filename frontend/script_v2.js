@@ -3967,9 +3967,9 @@ window.sendChatArenaMessage = async function() {
         };
         resetChatWatchdog();
 
-        const wasVoicePrompt = Boolean(window.jarvisLastPromptWasVoice);
-        window.jarvisLastPromptWasVoice = false;
-        const isChatSpeech = Boolean(window.jarvisChatSpeechEnabled);
+        const wasVoicePrompt = Boolean(window.unleashLastPromptWasVoice);
+        window.unleashLastPromptWasVoice = false;
+        const isChatSpeech = Boolean(window.unleashChatSpeechEnabled);
 
         let res;
         let data = null;
@@ -4112,24 +4112,24 @@ window.sendChatArenaMessage = async function() {
             pollAsyncJobIntoSession(data.job_id, session, model);
         }
 
-        // Phase 5 Jarvis Voice: Auto-Speak Replies ONLY if voice command OR if user enabled chat speech
+        // Phase 5 Unleash Voice: Auto-Speak Replies ONLY if voice command OR if user enabled chat speech
         const shouldSpeak = wasVoicePrompt || isChatSpeech;
         const replyWords = (data.reply || '').split(/\s+/).length;
         const speechDurationMs = Math.max(3000, replyWords * 380 + 1200);
         const isSpeakingNow = Boolean(shouldSpeak && (data.spoken || data.reply));
 
-        if (window._jarvisVoicePollInterval) {
-            clearInterval(window._jarvisVoicePollInterval);
-            window._jarvisVoicePollInterval = null;
+        if (window._unleashVoicePollInterval) {
+            clearInterval(window._unleashVoicePollInterval);
+            window._unleashVoicePollInterval = null;
         }
-        if (window._jarvisSpeechTimer) {
-            clearTimeout(window._jarvisSpeechTimer);
-            window._jarvisSpeechTimer = null;
+        if (window._unleashSpeechTimer) {
+            clearTimeout(window._unleashSpeechTimer);
+            window._unleashSpeechTimer = null;
         }
 
         if (isSpeakingNow) {
-            window.jarvisIsSpeaking = true;
-            window.jarvisCurrentSpeechTranscript = (data.reply || '').toLowerCase();
+            window.unleashIsSpeaking = true;
+            window.unleashCurrentSpeechTranscript = (data.reply || '').toLowerCase();
             if (typeof updateWakeWordBadge === 'function') {
                 updateWakeWordBadge(true, 'Voice Speaking...');
             }
@@ -4147,42 +4147,42 @@ window.sendChatArenaMessage = async function() {
             // Real-time voice synchronization: Listen for exact moment speaker queue completes
             let pollTicks = 0;
             const maxTicks = Math.max(30, Math.ceil((speechDurationMs + 6000) / 300));
-            window._jarvisVoicePollInterval = setInterval(async () => {
+            window._unleashVoicePollInterval = setInterval(async () => {
                 pollTicks++;
                 try {
                     if (pollTicks >= 2) {
                         const sRes = await fetch('/api/voice/status');
                         const sData = await sRes.json();
                         if (!sData.is_speaking || pollTicks >= maxTicks) {
-                            clearInterval(window._jarvisVoicePollInterval);
-                            window._jarvisVoicePollInterval = null;
-                            window.jarvisIsSpeaking = false;
-                            window.jarvisCurrentSpeechTranscript = '';
+                            clearInterval(window._unleashVoicePollInterval);
+                            window._unleashVoicePollInterval = null;
+                            window.unleashIsSpeaking = false;
+                            window.unleashCurrentSpeechTranscript = '';
                             if (data.dismissal) {
-                                if (typeof window.dismissJarvisConversation === 'function') window.dismissJarvisConversation();
+                                if (typeof window.dismissUnleashConversation === 'function') window.dismissUnleashConversation();
                             } else {
-                                if (typeof window.activateJarvisConversationalWindow === 'function') {
-                                    window.activateJarvisConversationalWindow(20000);
+                                if (typeof window.activateUnleashConversationalWindow === 'function') {
+                                    window.activateUnleashConversationalWindow(20000);
                                 }
                             }
                         }
                     }
                 } catch(e) {
                     if (pollTicks >= maxTicks) {
-                        clearInterval(window._jarvisVoicePollInterval);
-                        window._jarvisVoicePollInterval = null;
-                        window.jarvisIsSpeaking = false;
+                        clearInterval(window._unleashVoicePollInterval);
+                        window._unleashVoicePollInterval = null;
+                        window.unleashIsSpeaking = false;
                     }
                 }
             }, 300);
         } else {
-            window.jarvisIsSpeaking = false;
-            window.jarvisCurrentSpeechTranscript = '';
+            window.unleashIsSpeaking = false;
+            window.unleashCurrentSpeechTranscript = '';
             if (data.dismissal) {
-                if (typeof window.dismissJarvisConversation === 'function') window.dismissJarvisConversation();
+                if (typeof window.dismissUnleashConversation === 'function') window.dismissUnleashConversation();
             } else {
-                if (typeof window.activateJarvisConversationalWindow === 'function') {
-                    window.activateJarvisConversationalWindow(20000);
+                if (typeof window.activateUnleashConversationalWindow === 'function') {
+                    window.activateUnleashConversationalWindow(20000);
                 }
             }
         }
@@ -7924,9 +7924,9 @@ window.confirmEnableAgenticAndRetry = async function(btn) {
         }));
         const activeSkillIds = (session && Array.isArray(session.activeSkills)) ? session.activeSkills : [];
 
-        const wasVoicePrompt = Boolean(window.jarvisLastPromptWasVoice);
-        window.jarvisLastPromptWasVoice = false;
-        const isChatSpeech = Boolean(window.jarvisChatSpeechEnabled);
+        const wasVoicePrompt = Boolean(window.unleashLastPromptWasVoice);
+        window.unleashLastPromptWasVoice = false;
+        const isChatSpeech = Boolean(window.unleashChatSpeechEnabled);
 
         const res = await fetch('/api/chat/send', {
             method: 'POST',
@@ -7995,24 +7995,24 @@ window.confirmEnableAgenticAndRetry = async function(btn) {
             pollAsyncJobIntoSession(data.job_id, session, model);
         }
 
-        // Phase 5 Jarvis Voice: Auto-Speak Replies ONLY if voice command OR if user enabled chat speech
+        // Phase 5 Unleash Voice: Auto-Speak Replies ONLY if voice command OR if user enabled chat speech
         const shouldSpeak = wasVoicePrompt || isChatSpeech;
         const replyWords = (data.reply || '').split(/\s+/).length;
         const speechDurationMs = Math.max(3000, replyWords * 380 + 1200);
         const isSpeakingNow = Boolean(shouldSpeak && (data.spoken || data.reply));
 
-        if (window._jarvisVoicePollInterval) {
-            clearInterval(window._jarvisVoicePollInterval);
-            window._jarvisVoicePollInterval = null;
+        if (window._unleashVoicePollInterval) {
+            clearInterval(window._unleashVoicePollInterval);
+            window._unleashVoicePollInterval = null;
         }
-        if (window._jarvisSpeechTimer) {
-            clearTimeout(window._jarvisSpeechTimer);
-            window._jarvisSpeechTimer = null;
+        if (window._unleashSpeechTimer) {
+            clearTimeout(window._unleashSpeechTimer);
+            window._unleashSpeechTimer = null;
         }
 
         if (isSpeakingNow) {
-            window.jarvisIsSpeaking = true;
-            window.jarvisCurrentSpeechTranscript = (data.reply || '').toLowerCase();
+            window.unleashIsSpeaking = true;
+            window.unleashCurrentSpeechTranscript = (data.reply || '').toLowerCase();
             if (typeof updateWakeWordBadge === 'function') {
                 updateWakeWordBadge(true, 'Voice Speaking...');
             }
@@ -8030,42 +8030,42 @@ window.confirmEnableAgenticAndRetry = async function(btn) {
             // Real-time voice synchronization: Listen for exact moment speaker queue completes
             let pollTicks = 0;
             const maxTicks = Math.max(30, Math.ceil((speechDurationMs + 6000) / 300));
-            window._jarvisVoicePollInterval = setInterval(async () => {
+            window._unleashVoicePollInterval = setInterval(async () => {
                 pollTicks++;
                 try {
                     if (pollTicks >= 2) {
                         const sRes = await fetch('/api/voice/status');
                         const sData = await sRes.json();
                         if (!sData.is_speaking || pollTicks >= maxTicks) {
-                            clearInterval(window._jarvisVoicePollInterval);
-                            window._jarvisVoicePollInterval = null;
-                            window.jarvisIsSpeaking = false;
-                            window.jarvisCurrentSpeechTranscript = '';
+                            clearInterval(window._unleashVoicePollInterval);
+                            window._unleashVoicePollInterval = null;
+                            window.unleashIsSpeaking = false;
+                            window.unleashCurrentSpeechTranscript = '';
                             if (data.dismissal) {
-                                if (typeof window.dismissJarvisConversation === 'function') window.dismissJarvisConversation();
+                                if (typeof window.dismissUnleashConversation === 'function') window.dismissUnleashConversation();
                             } else {
-                                if (typeof window.activateJarvisConversationalWindow === 'function') {
-                                    window.activateJarvisConversationalWindow(20000);
+                                if (typeof window.activateUnleashConversationalWindow === 'function') {
+                                    window.activateUnleashConversationalWindow(20000);
                                 }
                             }
                         }
                     }
                 } catch(e) {
                     if (pollTicks >= maxTicks) {
-                        clearInterval(window._jarvisVoicePollInterval);
-                        window._jarvisVoicePollInterval = null;
-                        window.jarvisIsSpeaking = false;
+                        clearInterval(window._unleashVoicePollInterval);
+                        window._unleashVoicePollInterval = null;
+                        window.unleashIsSpeaking = false;
                     }
                 }
             }, 300);
         } else {
-            window.jarvisIsSpeaking = false;
-            window.jarvisCurrentSpeechTranscript = '';
+            window.unleashIsSpeaking = false;
+            window.unleashCurrentSpeechTranscript = '';
             if (data.dismissal) {
-                if (typeof window.dismissJarvisConversation === 'function') window.dismissJarvisConversation();
+                if (typeof window.dismissUnleashConversation === 'function') window.dismissUnleashConversation();
             } else {
-                if (typeof window.activateJarvisConversationalWindow === 'function') {
-                    window.activateJarvisConversationalWindow(20000);
+                if (typeof window.activateUnleashConversationalWindow === 'function') {
+                    window.activateUnleashConversationalWindow(20000);
                 }
             }
         }
@@ -8622,7 +8622,7 @@ window.openChatSettingsModal = function() {
         if (typeof refreshMemoriesUI === 'function') refreshMemoriesUI();
         if (typeof startMemoryLivePoll === 'function') startMemoryLivePoll();
         if (typeof window.refreshComputeTierBadge === 'function') window.refreshComputeTierBadge();
-        if (typeof initJarvisVoiceUI === 'function') initJarvisVoiceUI();
+        if (typeof initUnleashVoiceUI === 'function') initUnleashVoiceUI();
     }
 };
 
@@ -9220,16 +9220,16 @@ window.handlePauseExecutionClick = async function() {
     }
 };
 
-window.stopAllJarvisOperations = async function(reason = "Stop command") {
+window.stopAllUnleashOperations = async function(reason = "Stop command") {
     // 0. Debounce: Prevent rapid duplicate executions within 3 seconds
     const now = Date.now();
     if (window._lastStopCallTime && (now - window._lastStopCallTime < 3000)) {
-        console.log("[Jarvis Emergency Stop]: Ignoring duplicate stop call within debounce window.");
+        console.log("[Unleash Emergency Stop]: Ignoring duplicate stop call within debounce window.");
         return;
     }
     window._lastStopCallTime = now;
 
-    console.log("[Jarvis Emergency Stop]: Halting operations...", reason);
+    console.log("[Unleash Emergency Stop]: Halting operations...", reason);
 
     const hadActiveGeneration = (window.isChatGenerating === true || !!window.activeGeneratingProject);
 
@@ -9266,7 +9266,7 @@ window.stopAllJarvisOperations = async function(reason = "Stop command") {
     // 3.5 Stop any active voice playback (Barge-in)
     try {
         fetch('/api/voice/stop', { method: 'POST' }).catch(() => {});
-        window.jarvisIsSpeaking = false;
+        window.unleashIsSpeaking = false;
     } catch(e) {}
 
     // 4. Cancel active agentic execution on backend
@@ -9315,7 +9315,7 @@ window.stopAllJarvisOperations = async function(reason = "Stop command") {
 };
 
 window.handleCancelExecutionClick = async function() {
-    await window.stopAllJarvisOperations("User clicked cancel button");
+    await window.stopAllUnleashOperations("User clicked cancel button");
 };
 
 window.openComputeBoundaryModal = function(boundaryData) {

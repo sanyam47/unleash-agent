@@ -4,7 +4,7 @@ Gyroscopic Core Sphere Renderer - Design A (High-Craft Floating AI HUD)
 Renders a true 32-bit per-pixel RGBA floating 3D Gyroscopic Core (`PIL.Image`):
 - 3 interlocking 3D-tilted brushed titanium orbital rings with back/front depth sorting
 - Shaded obsidian metallic core housing a recessed glowing neural aperture
-- Reactive spring-physics "Jarvis pop" tied to live speech energy when responding
+- Reactive spring-physics "Unleash pop" tied to live speech energy when responding
 - Crisp emerald state when Mic is armed & sapphire progress arc for background tasks
 """
 
@@ -23,7 +23,7 @@ PALETTE = {
     "idle_core": (180, 192, 204),       # Cool titanium/zinc standby aperture
     "mic_core": (16, 185, 129),         # #10b981 Emerald active listening
     "thinking_core": (96, 165, 250),    # #60a5fa Sapphire processing / task
-    "speaking_core": (110, 247, 198),   # Luminous emerald-white Jarvis pop
+    "speaking_core": (110, 247, 198),   # Luminous emerald-white Unleash pop
     "progress_arc": (96, 165, 250),     # #60a5fa Task progress arc
 }
 
@@ -107,7 +107,7 @@ class GyroSphereRenderer:
 
         self._phase += dt * speed
 
-        # Spring-damper for Jarvis speech "pop" + voice-reactive listening "pop"
+        # Spring-damper for Unleash speech "pop" + voice-reactive listening "pop"
         if state.mode == "SPEAKING":
             energy = max(0.0, min(1.0, float(state.speech_energy)))
             # Punchy attack curve makes syllables pop distinctly
@@ -194,7 +194,7 @@ class GyroSphereRenderer:
         buf[:, :, 2] += ab * 0.55 * aura_glow
         buf[:, :, 3] += aura_glow * 155.0
 
-        # Subtle harmonic ripple wave during Jarvis speech peaks (outward)
+        # Subtle harmonic ripple wave during Unleash speech peaks (outward)
         if self._ripple_alpha > 0.02:
             rip_r = core_r + 11.0 + self._ripple * 20.0
             rip_band = np.exp(-((dist - rip_r) ** 2) / 2.2) * self._ripple_alpha

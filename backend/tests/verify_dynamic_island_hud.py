@@ -152,7 +152,7 @@ def test_island_chat_drawer_silent_and_drop_routing():
 
 
 def test_hud_style_switch_and_hit_rect():
-    from backend.scripts.jarvis_desktop_hud import rgba_to_premultiplied_bgra
+    from backend.scripts.unleash_desktop_hud import rgba_to_premultiplied_bgra
 
     img = Image.new("RGBA", (220, 58), (0, 0, 0, 0))
     bgra = rgba_to_premultiplied_bgra(img, hit_rect=(30, 8, 190, 48))
@@ -165,7 +165,7 @@ def test_hud_style_switch_and_hit_rect():
 def test_voice_activity_triggers_listening_animation():
     """Verify ambient mic_energy in IDLE does NOT falsely trigger LISTENING, while duplex_state=LISTENING does."""
     from unittest.mock import patch
-    from backend.scripts.jarvis_desktop_hud import BackendBridge
+    from backend.scripts.unleash_desktop_hud import BackendBridge
 
     bridge = BackendBridge.__new__(BackendBridge)
     bridge.base_url = "http://127.0.0.1:8001"
@@ -211,7 +211,7 @@ def test_live_win32_style_switch_ipc():
         s.bind(("127.0.0.1", 0))
         ipc_port = int(s.getsockname()[1])
 
-    from backend.scripts.jarvis_desktop_hud import load_hud_prefs, save_hud_prefs
+    from backend.scripts.unleash_desktop_hud import load_hud_prefs, save_hud_prefs
     orig_style = load_hud_prefs().get("hud_style", "sphere")
 
     env = dict(os.environ)
@@ -220,7 +220,7 @@ def test_live_win32_style_switch_ipc():
     env["UNLEASH_HUD_WINDOW_CLASS"] = f"UnleashTestHUDWnd_{ipc_port}"
     env["UNLEASH_HUD_NO_STANDALONE_MIC"] = "1"
     proc = subprocess.Popen(
-        [sys.executable, "backend/scripts/jarvis_desktop_hud.py", "--visible"],
+        [sys.executable, "backend/scripts/unleash_desktop_hud.py", "--visible"],
         cwd=str(REPO_ROOT),
         env=env,
         stdout=subprocess.PIPE,

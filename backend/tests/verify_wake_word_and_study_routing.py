@@ -12,7 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import backend.core.jarvis_executive as je
+import backend.core.unleash_executive as je
 import backend.core.wake_word_listener as wl
 
 
@@ -89,7 +89,7 @@ class TestWakeWordAndStudyRouting(unittest.TestCase):
                  patch("backend.core.adaptive_tier.resolve_ollama_num_ctx", return_value={"allocated_ctx": 4096}):
                 res = je.dispatch_semantic_executive_action(
                     "help me study transformer self attention with a dashboard",
-                    model="jarvis-qlora:latest",
+                    model="unleash-qlora:latest",
                 )
                 self.assertIsNotNone(res)
                 self.assertEqual(mock_exec.call_args[0][0]["action"], "create_dashboard")
@@ -110,15 +110,15 @@ class TestWakeWordAndStudyRouting(unittest.TestCase):
         voice_js_path = REPO_ROOT / "frontend" / "js" / "voice_hud.js"
         if voice_js_path.exists():
             html += "\n" + voice_js_path.read_text(encoding="utf-8")
-        self.assertNotIn("if (isJarvisExecutiveQuery(cleanSpeech)", html)
+        self.assertNotIn("if (isUnleashExecutiveQuery(cleanSpeech)", html)
         self.assertNotIn("if (isExec || (hasWake && cmdAfterWake.length > 2))", html)
         self.assertIn("Strictly ignore ambient speech when in Standby without an explicit wake word!", html)
 
     def test_dashboard_keeps_active_model_without_swapping(self):
         from backend.core.dashboard_engine import _resolve_dashboard_model
         self.assertEqual(
-            _resolve_dashboard_model("http://127.0.0.1:11434", requested_model="jarvis-qlora:latest"),
-            "jarvis-qlora:latest",
+            _resolve_dashboard_model("http://127.0.0.1:11434", requested_model="unleash-qlora:latest"),
+            "unleash-qlora:latest",
         )
 
 

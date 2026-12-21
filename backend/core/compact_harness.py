@@ -1,5 +1,5 @@
 """
-Dedicated Compact Harness (Tier 1: <= 6B Local Models, e.g. 0.5B, 1.5B, 3B, 4B, 6B, QLoRA `jarvis`).
+Dedicated Compact Harness (Tier 1: <= 6B Local Models, e.g. 0.5B, 1.5B, 3B, 4B, 6B, QLoRA `unleash`).
 
 Designed specifically for tiny edge/local weights and tight 2K-8K VRAM budgets:
 - 100% standalone & offline-safe (zero cloud escalation, zero parallel/subagent fan-out).

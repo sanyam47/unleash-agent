@@ -134,7 +134,7 @@ def test_2_interactive_and_background_pty_lifecycle():
 def test_3_hardened_sandbox_jail_secrets_obfuscation_and_timeout():
     print("\n=== [3] Testing Hardened Sandbox (CWD Jail, Secret Stripping, Obfuscation Block & Timeout Kill) ===")
     from backend.core.agent_tools import dispatch_tool, register_custom_workspace
-    from backend.core.jarvis_executive import run_host_cli
+    from backend.core.unleash_executive import run_host_cli
     from backend.core.pty_manager import get_pty_manager
 
     with tempfile.TemporaryDirectory() as td:

@@ -1,5 +1,5 @@
 """
-FastAPI Router for Jarvis Cognitive Memory & Personal Knowledge Graph.
+FastAPI Router for Unleash Cognitive Memory & Personal Knowledge Graph.
 Provides endpoints for memory inspection, manual curation, graph querying,
 multi-hop traversal, sleep-cycle consolidation, and wiping.
 """

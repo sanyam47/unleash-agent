@@ -21,7 +21,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.core.intent_gate import normalize_voice_phonetics, classify_user_action_intent
-from backend.core.jarvis_executive import launch_app, system_control, APPLICATION_PROTOCOL_MAP, get_jarvis_greeting_response
+from backend.core.unleash_executive import launch_app, system_control, APPLICATION_PROTOCOL_MAP, get_unleash_greeting_response
 from backend.core.workstation_sensors import (
     get_live_battery_metrics,
     get_live_ram_metrics,
@@ -111,17 +111,17 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
     if not clean_raw:
         return None
 
-    clean = re.sub(r"^(?:hey\s+|ok\s+|hello\s+)?[a-z]+[,:\s]+(?=\S)", lambda m: "" if any(w in m.group(0).lower() for w in ("jarvis", "friday", "assistant", "computer")) else m.group(0), clean_raw.lower()).strip()
+    clean = re.sub(r"^(?:hey\s+|ok\s+|hello\s+)?[a-z]+[,:\s]+(?=\S)", lambda m: "" if any(w in m.group(0).lower() for w in ("unleash", "friday", "assistant", "computer")) else m.group(0), clean_raw.lower()).strip()
     t0 = time.perf_counter()
 
     # Fast check for greeting intent gate
     _, gate_type = classify_user_action_intent(clean_raw)
-    if gate_type == "jarvis_greeting":
+    if gate_type == "unleash_greeting":
         return {
             "fast_path": True,
             "tier": 1,
             "action": "greeting",
-            "reply": get_jarvis_greeting_response(clean_raw),
+            "reply": get_unleash_greeting_response(clean_raw),
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
         }
 

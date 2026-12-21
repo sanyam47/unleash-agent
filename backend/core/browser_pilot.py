@@ -1,5 +1,5 @@
 """
-Unleash Jarvis Phase 2: Autonomous Live Browser Pilot & Web Navigator
+Unleash Unleash Phase 2: Autonomous Live Browser Pilot & Web Navigator
 Built on Playwright with resilient Windows channel fallbacks (Chrome -> Edge -> Chromium).
 
 Empowers Unleash with real web navigation and computer use:

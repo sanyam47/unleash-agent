@@ -1,11 +1,11 @@
 """
-Visual Screen Inspector Engine - Visual Eyes on Screen for Jarvis.
+Visual Screen Inspector Engine - Visual Eyes on Screen for Unleash.
 
 Captures and analyzes workstation screen content for error diagnostics, code reviews, and UI inspection:
 1. Desktop Screen Capture: Captures active display frames.
 2. Error Traceback & UI OCR/Vision: Identifies terminal tracebacks, compilation errors, and broken interfaces.
 3. Local Vision Integration: Compatible with Ollama multimodal vision models (moondream, llava).
-4. Direct Executive Hook: Summoned via voice ("Jarvis, look at this error").
+4. Direct Executive Hook: Summoned via voice ("Unleash, look at this error").
 """
 
 import os
@@ -184,7 +184,7 @@ def _refine_webcam_answer_with_llm(observation: str, user_prompt: str) -> str:
         names = [m.get("name", "") for m in resp.json().get("models", []) if m.get("name")]
         candidates = [n for n in names if not any(bad in n.lower() for bad in ("embed", "moondream", "llava", "bakllava"))]
         chat_model = None
-        for pref in ("jarvis-qlora", "qwen2.5", "mistral", "llama3", "jarvis:latest", "dolphin3"):
+        for pref in ("unleash-qlora", "qwen2.5", "mistral", "llama3", "unleash:latest", "dolphin3"):
             for n in candidates:
                 if pref in n.lower():
                     chat_model = n
@@ -393,7 +393,7 @@ def summarize_meeting_on_screen(prompt: str = "Summarize the meeting on my scree
         import urllib.request
         from backend.core.paths import get_ollama_base_url
         req_body = json.dumps({
-            "model": (os.environ.get("UNLEASH_SUMMARY_MODEL") or "jarvis-qlora:latest").strip(),
+            "model": (os.environ.get("UNLEASH_SUMMARY_MODEL") or "unleash-qlora:latest").strip(),
             "messages": [
                 {"role": "system", "content": "You summarize live meetings and on-screen slides accurately and concisely."},
                 {"role": "user", "content": summary_prompt},

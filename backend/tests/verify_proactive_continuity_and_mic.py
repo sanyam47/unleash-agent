@@ -91,7 +91,7 @@ def test_proactive_alert_grounding():
 
 def test_conversational_continuity():
     print_step(3, "Testing Conversational Continuity on 'yes inspect it'")
-    from backend.core.jarvis_executive import dispatch_semantic_executive_action
+    from backend.core.unleash_executive import dispatch_semantic_executive_action
 
     # User says "yes inspect it" immediately after the RAM alert
     res = dispatch_semantic_executive_action("yes inspect it")

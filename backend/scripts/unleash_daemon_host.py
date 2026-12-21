@@ -1,5 +1,5 @@
 """
-Jarvis Native Windows Daemon Host - Pillar 1: Living Beyond the Browser
+Unleash Native Windows Daemon Host - Pillar 1: Living Beyond the Browser
 
 Runs as a background Windows process decoupled from any browser tab:
 1. Global Windows Hotkey: Listens for Ctrl+Alt+J from anywhere (VS Code, Desktop, Games).
@@ -20,8 +20,8 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from backend.core.jarvis_executive import (
-    dispatch_jarvis_executive_action,
+from backend.core.unleash_executive import (
+    dispatch_unleash_executive_action,
     get_system_telemetry,
     send_desktop_notification
 )
@@ -64,7 +64,7 @@ def run_hotkey_message_loop():
         print("[Daemon]: Global hotkey unregistered.")
 
 
-def start_jarvis_background_daemon():
+def start_unleash_background_daemon():
     """Main entry point for starting the headless Windows Daemon."""
     print("=" * 60)
     print("⚡ NATIVE WINDOWS DAEMON HOST")
@@ -84,11 +84,11 @@ def start_jarvis_background_daemon():
         start_native_wake_word_daemon(in_background=True)
         print("[Daemon]: Hands-free Wake Word engine active.")
     except Exception as e:
-        print(f"[Jarvis Daemon Warning]: Could not start wake word engine: {e}")
+        print(f"[Unleash Daemon Warning]: Could not start wake word engine: {e}")
 
     # Start Win32 Message Loop
     run_hotkey_message_loop()
 
 
 if __name__ == "__main__":
-    start_jarvis_background_daemon()
+    start_unleash_background_daemon()

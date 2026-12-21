@@ -1,10 +1,10 @@
 """
-Jarvis Floating Gyroscopic Sphere HUD - Always-On-Top Windows Per-Pixel Alpha Overlay
+Unleash Floating Gyroscopic Sphere HUD - Always-On-Top Windows Per-Pixel Alpha Overlay
 
 Features:
 1. True 32-bit Per-Pixel Alpha layered window (zero dark rectangle, zero jagged edges).
 2. Always-On-Top without stealing focus (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).
-3. Continuous 3D Gyroscopic Core animation + Jarvis-style reactive "pop" when speaking/responding.
+3. Continuous 3D Gyroscopic Core animation + Unleash-style reactive "pop" when speaking/responding.
 4. System-wide Global Hotkey (`Ctrl+Shift+Space`, plus fallback `Ctrl+Alt+J`) to summon/hide anywhere.
 5. Independent user-controlled Mic toggle (left-click sphere):
    - Hiding the sphere pauses all UI rendering/polling (`0%` UI CPU) while leaving
@@ -602,10 +602,10 @@ class BackendBridge:
         threading.Thread(target=_worker, daemon=True).start()
 
 
-class JarvisFloatingHUD:
+class UnleashFloatingHUD:
     """
     Native Windows Per-Pixel Alpha Floating Gyroscopic Sphere HUD.
-    Maintains compatibility with `JarvisFloatingHUD` / `launch_jarvis_hud`.
+    Maintains compatibility with `UnleashFloatingHUD` / `launch_unleash_hud`.
     """
 
     def __init__(self, start_visible: bool = True, size: int = 104):
@@ -811,7 +811,7 @@ class JarvisFloatingHUD:
             None,
         )
         if not self._hwnd:
-            raise RuntimeError("Failed to create Win32 layered window for Jarvis Gyro Sphere HUD.")
+            raise RuntimeError("Failed to create Win32 layered window for Unleash Gyro Sphere HUD.")
         try:
             ctypes.windll.shell32.DragAcceptFiles(self._hwnd, True)
         except Exception:
@@ -1479,7 +1479,7 @@ def _signal_existing_instance(show_on_signal: bool = True) -> bool:
     return False
 
 
-def launch_jarvis_hud(start_visible: bool = True):
+def launch_unleash_hud(start_visible: bool = True):
     kernel32 = ctypes.windll.kernel32
     mutex = kernel32.CreateMutexW(None, False, MUTEX_NAME)
     last_err = kernel32.GetLastError()
@@ -1489,7 +1489,7 @@ def launch_jarvis_hud(start_visible: bool = True):
         return
 
     try:
-        hud = JarvisFloatingHUD(start_visible=start_visible)
+        hud = UnleashFloatingHUD(start_visible=start_visible)
         hud.run()
     finally:
         if mutex:
@@ -1501,4 +1501,4 @@ if __name__ == "__main__":
     parser.add_argument("--hidden", action="store_true", help="Start hidden in standby with Ctrl+Shift+Space armed")
     parser.add_argument("--visible", action="store_true", help="Show the sphere immediately on launch")
     args = parser.parse_args()
-    launch_jarvis_hud(start_visible=(not args.hidden))
+    launch_unleash_hud(start_visible=(not args.hidden))

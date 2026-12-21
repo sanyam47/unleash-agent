@@ -93,7 +93,12 @@ def _get_active_voice_model() -> str:
                 return cfg_m
     except Exception:
         pass
-    return "unleash-qlora:latest"
+    try:
+        from backend.core.unleash_executive import _resolve_available_executive_model
+        from backend.core.paths import get_ollama_base_url
+        return _resolve_available_executive_model("unleash-qlora:latest", get_ollama_base_url())
+    except Exception:
+        return "unleash-qlora:latest"
 
 
 def start_brainstorm_session() -> Dict[str, Any]:

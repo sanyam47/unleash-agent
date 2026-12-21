@@ -806,8 +806,16 @@ def call_unified_chat(
         if is_cloud_model(model):
             raise e
 
+    resolved_model = model
+    try:
+        from backend.core.unleash_executive import _resolve_available_executive_model
+        from backend.core.paths import get_ollama_base_url
+        resolved_model = _resolve_available_executive_model(model, get_ollama_base_url())
+    except Exception:
+        resolved_model = model
+
     return call_ollama_chat(
-        model,
+        resolved_model,
         messages,
         temperature=temperature,
         context_window=context_window,

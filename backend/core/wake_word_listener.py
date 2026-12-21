@@ -741,6 +741,77 @@ def is_whisper_hallucination(text: str) -> bool:
     return False
 
 
+_SCREEN_HW_CACHE: Dict[str, Any] = {"ts": 0.0, "window": "", "terms": ""}
+_SCREEN_HW_LOCK = threading.Lock()
+
+
+def _get_active_screen_hotwords(ttl_sec: float = 6.0, max_chars: int = 180) -> str:
+    """
+    Zero-hardcoding STT biasing: extracts visible contact/channel/tab names from the
+    active foreground window via Windows UIA and caches them for `ttl_sec` seconds so
+    Whisper transcribes non-English names (e.g. WhatsApp contacts) accurately.
+    """
+    now = time.monotonic()
+    cur_win = ""
+    try:
+        from backend.core.workstation_sensors import get_live_active_window
+        aw = get_live_active_window() or {}
+        cur_win = str(aw.get("title") or aw.get("process") or "")[:120]
+    except Exception:
+        pass
+
+    with _SCREEN_HW_LOCK:
+        if cur_win == _SCREEN_HW_CACHE["window"] and (now - float(_SCREEN_HW_CACHE["ts"])) < ttl_sec:
+            return str(_SCREEN_HW_CACHE["terms"])
+
+    terms: List[str] = []
+    seen = set()
+    generic_ui = {
+        "search", "close", "minimize", "maximize", "back", "forward", "settings",
+        "menu", "more", "options", "send", "cancel", "save", "open", "type", "message",
+        "chats", "calls", "status", "home", "edit", "view", "help", "file", "window",
+    }
+
+    def _add(raw_label: str) -> None:
+        cleaned = re.sub(r"[^a-zA-Z0-9\s\-']", " ", str(raw_label or "")).strip()
+        if not (2 <= len(cleaned) <= 28):
+            return
+        if len(cleaned.split()) > 3:
+            return
+        low = cleaned.lower()
+        if low in generic_ui or low in seen or low.isdigit():
+            return
+        seen.add(low)
+        terms.append(cleaned)
+
+    if cur_win:
+        for part in re.split(r"[\-|\u2014]+", cur_win):
+            _add(part)
+
+    try:
+        from backend.core.gui_pilot import get_ui_state_snapshot
+        snap = get_ui_state_snapshot(limit=22) or {}
+        for el in (snap.get("elements") or [])[:22]:
+            et = str(el.get("type") or "").lower()
+            if et in ("listitem", "button", "tabitem", "hyperlink", "text", "treeitem"):
+                _add(str(el.get("name") or ""))
+    except Exception:
+        pass
+
+    packed = ""
+    for t in terms:
+        cand = f"{packed}, {t}" if packed else t
+        if len(cand) > max_chars:
+            break
+        packed = cand
+
+    with _SCREEN_HW_LOCK:
+        _SCREEN_HW_CACHE["ts"] = now
+        _SCREEN_HW_CACHE["window"] = cur_win
+        _SCREEN_HW_CACHE["terms"] = packed
+    return packed
+
+
 def _transcribe_pcm16_samples(pcm_bytes: bytes) -> str:
     """Runs AEC + Silero VAD + PCM conditioning, then dispatches to Cloud STT (if configured) or local faster-whisper."""
     import numpy as np
@@ -778,7 +849,12 @@ def _transcribe_pcm16_samples(pcm_bytes: bytes) -> str:
 
     model = _get_local_whisper_model()
     if model is not None:
-        active_hw = ", ".join(sorted({w.split()[-1] for w in load_wake_words() if w.strip()})) or None
+        wake_hw = sorted({w.split()[-1] for w in load_wake_words() if w.strip()})
+        screen_hw = _get_active_screen_hotwords()
+        hw_parts = list(wake_hw)
+        if screen_hw:
+            hw_parts.append(screen_hw)
+        active_hw = (", ".join(hw_parts))[:220] or None
         beam_sz = int(os.environ.get("UNLEASH_WHISPER_BEAM_SIZE") or ("3" if _WHISPER_DEVICE == "cuda" else "1"))
         segments, _ = model.transcribe(
             samples,

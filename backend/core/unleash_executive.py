@@ -2581,13 +2581,22 @@ def _resolve_available_executive_model(requested_model: Optional[str], ollama_ur
         req = urllib.request.Request(f"{ollama_url}/api/tags", method="GET")
         with urllib.request.urlopen(req, timeout=1.5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        names = [m.get("name", "") for m in (data.get("models") or []) if m.get("name")]
+        models = [m for m in (data.get("models") or []) if m.get("name")]
+        names = [m["name"] for m in models]
         if not names:
             return target
         if target in names:
             return target
-        non_embed = [n for n in names if "embed" not in n.lower()]
-        return non_embed[0] if non_embed else names[0]
+        # Prefer the smallest installed non-embedding, non-vision text model so
+        # fallback stays 100% GPU-resident and fast on any machine (zero hardcoded names).
+        candidates = [
+            m for m in models
+            if "embed" not in m["name"].lower() and "moondream" not in m["name"].lower() and "llava" not in m["name"].lower()
+        ]
+        if not candidates:
+            candidates = [m for m in models if "embed" not in m["name"].lower()] or models
+        candidates.sort(key=lambda m: int(m.get("size") or 10**12))
+        return candidates[0]["name"]
     except Exception:
         return target
 

@@ -766,11 +766,6 @@ def _get_active_screen_hotwords(ttl_sec: float = 6.0, max_chars: int = 180) -> s
 
     terms: List[str] = []
     seen = set()
-    generic_ui = {
-        "search", "close", "minimize", "maximize", "back", "forward", "settings",
-        "menu", "more", "options", "send", "cancel", "save", "open", "type", "message",
-        "chats", "calls", "status", "home", "edit", "view", "help", "file", "window",
-    }
 
     def _add(raw_label: str) -> None:
         cleaned = re.sub(r"[^a-zA-Z0-9\s\-']", " ", str(raw_label or "")).strip()
@@ -779,7 +774,7 @@ def _get_active_screen_hotwords(ttl_sec: float = 6.0, max_chars: int = 180) -> s
         if len(cleaned.split()) > 3:
             return
         low = cleaned.lower()
-        if low in generic_ui or low in seen or low.isdigit():
+        if low in seen or low.isdigit():
             return
         seen.add(low)
         terms.append(cleaned)
@@ -793,7 +788,8 @@ def _get_active_screen_hotwords(ttl_sec: float = 6.0, max_chars: int = 180) -> s
         snap = get_ui_state_snapshot(limit=22) or {}
         for el in (snap.get("elements") or [])[:22]:
             et = str(el.get("type") or "").lower()
-            if et in ("listitem", "button", "tabitem", "hyperlink", "text", "treeitem"):
+            # Structural content roles only — zero hardcoded word stoplists
+            if et in ("listitem", "tabitem", "hyperlink", "treeitem"):
                 _add(str(el.get("name") or ""))
     except Exception:
         pass

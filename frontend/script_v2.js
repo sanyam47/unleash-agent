@@ -3787,6 +3787,15 @@ window.onChatModelChange = function(triggeredBySessionSwitch = false) {
 
     const selectedName = select.value;
 
+    // Keep Voice, OS Pilot & Cognitive Core synced to the exact model picked in Chat Arena
+    if (!triggeredBySessionSwitch && selectedName) {
+        fetch('/api/voice/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ active_model: selectedName })
+        }).catch(() => {});
+    }
+
     const modelObj = (window.chatModels || []).find(m => (m.id === selectedName || m.name === selectedName));
     if (modelObj && badge) {
         if (modelObj.is_cloud) {

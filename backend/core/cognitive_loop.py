@@ -629,6 +629,13 @@ def reflect_once(
     prompt = _build_reflection_prompt(snap, recent)
     model_used = str(_CONFIG["model"])
     try:
+        from backend.core.wake_word_listener import _get_active_voice_model
+        active_m = _get_active_voice_model()
+        if active_m:
+            model_used = active_m
+    except Exception:
+        pass
+    try:
         if llm_fn is not None:
             raw_reply = llm_fn(prompt)
             model_used = "injected_llm"

@@ -180,6 +180,11 @@ async function refreshCognitivePanel() {
                 pList.innerHTML = '<div style="font-size:0.78rem;color:var(--text-muted,#a1a1aa);padding:12px 4px;">No suggestions waiting right now. Unleash stays quiet unless something genuinely needs your review.</div>';
             } else {
                 pList.innerHTML = pending.map(function(p){
+                    var isActionable = (p.action_kind === 'self_patch_proposal' || p.action_kind === 'sim_lab_prep');
+                    var btnsHtml = isActionable
+                        ? '  <button type="button" onclick="resolveCognitiveProposal(\'' + _escLab(p.proposal_id) + '\',\'approve\')" class="btn-primary-quiet" style="padding:4px 12px;border-radius:6px;font-size:0.73rem;">Approve</button>'
+                        + '  <button type="button" onclick="resolveCognitiveProposal(\'' + _escLab(p.proposal_id) + '\',\'dismiss\')" class="btn-quiet" style="padding:4px 10px;border-radius:6px;font-size:0.73rem;">Dismiss</button>'
+                        : '  <button type="button" onclick="resolveCognitiveProposal(\'' + _escLab(p.proposal_id) + '\',\'dismiss\')" class="btn-quiet" style="padding:4px 12px;border-radius:6px;font-size:0.73rem;">Got it</button>';
                     return '<div style="padding:12px;border-radius:8px;background:var(--bg-surface-elevated,#18181d);border:1px solid var(--border-subtle,rgba(255,255,255,0.09));">'
                         + '<div style="display:flex;align-items:center;gap:7px;margin-bottom:4px;">'
                         + '  <span style="width:6px;height:6px;border-radius:50%;background:#f59e0b;flex-shrink:0;"></span>'
@@ -187,8 +192,7 @@ async function refreshCognitivePanel() {
                         + '</div>'
                         + '<div style="font-size:0.76rem;color:var(--text-secondary,#a1a1aa);line-height:1.45;margin-bottom:10px;">' + _escLab(p.message) + '</div>'
                         + '<div style="display:flex;gap:8px;">'
-                        + '  <button type="button" onclick="resolveCognitiveProposal(\'' + _escLab(p.proposal_id) + '\',\'approve\')" class="btn-primary-quiet" style="padding:4px 12px;border-radius:6px;font-size:0.73rem;">Approve</button>'
-                        + '  <button type="button" onclick="resolveCognitiveProposal(\'' + _escLab(p.proposal_id) + '\',\'dismiss\')" class="btn-quiet" style="padding:4px 10px;border-radius:6px;font-size:0.73rem;">Dismiss</button>'
+                        + btnsHtml
                         + '</div></div>';
                 }).join('');
             }

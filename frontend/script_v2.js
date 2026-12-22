@@ -8351,6 +8351,16 @@ window.selectPromptModel = function(modelName) {
     const sel = document.getElementById('chatModelSelect');
     if (sel) sel.value = modelName;
 
+    // Sync the visible Chat Arena model choice to Voice, OS Pilot & Cognitive Core
+    if (modelName && window._lastSyncedActiveModel !== modelName) {
+        window._lastSyncedActiveModel = modelName;
+        fetch('/api/voice/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ active_model: modelName })
+        }).catch(() => {});
+    }
+
     if (typeof window.refreshComputeTierBadge === 'function') {
         window.refreshComputeTierBadge(modelName);
     }

@@ -189,6 +189,7 @@ def main() -> int:
         ("Voice history + memory guard", check_voice_history_and_memory_guard),
         ("Python AST security scanner", check_security_scanner_ast),
         ("Simulation Lab suite", lambda: run_script("backend/tests/verify_sim_lab.py")),
+        ("OS Pilot Hardening suite", lambda: run_script("backend/tests/verify_os_pilot_hardening.py")),
         ("Cognitive & Self-Patch suite", lambda: run_script("backend/tests/verify_cognitive_and_self_patch.py")),
         ("Wake-word & study routing", lambda: run_script("backend/tests/verify_wake_word_and_study_routing.py")),
         ("Dynamic Island HUD", lambda: run_script("backend/tests/verify_dynamic_island_hud.py")),

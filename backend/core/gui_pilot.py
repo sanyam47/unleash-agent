@@ -842,6 +842,17 @@ def _resolve_selector_in_elements(selector: Dict[str, Any], elements: List[Dict[
     return None
 
 
+def _normalize_uia_match_text(text: str) -> str:
+    """Normalizes dotted acronyms (e.g. 'T.A.V' -> 'tav'), emojis, and punctuation for UIA matching."""
+    import re
+    s = str(text or "").strip().lower()
+    # Collapse single-letter dotted acronyms like "t.a.v." -> "tav"
+    s = re.sub(r"\b(?:[a-z]\.){1,}[a-z]\.?", lambda m: m.group(0).replace(".", ""), s)
+    # Strip emojis / non-alphanumeric punctuation to spaces and squeeze whitespace
+    s = re.sub(r"[^a-z0-9]+", " ", s).strip()
+    return s
+
+
 def _match_uia_element_semantic(
     target_desc: str,
     elements: List[Dict[str, Any]],
@@ -849,12 +860,13 @@ def _match_uia_element_semantic(
 ) -> Tuple[Optional[Dict[str, Any]], float, str]:
     """
     Matches a natural-language target description against live Windows UIA elements:
-    1. Literal / automation_id / token overlap scoring.
+    1. Acronym/punctuation-normalized literal, automation_id, and token overlap scoring.
     2. Semantic Ollama embedding similarity via tool_rag if literal confidence < 0.78.
     """
     import re
     clean = (target_desc or "").strip().lower()
-    if not clean or not elements:
+    clean_norm = _normalize_uia_match_text(clean)
+    if (not clean and not clean_norm) or not elements:
         return None, 0.0, "none"
 
     excl = exclude_coords or set()
@@ -868,24 +880,36 @@ def _match_uia_element_semantic(
     if not candidates:
         return None, 0.0, "none"
 
-    q_tokens = {t for t in re.findall(r"[a-z0-9]{2,}", clean) if t not in {"the", "a", "an", "button", "icon", "click", "press", "tab", "box", "field"}}
+    q_drop = {"the", "a", "an", "button", "icon", "click", "press", "tab", "box", "field", "chat", "open"}
+    raw_q_tokens = re.findall(r"[a-z0-9]+", clean_norm)
+    q_tokens = {t for t in raw_q_tokens if len(t) >= 2 and t not in q_drop} or {t for t in raw_q_tokens if t not in q_drop}
+    clean_compact = clean_norm.replace(" ", "")
     best_lit: Optional[Dict[str, Any]] = None
     best_lit_score = 0.0
     for e in candidates:
         name = str(e.get("name") or "").strip().lower()
+        name_norm = _normalize_uia_match_text(name)
+        name_compact = name_norm.replace(" ", "")
         aid = str(e.get("automation_id") or "").strip().lower()
+        aid_norm = _normalize_uia_match_text(aid)
         ctype = str(e.get("type") or "").strip().lower()
         score = 0.0
-        if name == clean or (aid and aid == clean):
+        if name == clean or (aid and aid == clean) or (name_norm and name_norm == clean_norm) or (aid_norm and aid_norm == clean_norm):
             score = 0.98
-        elif clean in name or (name and len(name) >= 3 and name in clean):
-            score = 0.84
+        elif (
+            clean in name
+            or (name and len(name) >= 3 and name in clean)
+            or (clean_norm and len(clean_norm) >= 3 and clean_norm in name_norm)
+            or (name_norm and len(name_norm) >= 3 and name_norm in clean_norm)
+            or (name_compact and len(name_compact) >= 3 and (name_compact in clean_compact or clean_compact in name_compact))
+        ):
+            score = 0.86
         elif q_tokens:
-            e_tokens = set(re.findall(r"[a-z0-9]{2,}", f"{name} {aid}"))
+            e_tokens = set(re.findall(r"[a-z0-9]+", f"{name_norm} {aid_norm}"))
             if e_tokens:
                 overlap = len(q_tokens & e_tokens) / max(len(q_tokens), 1)
                 score = overlap * 0.78
-                if ctype and ctype in clean:
+                if ctype and ctype in clean_norm:
                     score = min(0.92, score + 0.08)
         if score > best_lit_score:
             best_lit_score = score

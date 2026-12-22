@@ -2335,35 +2335,9 @@ def _execute_parsed_executive_action(
             return {"status": "error", "action": "ui_interact", "reply": f"UI interaction failed: {exc}"}
 
     if action == "os_loop":
+        print(f"[Executive Action]: action=os_loop goal={str(parsed.get('query') or clean)[:80]!r}")
         loop_goal = (parsed.get("query") or clean).strip()
         return run_multistep_os_loop(loop_goal, max_steps=6, model=active_model)
-        # If user asked for a browser/website or model already supplied a URL, fall back to open_url
-        fb_url = (parsed.get("url") or "").strip()
-        if fb_url.startswith(("http://", "https://")) or ("browser" in clean.lower() and (fb_url or parsed.get("query"))):
-            import urllib.parse
-            import webbrowser
-            q_text = (parsed.get("query") or "").strip()
-            target_url = fb_url if fb_url.startswith(("http://", "https://")) else f"https://www.google.com/search?q={urllib.parse.quote_plus(q_text or app_target)}"
-            if os.name == "nt":
-                try:
-                    os.startfile(target_url)
-                except Exception:
-                    webbrowser.open(target_url, new=2, autoraise=True)
-            else:
-                webbrowser.open(target_url, new=2, autoraise=True)
-            return {
-                "status": "success",
-                "action": "open_url",
-                "fallback_used": "open_url",
-                "reply": reply or "Opening that in your browser now.",
-                "url": target_url,
-            }
-        return {
-            "status": "error",
-            "action": "launch_app",
-            "reply": f"I couldn't find '{app_target}' installed on this PC.",
-            "result": res,
-        }
 
     elif action == "open_url" and (parsed.get("url") or parsed.get("query")):
         import urllib.parse
@@ -2796,6 +2770,7 @@ def dispatch_semantic_executive_action(
                 "messages": msgs,
                 "format": _EXECUTIVE_RESPONSE_JSON_SCHEMA,
                 "stream": False,
+                "think": False,
                 "keep_alive": "10m",
                 "options": {
                     "temperature": float(scaff.get("executive_temperature", 0.1)),
@@ -2907,6 +2882,46 @@ def dispatch_semantic_executive_action(
         if parsed.get("days_ago") is not None:
             parsed["target_date"] = None
 
+        # Verify-Before-Speaking Gate (Zero Hallucinated Action Claims):
+        # Never let `action='conversational'` return a fake "Opening/Clicking/Sending..." reply
+        # when zero tools were executed. Retry once demanding a real tool action, else fail honestly.
+        if parsed.get("action") == "conversational":
+            cand_reply = str(parsed.get("reply") or "")
+            if _reply_claims_unexecuted_action(cand_reply):
+                print(f"[Verify Gate]: Blocked fake conversational action claim: {cand_reply[:80]!r}")
+                did_retry = True
+                retry_msgs = messages + [
+                    {"role": "assistant", "content": json.dumps(parsed)},
+                    {
+                        "role": "user",
+                        "content": (
+                            "You replied with action='conversational' claiming to perform an action, "
+                            "but NO tool ran. Emit the real tool action (open_url, launch_app, ui_interact, or os_loop) "
+                            "with exact JSON arguments."
+                        ),
+                    },
+                ]
+                retried_parsed = _extract_json_object(_invoke_router_llm(retry_msgs))
+                if retried_parsed and retried_parsed.get("action") not in (None, "", "conversational"):
+                    parsed = retried_parsed
+                    fallback_override = "verify_gate_retry"
+                else:
+                    _log_router_telemetry(clean, "conversational", active_model, retried=True, cache_hit=False, status="blocked_fake_action")
+                    return {
+                        "status": "error",
+                        "action": "verify_gate_blocked",
+                        "reply": "I couldn't execute that action because no tool was triggered. Please rephrase or try again.",
+                    }
+
+        # Promote premature 1-step `launch_app` into closed `os_loop` when the user actually asked
+        # for a chained multi-step desktop workflow (e.g. "open X, open Y's chat, do not type").
+        if parsed.get("action") == "launch_app" and _is_multistep_os_goal(clean):
+            print(f"[Verify Gate]: Promoting launch_app -> os_loop for multi-step goal: {clean[:80]!r}")
+            parsed["action"] = "os_loop"
+            parsed["query"] = clean
+            fallback_override = "multistep_promote_os_loop"
+
+        print(f"[Executive Action]: action={parsed.get('action')} target={parsed.get('target') or parsed.get('app') or parsed.get('url') or parsed.get('query') or ''}")
         exec_res = _execute_parsed_executive_action(parsed, clean, active_model, ollama_url, scaff)
         if exec_res is not None:
             if fallback_override and not exec_res.get("fallback_used"):
@@ -3132,6 +3147,92 @@ def _resolve_timeout_for_hardware(base_sec: float = 25.0) -> float:
         return max(base_sec, 35.0)
 
 
+_FAKE_ACTION_REPLY_PROTOS: Dict[str, List[str]] = {
+    "claims_action": [
+        "Opening YouTube for you now.",
+        "I am opening the chat right now.",
+        "Clicking that button now.",
+        "Searching for that in the browser now.",
+        "Sending the message now.",
+        "Launching the app now.",
+    ],
+    "normal_answer": [
+        "The current time is 3:15 PM.",
+        "Hello, how can I help you today?",
+        "Python is a high-level programming language.",
+        "That sounds like a good plan.",
+        "Sure, here is the explanation you asked for.",
+    ],
+}
+
+
+_MULTISTEP_LAUNCH_PROTOS: Dict[str, List[str]] = {
+    "multi_step_os_goal": [
+        "Open an app and then click or open a specific chat, item, or page inside it",
+        "Launch an application, navigate to a section or contact, and stop without typing",
+        "Open Spotify and play a specific song or playlist",
+        "Open a browser, search for something, and click the first result",
+        "Start an app and perform a follow-up action inside its window",
+    ],
+    "single_step_launch": [
+        "Open WhatsApp",
+        "Launch Spotify",
+        "Start Visual Studio Code",
+        "Open calculator",
+        "Open the browser",
+    ],
+}
+
+
+def _is_multistep_os_goal(prompt_text: str) -> bool:
+    """Semantically distinguishes a 1-step app launch from a chained multi-step desktop workflow."""
+    txt = str(prompt_text or "").strip()
+    if len(txt.split()) < 4:
+        return False
+    try:
+        from backend.core.tool_rag import match_semantic_intent
+        hit = match_semantic_intent(txt, _MULTISTEP_LAUNCH_PROTOS, min_score=0.52, min_margin=0.04)
+        return bool(hit and hit[0] == "multi_step_os_goal")
+    except Exception:
+        return False
+
+
+def _reply_claims_unexecuted_action(reply_text: str) -> bool:
+    """Checks semantically (no static word-list hacks) whether a conversational reply falsely claims a tool action ran."""
+    txt = str(reply_text or "").strip()
+    if len(txt) < 6:
+        return False
+    try:
+        from backend.core.tool_rag import match_semantic_intent
+        hit = match_semantic_intent(txt, _FAKE_ACTION_REPLY_PROTOS, min_score=0.58, min_margin=0.05)
+        return bool(hit and hit[0] == "claims_action")
+    except Exception:
+        return False
+
+
+def _compact_os_loop_snapshot(snap: Dict[str, Any], max_elements: int = 45) -> Dict[str, Any]:
+    """Prioritizes interactive content elements over titlebar chrome so contacts/tabs/buttons remain visible."""
+    priority_roles = ("listitem", "edit", "tabitem", "hyperlink", "treeitem", "menuitem", "combobox", "button")
+    raw_els = snap.get("elements") or []
+    prioritized: List[str] = []
+    secondary: List[str] = []
+    for e in raw_els:
+        name = str(e.get("name") or e.get("title") or "").strip()
+        ctype = str(e.get("type") or e.get("control_type") or "").strip()
+        if not name:
+            continue
+        entry = f"{ctype}:{name[:48]}"
+        if ctype.lower() in priority_roles:
+            prioritized.append(entry)
+        else:
+            secondary.append(entry)
+    return {
+        "window": str(snap.get("window_title") or ""),
+        "process": str(snap.get("process") or ""),
+        "elements": (prioritized + secondary)[:max_elements],
+    }
+
+
 def run_multistep_os_loop(
     goal: str,
     max_steps: int = 6,
@@ -3143,7 +3244,8 @@ def run_multistep_os_loop(
     """
     Closed See -> Act -> Verify multi-step OS/GUI execution loop.
     Reads live Windows UIA state, selects one action, executes it via self-healing GUI pilot,
-    re-captures UIA state to verify change, and loops up to `max_steps` until done or abort.
+    waits briefly for newly launched apps, re-captures UIA state to verify change, and loops
+    up to `max_steps` until done or abort.
     """
     clean_goal = (goal or "").strip()
     if not clean_goal:
@@ -3155,7 +3257,7 @@ def run_multistep_os_loop(
     ollama_url = get_ollama_base_url()
     active_model = _resolve_available_executive_model(model, ollama_url)
     step_timeout_sec = _resolve_timeout_for_hardware(25.0)
-    get_snap = snapshot_fn or (lambda: get_ui_state_snapshot(limit=25))
+    get_snap = snapshot_fn or (lambda: get_ui_state_snapshot(limit=60))
 
     def _default_act(step_obj: Dict[str, Any]) -> Dict[str, Any]:
         act = str(step_obj.get("action") or "").strip().lower()
@@ -3177,6 +3279,8 @@ def run_multistep_os_loop(
             "model": active_model,
             "messages": msgs,
             "stream": False,
+            "think": False,
+            "keep_alive": "10m",
             "format": "json",
             "options": {"temperature": 0.1, "num_predict": 220},
         }
@@ -3193,19 +3297,6 @@ def run_multistep_os_loop(
     do_act = action_fn or _default_act
     ask_llm = llm_step_fn or _default_llm
 
-    def _compact_snapshot(snap: Dict[str, Any]) -> Dict[str, Any]:
-        els = []
-        for e in (snap.get("elements") or [])[:18]:
-            name = str(e.get("name") or e.get("title") or "").strip()
-            ctype = str(e.get("type") or e.get("control_type") or "").strip()
-            if name:
-                els.append(f"{ctype}:{name[:40]}")
-        return {
-            "window": str(snap.get("window_title") or ""),
-            "process": str(snap.get("process") or ""),
-            "elements": els,
-        }
-
     steps_log: List[Dict[str, Any]] = []
     cached_post_snap: Optional[Dict[str, Any]] = None
     cached_post_ts: float = 0.0
@@ -3217,7 +3308,10 @@ def run_multistep_os_loop(
         '{"action":"click_target"|"type_target"|"press"|"scroll"|"launch_app"|"open_url"|"done"|"abort",'
         '"target":string|null,"text":string|null,"key":string|null,"app":string|null,"url":string|null,'
         '"press_enter":bool,"reply":string}\n'
-        "Use action='done' once the goal is visibly achieved. Use 'abort' if blocked."
+        "Rules:\n"
+        "- Strictly honor negative constraints in the goal (e.g. 'do not type', 'do not send', 'just open').\n"
+        "- Use action='done' immediately once the positive goal is visibly achieved without taking forbidden extra steps.\n"
+        "- Use action='abort' if blocked or the target cannot be found."
     )
 
     for step_idx in range(1, cap + 1):
@@ -3226,7 +3320,7 @@ def run_multistep_os_loop(
             pre_snap = cached_post_snap
         else:
             pre_snap = get_snap() or {}
-        compact_pre = _compact_snapshot(pre_snap)
+        compact_pre = _compact_os_loop_snapshot(pre_snap)
         user_prompt = json.dumps({
             "goal": clean_goal,
             "step": step_idx,
@@ -3261,9 +3355,21 @@ def run_multistep_os_loop(
 
         act_res = do_act(parsed_step) or {}
         post_snap = get_snap() or {}
+        compact_post = _compact_os_loop_snapshot(post_snap)
+        # Wait up to 4s for a newly launched app window to render its UIA elements (live runs only)
+        if snapshot_fn is None and step_act == "launch_app":
+            deadline = time.monotonic() + 4.0
+            while (
+                time.monotonic() < deadline
+                and compact_post["window"] == compact_pre["window"]
+                and compact_post["elements"] == compact_pre["elements"]
+            ):
+                time.sleep(0.35)
+                post_snap = get_snap() or {}
+                compact_post = _compact_os_loop_snapshot(post_snap)
+
         cached_post_snap = post_snap
         cached_post_ts = time.monotonic()
-        compact_post = _compact_snapshot(post_snap)
         state_changed = (
             compact_post["window"] != compact_pre["window"]
             or compact_post["elements"] != compact_pre["elements"]

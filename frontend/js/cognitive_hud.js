@@ -35,7 +35,8 @@ function _ensureLabDrawer() {
     el = document.createElement('div');
     el.id = 'labDrawerOverlay';
     el.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.42);z-index:9650;display:none;justify-content:flex-end;';
-    el.onclick = function(e) { if (e.target === el) closeLabDrawer(); };
+    el.onmousedown = function(e) { if (e.target === el) { e.stopPropagation(); e.preventDefault(); } };
+    el.onclick = function(e) { if (e.target === el) { e.stopPropagation(); e.preventDefault(); closeLabDrawer(); } };
 
     el.innerHTML = ''
         + '<aside id="labDrawerPanel" style="width:min(450px,96vw);height:100vh;background:var(--bg-surface,#121216);border-left:1px solid var(--border-subtle,rgba(255,255,255,0.1));box-shadow:-12px 0 40px rgba(0,0,0,0.45);display:flex;flex-direction:column;color:var(--text-primary,#f4f4f5);font-family:var(--font-sans,system-ui,sans-serif);">'

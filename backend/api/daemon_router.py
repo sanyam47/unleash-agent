@@ -876,3 +876,62 @@ def rollback_self_patch_endpoint(patch_id: str) -> Dict[str, Any]:
     if res.get("status") in ("error", "blocked"):
         raise HTTPException(status_code=400, detail=res.get("error", "Rollback failed."))
     return res
+
+
+# ---------------------------------------------------------------------------
+# On-Demand Click-Through Screen Pointer Overlay Endpoints (Milestone A)
+# ---------------------------------------------------------------------------
+
+class PointerShowRequest(BaseModel):
+    x: int = Field(..., ge=0)
+    y: int = Field(..., ge=0)
+    label: str = Field(default="")
+    duration_sec: float = Field(default=6.0, ge=0.5, le=30.0)
+
+
+class PointerLocateRequest(BaseModel):
+    target: str = Field(..., min_length=1)
+    label: str = Field(default="")
+    window_title: Optional[str] = Field(default=None)
+    duration_sec: float = Field(default=6.0, ge=0.5, le=30.0)
+
+
+@router.get("/pointer/status")
+def get_pointer_status_endpoint() -> Dict[str, Any]:
+    """Returns current on-demand Screen Pointer Overlay status."""
+    from backend.core.pointer_overlay import get_pointer_status
+    return {"status": "success", **get_pointer_status()}
+
+
+@router.post("/pointer/show")
+def show_pointer_endpoint(req: PointerShowRequest) -> Dict[str, Any]:
+    """Draws a click-through glowing arrow + tooltip at explicit screen coordinates."""
+    from backend.core.pointer_overlay import show_screen_pointer
+    return show_screen_pointer(
+        target_x=req.x,
+        target_y=req.y,
+        label=req.label,
+        duration_sec=req.duration_sec,
+    )
+
+
+@router.post("/pointer/locate")
+def locate_and_point_endpoint(req: PointerLocateRequest) -> Dict[str, Any]:
+    """Locates a UI element semantically via Windows UIA and points at it without clicking."""
+    from backend.core.pointer_overlay import locate_and_point_ui_target
+    res = locate_and_point_ui_target(
+        target_desc=req.target,
+        label=req.label,
+        window_title=req.window_title,
+        duration_sec=req.duration_sec,
+    )
+    if res.get("status") == "error":
+        raise HTTPException(status_code=400, detail=res.get("error", "Pointer lookup failed."))
+    return res
+
+
+@router.post("/pointer/dismiss")
+def dismiss_pointer_endpoint() -> Dict[str, Any]:
+    """Dismisses any currently visible Screen Pointer Overlay immediately."""
+    from backend.core.pointer_overlay import dismiss_screen_pointer
+    return dismiss_screen_pointer()

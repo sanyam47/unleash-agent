@@ -1156,7 +1156,7 @@ _EXECUTIVE_RESPONSE_JSON_SCHEMA: Dict[str, Any] = {
         "action": {
             "type": "string",
             "enum": [
-                "launch_app", "open_url", "web_lookup", "recall_memory",
+                "launch_app", "open_url", "ui_interact", "os_loop", "point_to_target", "web_lookup", "recall_memory",
                 "brainstorm_start", "brainstorm_end",
                 "system_control", "hardware_telemetry", "desktop_perception",
                 "inspect_screen", "inspect_webcam", "watch_meeting", "summarize_meeting", "create_dashboard", "capture_photo", "manage_reminder", "auxiliary_task", "conversational",
@@ -1165,6 +1165,7 @@ _EXECUTIVE_RESPONSE_JSON_SCHEMA: Dict[str, Any] = {
         "app": {"type": ["string", "null"]},
         "url": {"type": ["string", "null"]},
         "query": {"type": ["string", "null"]},
+        "target": {"type": ["string", "null"]},
         "command": {"type": ["string", "null"]},
         "metric": {"type": ["string", "null"]},
         "days_ago": {"type": ["integer", "null"]},
@@ -2334,6 +2335,25 @@ def _execute_parsed_executive_action(
         except Exception as exc:
             return {"status": "error", "action": "ui_interact", "reply": f"UI interaction failed: {exc}"}
 
+    if action == "point_to_target":
+        from backend.core.pointer_overlay import locate_and_point_ui_target
+        target_desc = (parsed.get("target") or parsed.get("query") or clean).strip()
+        p_res = locate_and_point_ui_target(target_desc=target_desc, label=target_desc)
+        if p_res.get("status") == "found":
+            matched = p_res.get("matched_name") or target_desc
+            return {
+                "status": "success",
+                "action": "point_to_target",
+                "reply": reply or f"Pointing at '{matched}' on your screen.",
+                "result": p_res,
+            }
+        return {
+            "status": "error",
+            "action": "point_to_target",
+            "reply": f"I couldn't find '{target_desc}' visible on the active screen.",
+            "result": p_res,
+        }
+
     if action == "os_loop":
         print(f"[Executive Action]: action=os_loop goal={str(parsed.get('query') or clean)[:80]!r}")
         loop_goal = (parsed.get("query") or clean).strip()
@@ -2708,7 +2728,7 @@ def dispatch_semantic_executive_action(
         "Analyze the user's intent from their natural language. You have executive control over desktop apps, browser URLs, live web lookup, system controls, and diagnostics.\n"
         "Output ONLY a valid JSON object matching this exact schema:\n"
         "{\n"
-        '  "action": "launch_app" | "close_app" | "open_url" | "ui_interact" | "os_loop" | "web_lookup" | "recall_memory" | "brainstorm_start" | "brainstorm_end" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "inspect_webcam" | "watch_meeting" | "summarize_meeting" | "create_dashboard" | "capture_photo" | "manage_reminder" | "auxiliary_task" | "conversational",\n'
+        '  "action": "launch_app" | "close_app" | "open_url" | "ui_interact" | "os_loop" | "point_to_target" | "web_lookup" | "recall_memory" | "brainstorm_start" | "brainstorm_end" | "system_control" | "hardware_telemetry" | "desktop_perception" | "inspect_screen" | "inspect_webcam" | "watch_meeting" | "summarize_meeting" | "create_dashboard" | "capture_photo" | "manage_reminder" | "auxiliary_task" | "conversational",\n'
         '  "app": string or null (application or process to launch or close),\n'
         '  "url": string or null (full web URL to open visibly in browser),\n'
         '  "query": string or null (search terms for open_url search, ui_interact text, web_lookup, or recall_memory),\n'
@@ -2733,7 +2753,8 @@ def dispatch_semantic_executive_action(
         "- ONLY set action='launch_app' when opening or playing something on a local desktop application (not a website or browser).\n"
         "- If user asks which apps, IDE, or dev stack are currently open (NOT RAM, CPU, or battery usage), set action='desktop_perception'. Never put guessed RAM/CPU numbers in 'reply'.\n"
         "- If user asks what is on their screen, to look at the screen, or inspect what is displayed, set action='inspect_screen'.\n"
-        "- If user asks to watch, record, track, or follow a live meeting until it ends, set action='watch_meeting'.\n"
+        "- If the user asks where a button/setting/item is, or asks to point at / highlight something on screen without clicking it, set action='point_to_target' and target='<label>'.\n"
+        "- If the user asks to watch, record, track, or follow a live meeting until it ends, set action='watch_meeting'.\n"
         "- If user asks to summarize or recap a meeting, call, slides, or what's happening on screen, set action='summarize_meeting'.\n"
         "- If user asks you to look through the webcam/camera to identify something they are holding or showing ('what is this in my hand?'), set action='inspect_webcam'.\n"
         "- Decide autonomously if an interactive multi-panel visual dashboard helps the user study, compare, or research better; if so (or when asked for a dashboard), set action='create_dashboard'.\n"

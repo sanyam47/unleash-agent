@@ -163,8 +163,11 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
             "data": s_res,
         }
 
-    # Tier 0 Active Project / Workspace Check (never send personal project queries to web search!)
-    if re.search(r"\b(?:are\s+we\s+working\s+on\s+any\s+project|what\s+project(?:s)?\s+(?:am\s+i|are\s+we)\s+working\s+on|what\s+are\s+we\s+working\s+on|any\s+active\s+project(?:s)?)\b", clock_clean):
+    # Tier 0 Active Project / Workspace Check (never send personal project queries to web search or hallucinating small LLM!)
+    if re.search(
+        r"\b(?:working\s+on\s+(?:any|a|which|what)\s+project(?:s)?|(?:what|which)\s+project(?:s)?(?:\s+(?:am\s+i|are\s+we|is\s+(?:this|active|open|it)))?|what\s+(?:am\s+i|are\s+we)\s+(?:currently\s+)?working\s+on|any\s+(?:active|open|current)\s+project(?:s)?)\b",
+        clock_clean,
+    ):
         parts: List[str] = []
         try:
             from backend.core.cognitive_loop import build_perception_snapshot
@@ -177,9 +180,10 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
                 parts.append(f"Active tasks: {', '.join(tasks[:2])}.")
             rfiles = snap.get("recent_files") or []
             if rfiles:
-                parts.append(f"Recent files: {', '.join(str(f) for f in rfiles[:3])}.")
+                short_files = [str(f).replace("\\", "/").split("/")[-1] for f in rfiles[:3]]
+                parts.append(f"Recently edited: {', '.join(short_files)}.")
             aw = str(snap.get("active_window") or "").strip()
-            if aw:
+            if aw and aw.lower() not in ("desktop", "program manager"):
                 parts.append(f"Active window: {aw}.")
         except Exception:
             pass

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -160,9 +161,11 @@ def test_mobile_pwa_and_auth() -> None:
                 assert vt.status_code == 200 and vt.json()["call_mode"] is True and vt.json()["reply"] == "Hi from laptop!"
 
             # 10. In-app APK self-updater reports latest version cleanly
+            import json as _json
+            expected_ver = _json.loads((ROOT / "mobile-app" / "app.json").read_text(encoding="utf-8"))["expo"]["version"]
             upd = client.get("/api/mobile/app-update?current_version=1.0.0", headers=new_hdr)
             assert upd.status_code == 200 and upd.json()["status"] == "success"
-            assert upd.json()["latest_version"] == "2.0.0"
+            assert upd.json()["latest_version"] == expected_ver
             assert upd.json()["update_available"] == upd.json()["apk_available"]
 
             # 10b. Persistent mobile chat history + clear
@@ -189,17 +192,19 @@ def test_mobile_pwa_and_auth() -> None:
                 assert "jarvis-qlora:latest" in tmp_voice_cfg.read_text(encoding="utf-8")
                 assert client.post("/api/mobile/model", headers=new_hdr, json={"model": "nonexistent:99b"}).status_code == 400
 
-            # 12. Autonomous urgent-only call escalation, quiet hours, & cooldown
+            # 12. Autonomous urgent-only call escalation, PC-active guard, quiet hours, & cooldown
             cp = client.post(
                 "/api/mobile/call-policy",
                 json={"calls_enabled": True, "call_cooldown_sec": 1800, "quiet_hours_enabled": True, "quiet_start_hour": 23, "quiet_end_hour": 7},
             )
             assert cp.status_code == 200 and cp.json()["quiet_hours_enabled"] is True
-            assert mr.should_escalate_to_call("normal", now_hour=14)[0] is False
-            assert mr.should_escalate_to_call("high", now_hour=2)[0] is False  # quiet hours blocks high
-            assert mr.should_escalate_to_call("critical", now_hour=2, now_ts=9999999999.0)[0] is True  # critical breaks quiet hours
-            # Cooldown immediately after last_call_ts blocks another autonomous call
-            assert mr.should_escalate_to_call("high", now_hour=14)[0] is False
+            assert mr.should_escalate_to_call("normal", now_hour=14, pc_idle_sec=600)[0] is False
+            assert mr.should_escalate_to_call("critical", now_hour=14, pc_idle_sec=10, now_ts=9999999999.0) == (False, "user_active_on_pc")
+            assert mr.should_escalate_to_call("high", now_hour=2, pc_idle_sec=600)[0] is False  # quiet hours blocks high
+            assert mr.should_escalate_to_call("critical", now_hour=2, pc_idle_sec=600, now_ts=9999999999.0)[0] is True  # critical breaks quiet hours
+            # Cooldown immediately after last_call_ts blocks another 'high' call, while 'critical' only has 5-min gap
+            assert mr.should_escalate_to_call("high", now_hour=14, pc_idle_sec=600)[0] is False
+            assert mr.should_escalate_to_call("critical", now_hour=14, pc_idle_sec=600, now_ts=time.time() + 360)[0] is True
 
             # 13. Hands-free voice-audio upload transcribes & dispatches to active model
             with patch.object(mr, "_transcribe_audio_file_local", return_value="hello from my phone"), patch(

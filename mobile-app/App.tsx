@@ -703,6 +703,16 @@ function RootApp() {
 
   const handleCallOrbPress = async () => {
     if (!callActive) {
+      try {
+        const perm = await Audio.requestPermissionsAsync();
+        if (!perm.granted) {
+          setCallReply('Microphone permission is needed for live calls.');
+          return;
+        }
+      } catch {
+        setCallReply('Could not request microphone permission.');
+        return;
+      }
       setCallActive(true);
       callActiveRef.current = true;
       setMicMuted(false);

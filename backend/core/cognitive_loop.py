@@ -705,27 +705,28 @@ def reflect_once(
                     json.dumps(verdict["payload"], ensure_ascii=False),
                 ),
             )
-            try:
-                from backend.api.mobile_router import enqueue_mobile_event, should_escalate_to_call
-                raw_urgency = str(verdict.get("urgency") or "normal").strip().lower()
-                # Treat critically low battery off AC as critical even if LLM didn't tag it
-                bat_pct = snap.get("battery_pct")
-                if (
-                    raw_urgency not in ("high", "critical")
-                    and bat_pct is not None
-                    and not snap.get("battery_ac", True)
-                    and float(bat_pct) <= 15.0
-                ):
-                    raw_urgency = "critical"
-                ring, _reason = should_escalate_to_call(urgency=raw_urgency)
-                enqueue_mobile_event(
-                    kind="call" if ring else "message",
-                    title=title,
-                    body=verdict["message"],
-                    priority="high" if ring else "normal",
-                )
-            except Exception:
-                pass
+            if emit_hud_alert:
+                try:
+                    from backend.api.mobile_router import enqueue_mobile_event, should_escalate_to_call
+                    raw_urgency = str(verdict.get("urgency") or "normal").strip().lower()
+                    # Treat critically low battery off AC as critical even if LLM didn't tag it
+                    bat_pct = snap.get("battery_pct")
+                    if (
+                        raw_urgency not in ("high", "critical")
+                        and bat_pct is not None
+                        and not snap.get("battery_ac", True)
+                        and float(bat_pct) <= 15.0
+                    ):
+                        raw_urgency = "critical"
+                    ring, _reason = should_escalate_to_call(urgency=raw_urgency)
+                    enqueue_mobile_event(
+                        kind="call" if ring else "message",
+                        title=title,
+                        body=verdict["message"],
+                        priority="high" if ring else "normal",
+                    )
+                except Exception:
+                    pass
         conn.commit()
 
     silent_action_result: Optional[Dict[str, Any]] = None

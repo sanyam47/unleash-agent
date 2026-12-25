@@ -56,7 +56,7 @@ _MOBILE_CALL_LOCK = threading.RLock()
 _MOBILE_CALL_ACTIVE_UNTIL = 0.0
 
 
-def mark_mobile_call_active(active: bool = True, lease_sec: float = 180.0) -> None:
+def mark_mobile_call_active(active: bool = True, lease_sec: float = 15.0) -> None:
     """Silences the laptop wake-word speaker while the user is talking on the phone app."""
     global _MOBILE_CALL_ACTIVE_UNTIL
     with _MOBILE_CALL_LOCK:
@@ -452,18 +452,42 @@ def _is_in_quiet_hours(hour: int, start_hour: int, end_hour: int) -> bool:
     return h >= s or h < e
 
 
+def _get_pc_idle_seconds() -> Optional[float]:
+    """Returns seconds since last mouse/keyboard input on Windows (None if unavailable)."""
+    import os
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        class _LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+
+        lii = _LASTINPUTINFO()
+        lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
+            return None
+        tick = ctypes.windll.kernel32.GetTickCount()
+        elapsed_ms = (int(tick) - int(lii.dwTime)) & 0xFFFFFFFF
+        return max(0.0, elapsed_ms / 1000.0)
+    except Exception:
+        return None
+
+
 def should_escalate_to_call(
     urgency: str = "normal",
     force: bool = False,
     now_hour: Optional[int] = None,
     now_ts: Optional[float] = None,
+    pc_idle_sec: Optional[float] = None,
 ) -> tuple:
     """
     Decides whether a proactive alert should ring the user's phone as a Call
     versus arriving as a quiet message. Enforces:
       - calls_enabled toggle
-      - quiet hours (supports overnight ranges like 23 -> 7)
-      - anti-spam cooldown (default 30 min between autonomous calls)
+      - active-at-PC guard (doesn't ring your phone while you're using your laptop!)
+      - quiet hours (supports overnight ranges like 23 -> 7; bypassed by 'critical')
+      - anti-spam cooldown (30 min for 'high', short 5 min safety gap for 'critical')
     """
     if force:
         return True, "forced"
@@ -473,14 +497,22 @@ def should_escalate_to_call(
     auth = _load_or_create_token(rotate=False)
     if not bool(auth.get("calls_enabled", True)):
         return False, "calls_disabled"
+
+    # If user is actively working on the PC (<120s idle), keep it on the laptop HUD instead of ringing phone
+    idle = _get_pc_idle_seconds() if pc_idle_sec is None else float(pc_idle_sec)
+    if idle is not None and idle < 120.0:
+        return False, "user_active_on_pc"
+
     cur_hour = time.localtime().tm_hour if now_hour is None else int(now_hour)
     if bool(auth.get("quiet_hours_enabled", False)) and norm_u != "critical":
         if _is_in_quiet_hours(cur_hour, int(auth.get("quiet_start_hour", 23)), int(auth.get("quiet_end_hour", 7))):
             return False, "quiet_hours"
-    cooldown = max(0, int(auth.get("call_cooldown_sec", 1800)))
+
+    base_cooldown = max(0, int(auth.get("call_cooldown_sec", 1800)))
+    effective_cooldown = min(base_cooldown, 300) if norm_u == "critical" else base_cooldown
     cur_ts = time.time() if now_ts is None else float(now_ts)
     last_ts = float(auth.get("last_call_ts") or 0.0)
-    if cooldown > 0 and last_ts > 0.0 and (cur_ts - last_ts) < cooldown:
+    if effective_cooldown > 0 and last_ts > 0.0 and (cur_ts - last_ts) < effective_cooldown:
         return False, "cooldown"
     return True, "urgent_allowed"
 
@@ -982,7 +1014,7 @@ def mobile_call_state_endpoint(req: MobileCallStateRequest) -> Dict[str, Any]:
 @router.post("/voice-turn", dependencies=[Depends(require_mobile_auth)])
 def mobile_voice_turn_endpoint(req: MobileChatRequest) -> Dict[str, Any]:
     """Live Call Mode turn handler (attaches real local Piper TTS WAV clip when speak=True)."""
-    mark_mobile_call_active(active=True, lease_sec=180.0)
+    mark_mobile_call_active(active=True, lease_sec=15.0)
     out = mobile_chat_endpoint(req)
     out["call_mode"] = True
     if req.speak and out.get("reply"):
@@ -1024,8 +1056,8 @@ async def mobile_voice_audio_endpoint(audio: UploadFile = File(...)) -> Dict[str
     import os
     import tempfile
 
-    # Silence laptop wake-word listener immediately while phone voice turn is active
-    mark_mobile_call_active(active=True, lease_sec=180.0)
+    # Silence laptop wake-word listener briefly during this active phone voice turn (15s lease)
+    mark_mobile_call_active(active=True, lease_sec=15.0)
 
     raw = await audio.read()
     if not raw:

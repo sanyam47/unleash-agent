@@ -20,6 +20,6 @@ jobs:
       - name: Install core test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install fastapi pydantic uvicorn networkx numpy pillow
+          pip install fastapi pydantic uvicorn networkx numpy pillow httpx segno python-multipart
       - name: Run CI verification gate
         run: python backend/tests/run_ci_gate.py

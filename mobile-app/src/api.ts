@@ -128,7 +128,7 @@ export interface VoiceAudioResponse {
   tts_clip_id?: string | null;
 }
 
-export const APP_VERSION = '2.0.0';
+export const APP_VERSION = '2.0.1';
 
 let cachedDeviceId: string | null = null;
 

@@ -1,33 +1,46 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Animated,
   FlatList,
   Image,
   KeyboardAvoidingView,
+  Linking,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  Vibration,
   View,
 } from 'react-native';
+import { Audio } from 'expo-av';
+import { CameraView, useCameraPermissions } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
 import * as Speech from 'expo-speech';
 import * as Updates from 'expo-updates';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import {
+  APP_VERSION,
+  AppUpdateInfo,
   clearCreds,
+  getOrCreateDeviceId,
   LabResponse,
   loadCreds,
   mobileApi,
   MobileCreds,
+  MobileEventItem,
+  ModelItem,
   OverviewResponse,
+  parseQrPairPayload,
   saveCreds,
   TaskItem,
 } from './src/api';
 import { theme } from './src/theme';
+import { nativeCall } from './src/nativeCall';
 
 type Tab = 'chat' | 'call' | 'lab' | 'laptop';
 
@@ -37,32 +50,111 @@ interface ChatMsg {
   text: string;
 }
 
+function formatCallDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function ThinkingDots() {
+  const a1 = useRef(new Animated.Value(0.3)).current;
+  const a2 = useRef(new Animated.Value(0.3)).current;
+  const a3 = useRef(new Animated.Value(0.3)).current;
+  useEffect(() => {
+    const makePulse = (v: Animated.Value, delay: number) =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.delay(delay),
+          Animated.timing(v, { toValue: 1, duration: 320, useNativeDriver: true }),
+          Animated.timing(v, { toValue: 0.3, duration: 320, useNativeDriver: true }),
+        ]),
+      );
+    const l1 = makePulse(a1, 0);
+    const l2 = makePulse(a2, 160);
+    const l3 = makePulse(a3, 320);
+    l1.start();
+    l2.start();
+    l3.start();
+    return () => {
+      l1.stop();
+      l2.stop();
+      l3.stop();
+    };
+  }, [a1, a2, a3]);
+  return (
+    <View style={[styles.msg, styles.msgBot, styles.rowCenter, { gap: 5, paddingVertical: 12 }]}>
+      {[a1, a2, a3].map((anim, i) => (
+        <Animated.View
+          key={i}
+          style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: theme.muted, opacity: anim }}
+        />
+      ))}
+    </View>
+  );
+}
+
 function RootApp() {
   const [booting, setBooting] = useState(true);
   const [creds, setCreds] = useState<MobileCreds | null>(null);
+  const [deviceId, setDeviceId] = useState('');
   const [urlInput, setUrlInput] = useState('http://');
   const [tokenInput, setTokenInput] = useState('');
   const [pairErr, setPairErr] = useState('');
-  const [tab, setTab] = useState<Tab>('chat');
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrScannedLock, setQrScannedLock] = useState(false);
+  const [camPerm, requestCamPerm] = useCameraPermissions();
 
+  const [tab, setTab] = useState<Tab>('chat');
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [chatText, setChatText] = useState('');
   const [sending, setSending] = useState(false);
 
   const [callInput, setCallInput] = useState('');
-  const [callReply, setCallReply] = useState('Ready to talk with your local PC.');
+  const [callReply, setCallReply] = useState('Tap Call to start a real 1-on-1 voice call.');
+  const [callTranscript, setCallTranscript] = useState('');
   const [callMuted, setCallMuted] = useState(false);
+  const [micMuted, setMicMuted] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(true);
+  const [callShowType, setCallShowType] = useState(false);
+  const [callSeconds, setCallSeconds] = useState(0);
+  const [callActive, setCallActive] = useState(false);
+  const [callPhase, setCallPhase] = useState<'idle' | 'listening' | 'thinking' | 'speaking'>('idle');
   const [callBusy, setCallBusy] = useState(false);
+  const recordingRef = useRef<Audio.Recording | null>(null);
+  const soundRef = useRef<Audio.Sound | null>(null);
+  const vadTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const callTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const callActiveRef = useRef(false);
+  const micMutedRef = useRef(false);
+  const callMutedRef = useRef(false);
+  const speakerOnRef = useRef(true);
+  const credsRef = useRef<MobileCreds | null>(null);
+  const orbPulse = useRef(new Animated.Value(1)).current;
+  callActiveRef.current = callActive;
+  micMutedRef.current = micMuted;
+  callMutedRef.current = callMuted;
+  speakerOnRef.current = speakerOn;
+  credsRef.current = creds;
 
   const [lab, setLab] = useState<LabResponse>({ status: 'ok', proposals: [], sim_runs: [], patches: [] });
   const [tasks, setTasks] = useState<TaskItem[]>([]);
-  const [openAppName, setOpenAppName] = useState('');
+  const [volToast, setVolToast] = useState('');
   const [screenUri, setScreenUri] = useState<string | null>(null);
+  const [screenErr, setScreenErr] = useState('');
+  const [screenLoading, setScreenLoading] = useState(false);
+
+  const [pendingAlerts, setPendingAlerts] = useState<MobileEventItem[]>([]);
+  const [incomingCall, setIncomingCall] = useState<MobileEventItem | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelsList, setModelsList] = useState<ModelItem[]>([]);
+  const [switchingModel, setSwitchingModel] = useState(false);
+  const lastAnnouncedCallId = useRef<string | null>(null);
 
   useEffect(() => {
     (async () => {
-      // Check Expo OTA updates quietly on startup in production APK builds
       try {
         if (!__DEV__ && Updates.isEnabled) {
           const upd = await Updates.checkForUpdateAsync();
@@ -75,24 +167,69 @@ function RootApp() {
       } catch {
         // Offline or dev mode — continue normally
       }
+      const id = await getOrCreateDeviceId();
+      setDeviceId(id);
       const saved = await loadCreds();
-      if (saved) {
-        setCreds(saved);
-      }
+      if (saved) setCreds(saved);
       setBooting(false);
     })();
   }, []);
+
+  const handleAuthError = async (err: any) => {
+    const msg = String(err?.message || '');
+    if (msg === 'UNAUTHORIZED') {
+      await clearCreds();
+      setCreds(null);
+      setIncomingCall(null);
+      setPairErr('Pairing token expired or rotated. Scan the QR code on your laptop to re-pair.');
+    } else if (msg === 'RATE_LIMITED') {
+      setPairErr('Too many failed attempts — wait a few minutes and try again.');
+    } else if (msg.includes('locked') || msg === 'DEVICE_LOCKED') {
+      await clearCreds();
+      setCreds(null);
+      setIncomingCall(null);
+      setPairErr('This laptop is locked to another device. Revoke & Rotate on your laptop first.');
+    }
+  };
 
   const refreshOverview = async (c: MobileCreds) => {
     try {
       const ov = await mobileApi.overview(c);
       setOverview(ov);
     } catch (e: any) {
-      if (e?.message === 'UNAUTHORIZED') {
-        await clearCreds();
-        setCreds(null);
-        setPairErr('Pairing token expired or rotated. Pair again.');
+      await handleAuthError(e);
+    }
+  };
+
+  const refreshEvents = async (c: MobileCreds) => {
+    try {
+      const res = await mobileApi.events(c, true);
+      const list = res.events || [];
+      setPendingAlerts(list.filter((e) => e.kind === 'message'));
+      if (res.pending_call) {
+        setIncomingCall(res.pending_call);
+        if (lastAnnouncedCallId.current !== res.pending_call.id) {
+          lastAnnouncedCallId.current = res.pending_call.id;
+          nativeCall.showIncomingCall(
+            res.pending_call.id,
+            res.pending_call.title || 'Unleash',
+            res.pending_call.body || 'Incoming voice call from your laptop.',
+          );
+          Vibration.vibrate([0, 600, 400, 600, 400, 600], true);
+          if (!callMuted) {
+            Speech.stop();
+            Speech.speak(res.pending_call.body || 'Incoming call from Unleash on your laptop.', {
+              language: 'en-US',
+              rate: 1.0,
+            });
+          }
+        }
+      } else {
+        setIncomingCall(null);
+        Vibration.cancel();
       }
+    } catch (e: any) {
+      await handleAuthError(e);
     }
   };
 
@@ -113,17 +250,136 @@ function RootApp() {
     }
   };
 
+  const checkAppUpdate = async (c: MobileCreds) => {
+    setCheckingUpdate(true);
+    try {
+      const info = await mobileApi.appUpdateInfo(c);
+      setUpdateInfo(info);
+    } catch {
+      // ignore transient offline error
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const openModelPicker = async () => {
+    if (!creds) return;
+    setModelPickerOpen(true);
+    try {
+      const res = await mobileApi.models(creds);
+      setModelsList(res.models || []);
+    } catch {
+      // keep existing list if transient error
+    }
+  };
+
+  const handleSelectModel = async (modelName: string) => {
+    if (!creds || switchingModel) return;
+    setSwitchingModel(true);
+    try {
+      await mobileApi.setModel(creds, modelName);
+      setOverview((prev) => (prev ? { ...prev, active_model: modelName } : prev));
+      setModelPickerOpen(false);
+    } catch {
+      Alert.alert('Could not switch model', 'Make sure your laptop and Ollama are running.');
+    } finally {
+      setSwitchingModel(false);
+    }
+  };
+
+  const loadChatHistory = async (c: MobileCreds) => {
+    try {
+      const res = await mobileApi.chatHistory(c);
+      if (Array.isArray(res.messages)) {
+        setMessages(
+          res.messages.map((m) => ({
+            id: m.id,
+            role: m.role === 'user' ? 'user' : 'bot',
+            text: m.text,
+          })),
+        );
+      }
+    } catch {
+      // ignore transient error
+    }
+  };
+
   useEffect(() => {
     if (!creds) return;
+    nativeCall.requestNotificationPermission();
     refreshOverview(creds);
     refreshLab(creds);
-    const id = setInterval(() => refreshOverview(creds), 20000);
-    return () => clearInterval(id);
+    refreshEvents(creds);
+    checkAppUpdate(creds);
+    loadChatHistory(creds);
+    const handleNativeAction = async (ev: { action: 'answer' | 'decline' | 'hangup'; eventId: string }) => {
+      if (ev.action === 'hangup') {
+        await endLiveCall();
+      } else if (ev.action === 'decline') {
+        Vibration.cancel();
+        Speech.stop();
+        setIncomingCall(null);
+        if (ev.eventId) {
+          try { await mobileApi.ackEvent(creds, ev.eventId, 'decline'); } catch { /* ignore */ }
+        }
+      } else if (ev.action === 'answer') {
+        Vibration.cancel();
+        Speech.stop();
+        setIncomingCall(null);
+        setTab('call');
+        if (ev.eventId) {
+          try { await mobileApi.ackEvent(creds, ev.eventId, 'answer'); } catch { /* ignore */ }
+        }
+        setCallActive(true);
+        callActiveRef.current = true;
+        nativeCall.startOngoingCall('Unleash');
+        startListeningTurn();
+      }
+    };
+    const unsubNative = nativeCall.subscribe(handleNativeAction);
+    nativeCall.consumePendingAction().then((pending) => {
+      if (pending) handleNativeAction(pending);
+    });
+    const ovId = setInterval(() => refreshOverview(creds), 20000);
+    const evId = setInterval(() => refreshEvents(creds), 5000);
+    return () => {
+      unsubNative();
+      clearInterval(ovId);
+      clearInterval(evId);
+      Vibration.cancel();
+    };
   }, [creds]);
 
-  const handlePair = async () => {
+  useEffect(() => {
+    if (callActive) {
+      setCallSeconds(0);
+      callTimerRef.current = setInterval(() => setCallSeconds((s) => s + 1), 1000);
+    } else if (callTimerRef.current) {
+      clearInterval(callTimerRef.current);
+      callTimerRef.current = null;
+    }
+    return () => {
+      if (callTimerRef.current) clearInterval(callTimerRef.current);
+    };
+  }, [callActive]);
+
+  useEffect(() => {
+    if (callPhase === 'idle') {
+      orbPulse.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(orbPulse, { toValue: callPhase === 'speaking' ? 1.09 : 1.05, duration: callPhase === 'thinking' ? 420 : 650, useNativeDriver: true }),
+        Animated.timing(orbPulse, { toValue: 1, duration: callPhase === 'thinking' ? 420 : 650, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [callPhase, orbPulse]);
+
+  const attemptPair = async (candidate: MobileCreds) => {
     setPairErr('');
-    const candidate: MobileCreds = { serverUrl: urlInput.trim(), token: tokenInput.trim() };
     if (!candidate.serverUrl.startsWith('http') || !candidate.token) {
       setPairErr('Enter your laptop URL (http://...) and pairing token.');
       return;
@@ -133,8 +389,100 @@ function RootApp() {
       await saveCreds(candidate);
       setCreds(candidate);
       setOverview(ov);
+      setQrOpen(false);
     } catch (e: any) {
-      setPairErr(e?.message === 'UNAUTHORIZED' ? 'Invalid pairing token.' : 'Could not reach your laptop.');
+      setQrOpen(false);
+      const msg = String(e?.message || '');
+      if (msg === 'UNAUTHORIZED') {
+        setPairErr('Invalid pairing token.');
+      } else if (msg === 'RATE_LIMITED') {
+        setPairErr('Too many failed attempts. Wait a few minutes.');
+      } else if (msg.includes('locked') || msg === 'DEVICE_LOCKED') {
+        setPairErr('Laptop is locked to another device. Click Revoke & Rotate on your PC.');
+      } else if (msg.includes('Tailscale')) {
+        setPairErr('Tailscale-only lock is active on your laptop. Connect via Tailscale.');
+      } else {
+        setPairErr('Could not reach your laptop. Check Wi-Fi or Tailscale.');
+      }
+    }
+  };
+
+  const openQrScanner = async () => {
+    setPairErr('');
+    setQrScannedLock(false);
+    if (!camPerm?.granted) {
+      const res = await requestCamPerm();
+      if (!res.granted) {
+        setPairErr('Camera permission is required to scan the QR code.');
+        return;
+      }
+    }
+    setQrOpen(true);
+  };
+
+  const handleBarcodeScanned = async ({ data }: { data: string }) => {
+    if (qrScannedLock) return;
+    const parsed = parseQrPairPayload(data);
+    if (!parsed) return;
+    setQrScannedLock(true);
+    setUrlInput(parsed.serverUrl);
+    setTokenInput(parsed.token);
+    await attemptPair(parsed);
+    setQrScannedLock(false);
+  };
+
+  const handleAnswerCall = async () => {
+    if (!creds || !incomingCall) return;
+    Vibration.cancel();
+    Speech.stop();
+    const call = incomingCall;
+    setIncomingCall(null);
+    setCallReply(call.body || 'Connected to your laptop.');
+    setTab('call');
+    nativeCall.startOngoingCall(call.title || 'Unleash');
+    try {
+      await mobileApi.ackEvent(creds, call.id, 'answer');
+    } catch {
+      // ignore
+    }
+    if (!callMuted && call.body) {
+      Speech.speak(call.body, {
+        language: 'en-US',
+        rate: 1.02,
+        onDone: () => {
+          setCallActive(true);
+          callActiveRef.current = true;
+          startListeningTurn();
+        },
+      });
+    } else {
+      setCallActive(true);
+      callActiveRef.current = true;
+      startListeningTurn();
+    }
+  };
+
+  const handleDeclineCall = async () => {
+    if (!creds || !incomingCall) return;
+    Vibration.cancel();
+    Speech.stop();
+    nativeCall.endCall();
+    const call = incomingCall;
+    setIncomingCall(null);
+    try {
+      await mobileApi.ackEvent(creds, call.id, 'decline');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDismissAlert = async (alertItem: MobileEventItem) => {
+    if (!creds) return;
+    setPendingAlerts((prev) => prev.filter((a) => a.id !== alertItem.id));
+    try {
+      await mobileApi.ackEvent(creds, alertItem.id, 'read');
+    } catch {
+      // ignore
     }
   };
 
@@ -160,22 +508,296 @@ function RootApp() {
     }
   };
 
+  const clearVadTimer = () => {
+    if (vadTimerRef.current) {
+      clearInterval(vadTimerRef.current);
+      vadTimerRef.current = null;
+    }
+  };
+
+  const stopRecordingSafe = async (): Promise<string | null> => {
+    clearVadTimer();
+    const rec = recordingRef.current;
+    recordingRef.current = null;
+    if (!rec) return null;
+    try {
+      await rec.stopAndUnloadAsync();
+      return rec.getURI();
+    } catch {
+      return null;
+    }
+  };
+
+  const stopPlaybackSafe = async () => {
+    Speech.stop();
+    const snd = soundRef.current;
+    soundRef.current = null;
+    if (snd) {
+      try {
+        await snd.stopAsync();
+        await snd.unloadAsync();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const applyAudioRoute = async (forRecording: boolean) => {
+    try {
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: forRecording,
+        playsInSilentModeIOS: true,
+        playThroughEarpieceAndroid: !speakerOnRef.current,
+        shouldDuckAndroid: true,
+      });
+    } catch {
+      // ignore
+    }
+  };
+
+  const playReplyAudio = async (reply: string, ttsClipId?: string | null) => {
+    const activeCreds = credsRef.current;
+    if (callMutedRef.current || !callActiveRef.current) {
+      if (callActiveRef.current && !micMutedRef.current) startListeningTurn();
+      else setCallPhase('idle');
+      return;
+    }
+    setCallPhase('speaking');
+    await stopPlaybackSafe();
+
+    const finishCallback = () => {
+      if (callActiveRef.current && !micMutedRef.current) startListeningTurn();
+      else setCallPhase('idle');
+    };
+
+    if (ttsClipId && activeCreds && deviceId) {
+      try {
+        await applyAudioRoute(false);
+        const url = mobileApi.ttsClipUrl(activeCreds, ttsClipId, deviceId);
+        const { sound } = await Audio.Sound.createAsync(
+          { uri: url },
+          { shouldPlay: true, volume: 1.0 },
+        );
+        soundRef.current = sound;
+        sound.setOnPlaybackStatusUpdate((status) => {
+          if (status.isLoaded && status.didJustFinish) {
+            stopPlaybackSafe();
+            finishCallback();
+          }
+        });
+        return;
+      } catch {
+        // fall through to expo-speech
+      }
+    }
+
+    Speech.speak(reply, {
+      language: 'en-US',
+      rate: 1.02,
+      onDone: finishCallback,
+      onStopped: () => {
+        if (!callActiveRef.current) setCallPhase('idle');
+      },
+      onError: finishCallback,
+    });
+  };
+
+  const endLiveCall = async () => {
+    setCallActive(false);
+    callActiveRef.current = false;
+    setCallPhase('idle');
+    setCallBusy(false);
+    setCallShowType(false);
+    nativeCall.endCall();
+    await stopPlaybackSafe();
+    await stopRecordingSafe();
+  };
+
+  const startListeningTurn = async () => {
+    const activeCreds = credsRef.current;
+    if (!activeCreds || !callActiveRef.current || micMutedRef.current) return;
+    await stopPlaybackSafe();
+    await stopRecordingSafe();
+
+    try {
+      const perm = await Audio.requestPermissionsAsync();
+      if (!perm.granted) {
+        setCallReply('Microphone permission is needed for live calls.');
+        await endLiveCall();
+        return;
+      }
+      await applyAudioRoute(true);
+      const rec = new Audio.Recording();
+      await rec.prepareToRecordAsync({
+        ...Audio.RecordingOptionsPresets.HIGH_QUALITY,
+        isMeteringEnabled: true,
+      });
+      await rec.startAsync();
+      recordingRef.current = rec;
+      setCallPhase('listening');
+
+      let speechStarted = false;
+      let silenceMs = 0;
+      const startMs = Date.now();
+      vadTimerRef.current = setInterval(async () => {
+        if (!callActiveRef.current || !recordingRef.current) {
+          clearVadTimer();
+          return;
+        }
+        try {
+          const st = await rec.getStatusAsync();
+          const meter = typeof st.metering === 'number' ? st.metering : -160;
+          const elapsed = Date.now() - startMs;
+          if (meter > -40) {
+            speechStarted = true;
+            silenceMs = 0;
+          } else if (speechStarted) {
+            silenceMs += 150;
+          }
+          if ((speechStarted && silenceMs >= 900) || elapsed >= 18000) {
+            await finishAndSendTurn();
+          }
+        } catch {
+          clearVadTimer();
+        }
+      }, 150);
+    } catch {
+      setCallReply('Could not start microphone.');
+      await endLiveCall();
+    }
+  };
+
+  const finishAndSendTurn = async () => {
+    const activeCreds = credsRef.current;
+    const uri = await stopRecordingSafe();
+    if (!uri || !activeCreds || !callActiveRef.current) {
+      if (callActiveRef.current && !micMutedRef.current) {
+        setTimeout(() => startListeningTurn(), 200);
+      }
+      return;
+    }
+    setCallPhase('thinking');
+    setCallBusy(true);
+    try {
+      const res = await mobileApi.voiceAudio(activeCreds, uri);
+      if (res.status === 'empty' || !res.transcript) {
+        setCallBusy(false);
+        if (callActiveRef.current && !micMutedRef.current) {
+          startListeningTurn();
+        } else {
+          setCallPhase('idle');
+        }
+        return;
+      }
+      setCallTranscript(res.transcript);
+      const reply = res.reply || 'Done.';
+      setCallReply(reply);
+      setCallBusy(false);
+      await playReplyAudio(reply, res.tts_clip_id);
+    } catch {
+      setCallBusy(false);
+      setCallReply('Could not reach your laptop. Tap to retry.');
+      setCallPhase('idle');
+    }
+  };
+
+  const handleCallOrbPress = async () => {
+    if (!callActive) {
+      setCallActive(true);
+      callActiveRef.current = true;
+      setMicMuted(false);
+      micMutedRef.current = false;
+      nativeCall.startOngoingCall('Unleash');
+      setCallReply('Listening… speak naturally.');
+      await startListeningTurn();
+      return;
+    }
+    if (callPhase === 'listening') {
+      await finishAndSendTurn();
+      return;
+    }
+    if (callPhase === 'speaking') {
+      await stopPlaybackSafe();
+      await startListeningTurn();
+      return;
+    }
+    if (callPhase === 'idle' && !micMutedRef.current) {
+      await startListeningTurn();
+    }
+  };
+
+  const handleToggleSpeaker = async () => {
+    const next = !speakerOn;
+    setSpeakerOn(next);
+    speakerOnRef.current = next;
+    await applyAudioRoute(callPhase === 'listening');
+  };
+
+  const handleCaptureScreen = async () => {
+    if (!creds || !deviceId) return;
+    setScreenErr('');
+    setScreenLoading(true);
+    try {
+      const url = mobileApi.screenUrl(creds, deviceId);
+      const resp = await fetch(url);
+      if (!resp.ok) {
+        const errJson = await resp.json().catch(() => ({} as { detail?: string }));
+        setScreenUri(null);
+        setScreenErr(errJson?.detail || `Screen capture failed (HTTP ${resp.status}).`);
+        return;
+      }
+      const blob = await resp.blob();
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        if (typeof reader.result === 'string') setScreenUri(reader.result);
+      };
+      reader.readAsDataURL(blob);
+    } catch {
+      setScreenUri(null);
+      setScreenErr('Could not reach your laptop for screen capture.');
+    } finally {
+      setScreenLoading(false);
+    }
+  };
+
+  const handleVolumeAction = async (act: 'volume_down' | 'volume_mute' | 'volume_up') => {
+    if (!creds) return;
+    try {
+      const res = await mobileApi.quickAction(creds, act);
+      const msg = res?.result?.message || (act === 'volume_mute' ? 'Toggled mute.' : 'Volume updated.');
+      setVolToast(msg);
+      setTimeout(() => setVolToast(''), 2500);
+    } catch {
+      setVolToast('Volume control failed.');
+    }
+  };
+
   const handleCallTurn = async () => {
     if (!creds || !callInput.trim() || callBusy) return;
     const text = callInput.trim();
     setCallInput('');
+    setCallTranscript(text);
     setCallBusy(true);
+    setCallPhase('thinking');
     try {
       const res = await mobileApi.voiceTurn(creds, text);
       const reply = res.reply || 'Done.';
       setCallReply(reply);
+      setCallBusy(false);
       if (!callMuted) {
-        Speech.stop();
-        Speech.speak(reply, { language: 'en-US', rate: 1.02 });
+        if (callActive) {
+          await playReplyAudio(reply, res.tts_clip_id);
+        } else {
+          setCallPhase('speaking');
+          Speech.stop();
+          Speech.speak(reply, { language: 'en-US', rate: 1.02, onDone: () => setCallPhase('idle') });
+        }
+      } else {
+        setCallPhase('idle');
       }
     } catch {
       setCallReply('Could not reach your laptop.');
-    } finally {
+      setCallPhase('idle');
       setCallBusy(false);
     }
   };
@@ -195,8 +817,12 @@ function RootApp() {
         <StatusBar style="light" />
         <Text style={styles.pairTitle}>Unleash Mobile</Text>
         <Text style={styles.muted}>
-          Connect over your private Tailscale network (or local Wi-Fi). Open /api/mobile/pair-info on your PC to copy the token.
+          Scan the QR code in Unleash Studio → Settings → Mobile Remote to lock this phone to your laptop over Tailscale or Wi-Fi.
         </Text>
+        <Pressable style={styles.btnPrimary} onPress={openQrScanner}>
+          <Text style={styles.btnPrimaryText}>Scan QR Code to Pair</Text>
+        </Pressable>
+        <Text style={[styles.muted, { textAlign: 'center', marginTop: 4 }]}>or enter manually</Text>
         <TextInput
           style={styles.input}
           value={urlInput}
@@ -216,10 +842,32 @@ function RootApp() {
           autoCapitalize="none"
           autoCorrect={false}
         />
-        <Pressable style={styles.btnPrimary} onPress={handlePair}>
-          <Text style={styles.btnPrimaryText}>Connect to Laptop</Text>
+        <Pressable
+          style={styles.btnSmall}
+          onPress={() => attemptPair({ serverUrl: urlInput.trim(), token: tokenInput.trim() })}
+        >
+          <Text style={[styles.btnText, { textAlign: 'center' }]}>Connect Manually</Text>
         </Pressable>
         {pairErr ? <Text style={[styles.muted, { color: theme.err }]}>{pairErr}</Text> : null}
+
+        <Modal visible={qrOpen} animationType="slide" onRequestClose={() => setQrOpen(false)}>
+          <View style={{ flex: 1, backgroundColor: '#000' }}>
+            <CameraView
+              style={{ flex: 1 }}
+              facing="back"
+              barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+              onBarcodeScanned={handleBarcodeScanned}
+            />
+            <View style={styles.qrOverlay}>
+              <Text style={{ color: '#fff', fontSize: 15, fontWeight: '600', marginBottom: 12 }}>
+                Point at the QR code on your laptop
+              </Text>
+              <Pressable style={styles.btnPrimary} onPress={() => setQrOpen(false)}>
+                <Text style={styles.btnPrimaryText}>Cancel</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal>
       </SafeAreaView>
     );
   }
@@ -233,12 +881,20 @@ function RootApp() {
         <View style={styles.rowCenter}>
           <View style={[styles.dot, { backgroundColor: overview ? theme.ok : theme.err }]} />
           <Text style={styles.headerTitle}>Unleash</Text>
+          {overview?.device_locked ? (
+            <Text style={[styles.muted, { marginLeft: 8 }]}>Locked</Text>
+          ) : null}
         </View>
         <View style={styles.rowCenter}>
-          <Text style={styles.muted}>{(overview?.active_model || '').split(':')[0]}</Text>
+          <Pressable style={styles.btnSmall} onPress={openModelPicker}>
+            <Text style={styles.btnText}>
+              {(overview?.active_model || 'Model').split(':')[0]} ▾
+            </Text>
+          </Pressable>
           <Pressable
-            style={[styles.btnSmall, { marginLeft: 10 }]}
+            style={[styles.btnSmall, { marginLeft: 8 }]}
             onPress={async () => {
+              Vibration.cancel();
               Speech.stop();
               await clearCreds();
               setCreds(null);
@@ -255,11 +911,41 @@ function RootApp() {
       >
         {tab === 'chat' && (
           <View style={styles.pane}>
+            {pendingAlerts.length > 0 && (
+              <View style={[styles.card, { marginBottom: 10 }]}>
+                <Text style={[styles.cardTitle, { marginBottom: 4 }]}>
+                  {pendingAlerts[0].title}
+                </Text>
+                <Text style={styles.muted}>{pendingAlerts[0].body}</Text>
+                <View style={[styles.rowCenter, { marginTop: 8, gap: 8 }]}>
+                  <Pressable
+                    style={styles.btnSmall}
+                    onPress={() => handleDismissAlert(pendingAlerts[0])}
+                  >
+                    <Text style={styles.btnText}>Got it</Text>
+                  </Pressable>
+                  <Pressable
+                    style={styles.btnPrimarySmall}
+                    onPress={() => {
+                      const a = pendingAlerts[0];
+                      setMessages((prev) => [
+                        ...prev,
+                        { id: a.id, role: 'bot', text: `${a.title}: ${a.body}` },
+                      ]);
+                      handleDismissAlert(a);
+                    }}
+                  >
+                    <Text style={styles.btnPrimaryText}>Keep in Chat</Text>
+                  </Pressable>
+                </View>
+              </View>
+            )}
             <FlatList
               data={messages}
               keyExtractor={(m) => m.id}
               contentContainerStyle={{ gap: 8, paddingBottom: 12 }}
-              ListEmptyComponent={<Text style={styles.muted}>Send a command or question to your PC.</Text>}
+              ListEmptyComponent={<Text style={styles.muted}>Send a command or question to your PC from anywhere.</Text>}
+              ListFooterComponent={sending ? <ThinkingDots /> : null}
               renderItem={({ item }) => (
                 <View style={[styles.msg, item.role === 'user' ? styles.msgUser : styles.msgBot]}>
                   <Text style={item.role === 'user' ? styles.msgUserText : styles.msgBotText}>
@@ -269,6 +955,30 @@ function RootApp() {
               )}
             />
             <View style={styles.chatRow}>
+              {messages.length > 0 && (
+                <Pressable
+                  style={styles.btnSmall}
+                  onPress={() =>
+                    Alert.alert('Clear Chat', 'Delete all saved mobile chat history?', [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Clear',
+                        style: 'destructive',
+                        onPress: async () => {
+                          setMessages([]);
+                          try {
+                            await mobileApi.clearChatHistory(creds);
+                          } catch {
+                            // ignore
+                          }
+                        },
+                      },
+                    ])
+                  }
+                >
+                  <Text style={styles.muted}>Clear</Text>
+                </Pressable>
+              )}
               <TextInput
                 style={[styles.input, { flex: 1 }]}
                 value={chatText}
@@ -285,45 +995,116 @@ function RootApp() {
         )}
 
         {tab === 'call' && (
-          <View style={[styles.pane, { alignItems: 'center', justifyContent: 'center', gap: 14 }]}>
-            <View style={[styles.callOrb, callBusy && { borderColor: theme.ok }]}>
-              <Text style={{ color: theme.text, fontWeight: '600' }}>
-                {callBusy ? 'Thinking…' : 'Unleash'}
+          <View style={[styles.pane, { alignItems: 'center', justifyContent: 'space-between', paddingVertical: 18 }]}>
+            <View style={{ alignItems: 'center', gap: 6 }}>
+              <Pressable style={styles.btnSmall} onPress={openModelPicker}>
+                <Text style={styles.muted}>
+                  {overview?.active_model || 'Select model'} ▾
+                </Text>
+              </Pressable>
+              <Text style={[styles.muted, { fontSize: 13 }]}>
+                {callActive ? `${formatCallDuration(callSeconds)} · ${speakerOn ? 'Speaker' : 'Earpiece'}` : 'Ready to call'}
               </Text>
             </View>
-            <View style={styles.card}>
-              <Text style={styles.bodyText}>{callReply}</Text>
+
+            <View style={{ alignItems: 'center', gap: 16, width: '100%' }}>
+              <Animated.View style={{ transform: [{ scale: orbPulse }] }}>
+                <Pressable
+                  style={[
+                    styles.callOrb,
+                    callPhase === 'listening' && { borderColor: theme.ok, borderWidth: 3 },
+                    callPhase === 'thinking' && { borderColor: theme.warn, borderWidth: 3 },
+                    callPhase === 'speaking' && { borderColor: '#60a5fa', borderWidth: 3 },
+                  ]}
+                  onPress={handleCallOrbPress}
+                >
+                  <Text style={{ color: theme.text, fontWeight: '700', fontSize: 15 }}>
+                    {callPhase === 'listening'
+                      ? 'Listening…'
+                      : callPhase === 'thinking'
+                      ? 'Thinking…'
+                      : callPhase === 'speaking'
+                      ? 'Speaking…'
+                      : 'Call'}
+                  </Text>
+                  <Text style={[styles.muted, { marginTop: 4, fontSize: 10 }]}>
+                    {callPhase === 'listening'
+                      ? 'tap to send now'
+                      : callPhase === 'speaking'
+                      ? 'tap to interrupt'
+                      : callActive
+                      ? 'tap to speak'
+                      : '1-on-1 live voice'}
+                  </Text>
+                </Pressable>
+              </Animated.View>
+              <View style={styles.card}>
+                {callTranscript ? (
+                  <Text style={[styles.muted, { marginBottom: 6 }]}>You: {callTranscript}</Text>
+                ) : null}
+                <Text style={styles.bodyText}>{callReply}</Text>
+              </View>
             </View>
-            <View style={[styles.chatRow, { width: '100%' }]}>
-              <TextInput
-                style={[styles.input, { flex: 1 }]}
-                value={callInput}
-                onChangeText={setCallInput}
-                placeholder="Speak via keyboard mic…"
-                placeholderTextColor={theme.muted}
-                onSubmitEditing={handleCallTurn}
-              />
-              <Pressable style={styles.btnPrimary} onPress={handleCallTurn}>
-                <Text style={styles.btnPrimaryText}>Talk</Text>
-              </Pressable>
-            </View>
-            <View style={styles.rowCenter}>
-              <Pressable
-                style={styles.btnSmall}
-                onPress={() => {
-                  const next = !callMuted;
-                  setCallMuted(next);
-                  if (next) Speech.stop();
-                }}
-              >
-                <Text style={styles.btnText}>{callMuted ? 'Unmute Voice' : 'Mute Voice'}</Text>
-              </Pressable>
-              <Pressable
-                style={[styles.btnSmall, styles.btnDanger, { marginLeft: 10 }]}
-                onPress={() => Speech.stop()}
-              >
-                <Text style={{ color: '#fca5a5', fontSize: 13 }}>Stop Speaking</Text>
-              </Pressable>
+
+            <View style={{ width: '100%', gap: 12 }}>
+              <View style={styles.callControlsRow}>
+                <Pressable
+                  style={[styles.callCtrlBtn, micMuted && styles.callCtrlActive]}
+                  onPress={async () => {
+                    const next = !micMuted;
+                    setMicMuted(next);
+                    micMutedRef.current = next;
+                    if (next) {
+                      await stopRecordingSafe();
+                      if (callPhase === 'listening') setCallPhase('idle');
+                    } else if (callActive && callPhase === 'idle') {
+                      startListeningTurn();
+                    }
+                  }}
+                >
+                  <Text style={styles.btnText}>{micMuted ? 'Unmute' : 'Mute'}</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.callCtrlBtn, speakerOn && styles.callCtrlActive]}
+                  onPress={handleToggleSpeaker}
+                >
+                  <Text style={styles.btnText}>{speakerOn ? 'Speaker' : 'Earpiece'}</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.callCtrlBtn, callShowType && styles.callCtrlActive]}
+                  onPress={() => setCallShowType((v) => !v)}
+                >
+                  <Text style={styles.btnText}>Type</Text>
+                </Pressable>
+              </View>
+
+              {callShowType && (
+                <View style={styles.chatRow}>
+                  <TextInput
+                    style={[styles.input, { flex: 1 }]}
+                    value={callInput}
+                    onChangeText={setCallInput}
+                    placeholder="Type a message on call…"
+                    placeholderTextColor={theme.muted}
+                    onSubmitEditing={handleCallTurn}
+                  />
+                  <Pressable style={styles.btnPrimary} onPress={handleCallTurn}>
+                    <Text style={styles.btnPrimaryText}>Send</Text>
+                  </Pressable>
+                </View>
+              )}
+
+              <View style={{ alignItems: 'center' }}>
+                {callActive ? (
+                  <Pressable style={styles.hangupBtn} onPress={endLiveCall}>
+                    <Text style={{ color: '#fff', fontSize: 15, fontWeight: '700' }}>End Call</Text>
+                  </Pressable>
+                ) : (
+                  <Pressable style={styles.answerBtn} onPress={handleCallOrbPress}>
+                    <Text style={{ color: '#052e16', fontSize: 15, fontWeight: '700' }}>Start Call</Text>
+                  </Pressable>
+                )}
+              </View>
             </View>
           </View>
         )}
@@ -458,6 +1239,12 @@ function RootApp() {
                   <Text style={styles.stat}>{overview?.gpu?.utilization_percent ?? '—'}%</Text>
                 </View>
               </View>
+              <Text style={[styles.muted, { marginTop: 8 }]}>
+                {overview?.device_locked
+                  ? 'Security: Locked strictly to this phone'
+                  : 'Security: Waiting for device lock'}
+                {overview?.tailscale_only ? ' · Tailscale only' : ''}
+              </Text>
             </View>
 
             <View style={styles.card}>
@@ -467,7 +1254,7 @@ function RootApp() {
                   <Pressable
                     key={act}
                     style={[styles.btnSmall, { flex: 1, alignItems: 'center' }]}
-                    onPress={() => mobileApi.quickAction(creds, act)}
+                    onPress={() => handleVolumeAction(act)}
                   >
                     <Text style={styles.btnText}>
                       {act === 'volume_down' ? 'Vol −' : act === 'volume_up' ? 'Vol +' : 'Mute'}
@@ -475,25 +1262,9 @@ function RootApp() {
                   </Pressable>
                 ))}
               </View>
-              <View style={[styles.chatRow, { marginTop: 10 }]}>
-                <TextInput
-                  style={[styles.input, { flex: 1 }]}
-                  value={openAppName}
-                  onChangeText={setOpenAppName}
-                  placeholder="Open app name…"
-                  placeholderTextColor={theme.muted}
-                />
-                <Pressable
-                  style={styles.btnSmall}
-                  onPress={async () => {
-                    if (!openAppName.trim()) return;
-                    await mobileApi.quickAction(creds, 'open_app', openAppName.trim());
-                    setOpenAppName('');
-                  }}
-                >
-                  <Text style={styles.btnText}>Open</Text>
-                </Pressable>
-              </View>
+              {volToast ? (
+                <Text style={[styles.muted, { marginTop: 8, color: theme.ok }]}>{volToast}</Text>
+              ) : null}
               <Pressable
                 style={[styles.btnSmall, styles.btnDanger, { marginTop: 10, alignItems: 'center' }]}
                 onPress={() =>
@@ -510,11 +1281,13 @@ function RootApp() {
             <View style={styles.card}>
               <View style={styles.rowBetween}>
                 <Text style={styles.cardTitle}>Screen View</Text>
-                <Pressable style={styles.btnSmall} onPress={() => setScreenUri(mobileApi.screenUrl(creds))}>
-                  <Text style={styles.btnText}>Capture</Text>
+                <Pressable style={styles.btnSmall} onPress={handleCaptureScreen} disabled={screenLoading}>
+                  <Text style={styles.btnText}>{screenLoading ? 'Capturing…' : 'Capture'}</Text>
                 </Pressable>
               </View>
-              {screenUri ? (
+              {screenErr ? (
+                <Text style={[styles.muted, { marginTop: 8, color: theme.err }]}>{screenErr}</Text>
+              ) : screenUri ? (
                 <Image
                   source={{ uri: screenUri }}
                   style={{ width: '100%', height: 210, borderRadius: 8, marginTop: 10, backgroundColor: theme.elevated }}
@@ -551,6 +1324,49 @@ function RootApp() {
                 ))
               )}
             </View>
+
+            <View style={styles.card}>
+              <View style={styles.rowBetween}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.cardTitle}>Active Model</Text>
+                  <Text style={styles.muted}>{overview?.active_model || 'Unknown'}</Text>
+                </View>
+                <Pressable style={styles.btnSmall} onPress={openModelPicker}>
+                  <Text style={styles.btnText}>Change</Text>
+                </Pressable>
+              </View>
+            </View>
+
+            <View style={styles.card}>
+              <View style={styles.rowBetween}>
+                <View>
+                  <Text style={styles.cardTitle}>App Updates</Text>
+                  <Text style={styles.muted}>
+                    Installed: v{APP_VERSION}
+                    {updateInfo ? ` · Latest: v${updateInfo.latest_version}` : ''}
+                  </Text>
+                </View>
+                <Pressable
+                  style={styles.btnSmall}
+                  onPress={() => checkAppUpdate(creds)}
+                  disabled={checkingUpdate}
+                >
+                  <Text style={styles.btnText}>{checkingUpdate ? 'Checking…' : 'Check'}</Text>
+                </Pressable>
+              </View>
+              {updateInfo?.update_available ? (
+                <Pressable
+                  style={[styles.btnPrimary, { marginTop: 10 }]}
+                  onPress={() => Linking.openURL(mobileApi.appUpdateDownloadUrl(creds, deviceId))}
+                >
+                  <Text style={styles.btnPrimaryText}>
+                    Download Update v{updateInfo.latest_version}
+                  </Text>
+                </Pressable>
+              ) : updateInfo ? (
+                <Text style={[styles.muted, { marginTop: 6 }]}>You are up to date.</Text>
+              ) : null}
+            </View>
           </ScrollView>
         )}
       </KeyboardAvoidingView>
@@ -574,10 +1390,89 @@ function RootApp() {
                 {t.charAt(0).toUpperCase() + t.slice(1)}
               </Text>
               {t === 'lab' && pendingCount > 0 ? <View style={styles.badge} /> : null}
+              {t === 'chat' && pendingAlerts.length > 0 ? <View style={styles.badge} /> : null}
             </View>
           </Pressable>
         ))}
       </View>
+
+      {/* Model Picker Modal */}
+      <Modal
+        visible={modelPickerOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModelPickerOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={[styles.rowBetween, { marginBottom: 10 }]}>
+              <Text style={styles.cardTitle}>Select Model</Text>
+              <Pressable style={styles.btnSmall} onPress={() => setModelPickerOpen(false)}>
+                <Text style={styles.btnText}>Close</Text>
+              </Pressable>
+            </View>
+            <ScrollView style={{ maxHeight: 360 }}>
+              {modelsList.length === 0 ? (
+                <Text style={styles.muted}>Loading models from Ollama…</Text>
+              ) : (
+                modelsList.map((m) => {
+                  const active = m.name === overview?.active_model;
+                  return (
+                    <Pressable
+                      key={m.name}
+                      disabled={switchingModel}
+                      style={[
+                        styles.listItem,
+                        styles.rowBetween,
+                        active && { backgroundColor: theme.elevated, paddingHorizontal: 10, borderRadius: 8 },
+                      ]}
+                      onPress={() => handleSelectModel(m.name)}
+                    >
+                      <View style={{ flex: 1, paddingVertical: 4 }}>
+                        <Text style={styles.bodyText}>{m.name}</Text>
+                        <Text style={styles.muted}>
+                          {m.size_gb > 0 ? `${m.size_gb} GB` : 'local'}
+                          {m.size_gb > 0 && m.size_gb <= 5.5 ? ' · fast on GPU' : ''}
+                        </Text>
+                      </View>
+                      {active ? <View style={[styles.dot, { backgroundColor: theme.ok, marginRight: 0 }]} /> : null}
+                    </Pressable>
+                  );
+                })
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Full-Screen Incoming Call Modal */}
+      <Modal visible={!!incomingCall} transparent={false} animationType="fade">
+        <SafeAreaView style={styles.callModal}>
+          <StatusBar style="light" />
+          <Text style={styles.muted}>INCOMING CALL FROM LAPTOP</Text>
+          <View style={[styles.callOrb, { borderColor: theme.ok, marginVertical: 28 }]}>
+            <Text style={{ color: theme.text, fontSize: 18, fontWeight: '700' }}>Unleash</Text>
+          </View>
+          <Text style={[styles.pairTitle, { textAlign: 'center' }]}>{incomingCall?.title || 'Unleash'}</Text>
+          <Text style={[styles.muted, { textAlign: 'center', marginTop: 8, paddingHorizontal: 28 }]}>
+            {incomingCall?.body || ''}
+          </Text>
+          <View style={[styles.rowCenter, { gap: 24, marginTop: 48 }]}>
+            <Pressable
+              style={[styles.callActionBtn, { backgroundColor: theme.errBg, borderColor: theme.errBorder, borderWidth: 1 }]}
+              onPress={handleDeclineCall}
+            >
+              <Text style={{ color: '#fca5a5', fontSize: 15, fontWeight: '600' }}>Decline</Text>
+            </Pressable>
+            <Pressable
+              style={[styles.callActionBtn, { backgroundColor: theme.ok }]}
+              onPress={handleAnswerCall}
+            >
+              <Text style={{ color: '#052e16', fontSize: 15, fontWeight: '700' }}>Answer</Text>
+            </Pressable>
+          </View>
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -645,6 +1540,77 @@ const styles = StyleSheet.create({
     borderColor: theme.border,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  callControlsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  callCtrlBtn: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: theme.surface,
+    borderWidth: 1,
+    borderColor: theme.border,
+  },
+  callCtrlActive: {
+    backgroundColor: theme.elevated,
+    borderColor: theme.text,
+  },
+  hangupBtn: {
+    minWidth: 168,
+    alignItems: 'center',
+    paddingVertical: 14,
+    paddingHorizontal: 28,
+    borderRadius: 30,
+    backgroundColor: '#dc2626',
+  },
+  answerBtn: {
+    minWidth: 168,
+    alignItems: 'center',
+    paddingVertical: 14,
+    paddingHorizontal: 28,
+    borderRadius: 30,
+    backgroundColor: theme.ok,
+  },
+  callModal: {
+    flex: 1,
+    backgroundColor: theme.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  callActionBtn: {
+    minWidth: 124,
+    paddingVertical: 14,
+    paddingHorizontal: 22,
+    borderRadius: 28,
+    alignItems: 'center',
+  },
+  qrOverlay: {
+    position: 'absolute',
+    bottom: 48,
+    left: 24,
+    right: 24,
+    alignItems: 'center',
+    backgroundColor: 'rgba(13,13,16,0.82)',
+    padding: 16,
+    borderRadius: 14,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalSheet: {
+    backgroundColor: theme.surface,
+    borderWidth: 1,
+    borderColor: theme.border,
+    borderRadius: 14,
+    padding: 16,
   },
   listItem: { marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: theme.border },
   rowCenter: { flexDirection: 'row', alignItems: 'center' },

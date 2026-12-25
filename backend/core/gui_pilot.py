@@ -17,8 +17,131 @@ import sys
 import time
 import json
 import ctypes
+import threading
 import subprocess
 from typing import Dict, Any, List, Optional, Tuple
+
+_UI_HOT_CACHE_LOCK = threading.RLock()
+_UI_HOT_CACHE: Dict[Tuple[int, str], Dict[str, Any]] = {}
+_UI_HOT_CACHE_MAX = 128
+_UI_HOT_CACHE_TTL_SEC = 120.0
+_UI_HOT_CACHE_STATS: Dict[str, int] = {"hits": 0, "misses": 0, "evictions": 0, "heals": 0}
+
+
+def get_uia_cache_stats() -> Dict[str, int]:
+    """Returns live hit/miss/eviction/self-heal counters for the UIA Hot Cache."""
+    with _UI_HOT_CACHE_LOCK:
+        return {"size": len(_UI_HOT_CACHE), **_UI_HOT_CACHE_STATS}
+
+
+def clear_uia_hot_cache(hwnd: Optional[int] = None) -> int:
+    """Clears all cached UIA button shortcuts (or just entries for one closed/stale hwnd)."""
+    with _UI_HOT_CACHE_LOCK:
+        if hwnd is None:
+            n = len(_UI_HOT_CACHE)
+            _UI_HOT_CACHE.clear()
+            _UI_HOT_CACHE_STATS["evictions"] += n
+            return n
+        stale = [k for k in _UI_HOT_CACHE if k[0] == int(hwnd)]
+        for k in stale:
+            _UI_HOT_CACHE.pop(k, None)
+        _UI_HOT_CACHE_STATS["evictions"] += len(stale)
+        return len(stale)
+
+
+def _get_foreground_hwnd() -> int:
+    if os.name != "nt" or user32 is None:
+        return 0
+    try:
+        return int(user32.GetForegroundWindow() or 0)
+    except Exception:
+        return 0
+
+
+def _get_live_window_meta(hwnd: int) -> Optional[Dict[str, Any]]:
+    """Fast (~0.3ms) Win32 check: window alive, title unchanged, screen bounds."""
+    if os.name != "nt" or user32 is None or not hwnd:
+        return None
+    try:
+        if not user32.IsWindow(int(hwnd)):
+            return None
+        length = user32.GetWindowTextLengthW(int(hwnd))
+        buf = ctypes.create_unicode_buffer(max(1, length + 1))
+        user32.GetWindowTextW(int(hwnd), buf, length + 1)
+        rect = wintypes.RECT()
+        ok_rect = bool(user32.GetWindowRect(int(hwnd), ctypes.byref(rect)))
+        bounds = (rect.left, rect.top, rect.right, rect.bottom) if ok_rect else None
+        return {"hwnd": int(hwnd), "title": buf.value, "rect": bounds}
+    except Exception:
+        return None
+
+
+def _lookup_uia_hot_cache(hwnd: int, target_desc: str) -> Optional[Dict[str, Any]]:
+    """
+    Self-healing lookup (~1ms):
+    1. Checks (hwnd, normalized_target) exists & is within TTL.
+    2. Verifies window is still open, title matches, and window bounds haven't shifted/resized.
+    3. Evicts stale entries immediately so caller re-scans once.
+    """
+    key = (int(hwnd), _norm_ui_key(target_desc))
+    if not key[0] or not key[1]:
+        return None
+    with _UI_HOT_CACHE_LOCK:
+        entry = _UI_HOT_CACHE.get(key)
+        if not entry:
+            _UI_HOT_CACHE_STATS["misses"] += 1
+            return None
+        if (time.monotonic() - float(entry.get("cached_at", 0.0))) > _UI_HOT_CACHE_TTL_SEC:
+            _UI_HOT_CACHE.pop(key, None)
+            _UI_HOT_CACHE_STATS["evictions"] += 1
+            _UI_HOT_CACHE_STATS["misses"] += 1
+            return None
+
+    meta = _get_live_window_meta(hwnd)
+    if not meta or meta["title"] != entry.get("window_title"):
+        clear_uia_hot_cache(hwnd)
+        with _UI_HOT_CACHE_LOCK:
+            _UI_HOT_CACHE_STATS["misses"] += 1
+        return None
+    bounds = meta.get("rect")
+    cx, cy = int(entry["x"]), int(entry["y"])
+    if bounds and not (bounds[0] <= cx <= bounds[2] and bounds[1] <= cy <= bounds[3]):
+        with _UI_HOT_CACHE_LOCK:
+            _UI_HOT_CACHE.pop(key, None)
+            _UI_HOT_CACHE_STATS["evictions"] += 1
+            _UI_HOT_CACHE_STATS["misses"] += 1
+        return None
+    if entry.get("window_rect") and bounds and entry["window_rect"] != bounds:
+        clear_uia_hot_cache(hwnd)
+        with _UI_HOT_CACHE_LOCK:
+            _UI_HOT_CACHE_STATS["misses"] += 1
+        return None
+
+    with _UI_HOT_CACHE_LOCK:
+        entry["hits"] = int(entry.get("hits", 0)) + 1
+        _UI_HOT_CACHE_STATS["hits"] += 1
+        return dict(entry)
+
+
+def _store_uia_hot_cache(hwnd: int, window_title: str, target_desc: str, el: Dict[str, Any], window_rect: Any = None) -> None:
+    key = (int(hwnd), _norm_ui_key(target_desc))
+    if not key[0] or not key[1] or el.get("x") is None or el.get("y") is None:
+        return
+    with _UI_HOT_CACHE_LOCK:
+        if len(_UI_HOT_CACHE) >= _UI_HOT_CACHE_MAX and key not in _UI_HOT_CACHE:
+            oldest = next(iter(_UI_HOT_CACHE))
+            _UI_HOT_CACHE.pop(oldest, None)
+        _UI_HOT_CACHE[key] = {
+            "hwnd": key[0],
+            "window_title": str(window_title or ""),
+            "window_rect": window_rect,
+            "name": str(el.get("name") or ""),
+            "type": str(el.get("type") or ""),
+            "x": int(el["x"]),
+            "y": int(el["y"]),
+            "cached_at": time.monotonic(),
+            "hits": 0,
+        }
 
 if os.name == "nt":
     from ctypes import wintypes
@@ -975,9 +1098,27 @@ def execute_self_healing_gui_action(
     """
     act = (action or "click").strip().lower()
     target_desc = (target or (text if act in ("click_target", "double_click_target") else "")).strip()
-    pre = get_ui_state_snapshot(window_title=window_title, limit=30)
-    pre_elements = pre.get("elements") or []
-    proc_name = pre.get("process") or pre.get("window_title") or "desktop"
+
+    # Fast Path: Self-Healing UIA Hot Cache (~1ms verify, skips full UIA tree walk on hits!)
+    fg_hwnd = _get_foreground_hwnd() if not window_title else 0
+    cached_hit = None
+    if fg_hwnd and target_desc and act in ("click_target", "double_click_target", "type_target", "paste_target"):
+        cached_hit = _lookup_uia_hot_cache(fg_hwnd, target_desc)
+
+    if cached_hit is not None:
+        pre = {
+            "hwnd": fg_hwnd,
+            "window_title": cached_hit.get("window_title", ""),
+            "process": cached_hit.get("window_title", ""),
+            "dialogs": [],
+            "elements": [],
+        }
+        pre_elements = []
+        proc_name = pre["process"] or "desktop"
+    else:
+        pre = get_ui_state_snapshot(window_title=window_title, limit=30)
+        pre_elements = pre.get("elements") or []
+        proc_name = pre.get("process") or pre.get("window_title") or "desktop"
 
     resolved_el: Optional[Dict[str, Any]] = None
     resolution_strategy = "direct_coords"
@@ -987,14 +1128,18 @@ def execute_self_healing_gui_action(
         if not target_desc:
             return None, None, None, "missing_target"
         if allow_uia:
+            # Tier 0: Verified UIA Hot Cache hit (~1ms, skips full tree walk)
+            if cached_hit and not exclude_coords:
+                return int(cached_hit["x"]), int(cached_hit["y"]), cached_hit, "uia_hot_cache"
             # Tier 1: Learned procedural habit selector validated in live UIA bounds
             habit = _recall_ui_habit(proc_name, target_desc)
             if habit and not exclude_coords:
                 h_el = _resolve_selector_in_elements(habit, pre_elements)
                 if h_el and h_el.get("x") is not None and h_el.get("y") is not None:
                     return int(h_el["x"]), int(h_el["y"]), h_el, "procedural_habit_uia"
-            # Tier 2: Live UIA semantic match
-            m_el, _, m_strat = _match_uia_element_semantic(target_desc, pre_elements, exclude_coords=exclude_coords)
+            # Tier 2: Live UIA semantic match (lazy snapshot if hot cache missed/staled during retry)
+            live_els = pre_elements if pre_elements else (get_ui_state_snapshot(window_title=window_title, limit=30).get("elements") or [])
+            m_el, _, m_strat = _match_uia_element_semantic(target_desc, live_els, exclude_coords=exclude_coords)
             if m_el and m_el.get("x") is not None and m_el.get("y") is not None:
                 return int(m_el["x"]), int(m_el["y"]), m_el, m_strat
         # Tier 3: Vision fallback (when UIA had no match or stalled UIA click needs visual re-grounding)
@@ -1056,6 +1201,10 @@ def execute_self_healing_gui_action(
 
     exec_res = _run_primitive(act, resolved_x, resolved_y)
     if not isinstance(exec_res, dict) or not exec_res.get("success"):
+        if cached_hit and fg_hwnd:
+            clear_uia_hot_cache(fg_hwnd)
+            with _UI_HOT_CACHE_LOCK:
+                _UI_HOT_CACHE_STATS["heals"] += 1
         return {
             "status": "error",
             "action": act,
@@ -1063,6 +1212,12 @@ def execute_self_healing_gui_action(
             "strategy": resolution_strategy,
             "error": exec_res.get("error", "Win32 input failed") if isinstance(exec_res, dict) else "Win32 input failed",
         }
+
+    # Populate/refresh hot cache after a fresh verified UIA resolution
+    if resolved_el is not None and target_desc and fg_hwnd and resolution_strategy != "uia_hot_cache":
+        meta_now = _get_live_window_meta(fg_hwnd)
+        if meta_now:
+            _store_uia_hot_cache(fg_hwnd, meta_now["title"], target_desc, resolved_el, window_rect=meta_now.get("rect"))
 
     time.sleep(0.12)
     post = get_ui_state_snapshot(window_title=window_title, limit=30)

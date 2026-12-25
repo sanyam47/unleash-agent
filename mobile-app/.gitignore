@@ -3,6 +3,9 @@ node_modules/
 dist/
 android/
 ios/
+google-services.json
+firebase-admin*.json
+*service-account*.json
 *.jks
 *.p8
 *.p12

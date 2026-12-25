@@ -160,7 +160,7 @@ def ensure_backend_running(wait_secs: float = 15.0) -> bool:
 
         with open(log_path, "ab") as log_f:
             subprocess.Popen(
-                [py_console, "-m", "uvicorn", "backend.api.main:app", "--host", "127.0.0.1", "--port", str(BACKEND_PORT)],
+                [py_console, "-m", "uvicorn", "backend.api.main:app", "--host", "0.0.0.0", "--port", str(BACKEND_PORT)],
                 cwd=str(PROJECT_ROOT),
                 env=env,
                 stdin=subprocess.DEVNULL,

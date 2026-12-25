@@ -18,11 +18,19 @@ echo.
 cd /d "%~dp0"
 set "PYTHONPATH=%~dp0"
 
-:: 2. Pre-flight Python Check (prefer local .venv if present)
+:: 2. Pre-flight Python Check (prefer full Python 3.12 with voice/QR/volume deps)
 echo [*] Checking Python runtime environment...
 set "PY_BIN=python"
 set "PYW_BIN=pythonw"
-if exist "%~dp0venv\Scripts\python.exe" (
+if exist "C:\Program Files\Python312\python.exe" (
+    set "PY_BIN=C:\Program Files\Python312\python.exe"
+    if exist "C:\Program Files\Python312\pythonw.exe" (
+        set "PYW_BIN=C:\Program Files\Python312\pythonw.exe"
+    ) else (
+        set "PYW_BIN=C:\Program Files\Python312\python.exe"
+    )
+    echo [OK] Using system Python 3.12: %PY_BIN%
+) else if exist "%~dp0venv\Scripts\python.exe" (
     set "PY_BIN=%~dp0venv\Scripts\python.exe"
     if exist "%~dp0venv\Scripts\pythonw.exe" (
         set "PYW_BIN=%~dp0venv\Scripts\pythonw.exe"
@@ -74,6 +82,6 @@ start "" http://localhost:8001
 :: 7. Launch FastAPI Server
 echo [*] Booting Air-Gapped Executive API & Sensory Telemetry Engine...
 echo =====================================================================
-"%PY_BIN%" -m uvicorn backend.api.main:app --port 8001 --reload
+"%PY_BIN%" -m uvicorn backend.api.main:app --host 0.0.0.0 --port 8001 --reload
 
 pause

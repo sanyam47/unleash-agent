@@ -190,6 +190,7 @@ def main() -> int:
         ("Python AST security scanner", check_security_scanner_ast),
         ("Simulation Lab suite", lambda: run_script("backend/tests/verify_sim_lab.py")),
         ("OS Pilot Hardening suite", lambda: run_script("backend/tests/verify_os_pilot_hardening.py")),
+        ("Fast OS Layer (UIA Cache + CDP)", lambda: run_script("backend/tests/verify_fast_os_layer.py")),
         ("Screen Pointer Overlay suite", lambda: run_script("backend/tests/verify_pointer_overlay.py")),
         ("Mobile PWA suite", lambda: run_script("backend/tests/verify_mobile_pwa.py")),
         ("Cognitive & Self-Patch suite", lambda: run_script("backend/tests/verify_cognitive_and_self_patch.py")),

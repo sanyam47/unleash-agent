@@ -99,7 +99,7 @@
         </button>
 
         <!-- Global Settings -->
-        <button id="btnStandardSettings" type="button" onclick="openChatSettingsModal()" class="btn-quiet" style="font-size: 0.73rem; padding: 4px 10px; display: inline-flex; align-items: center; gap: 5px; background: transparent; border: 1px solid var(--border-subtle); color: var(--text-secondary); border-radius: 6px; cursor: pointer; white-space: nowrap;" title="Settings: Voice, Models, Runtime & Storage">
+        <button id="btnStandardSettings" type="button" onclick="openChatSettingsModal(); if (typeof loadMobileRemoteSettingsUI === 'function') loadMobileRemoteSettingsUI();" class="btn-quiet" style="font-size: 0.73rem; padding: 4px 10px; display: inline-flex; align-items: center; gap: 5px; background: transparent; border: 1px solid var(--border-subtle); color: var(--text-secondary); border-radius: 6px; cursor: pointer; white-space: nowrap;" title="Settings: Voice, Models, Runtime & Storage">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             <span>Settings</span>
         </button>
@@ -3142,6 +3142,54 @@
                             <div style="font-size: 0.71rem; color: var(--text-muted);">Pre-warm Docker Desktop &amp; WSL2 when Unleash starts (off keeps RAM/thermals low)</div>
                         </div>
                         <input type="checkbox" id="chatDockerAutoStartToggle" onchange="toggleDockerAutoStart(this.checked)" style="width: 16px; height: 16px; cursor: pointer;">
+                    </div>
+                </div>
+            </div>
+
+            <!-- Group 4: Mobile Remote & Security (QR Pairing + 1-Device Lock + Tailscale) -->
+            <div style="background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 14px 16px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 8px; flex-wrap: wrap;">
+                    <span style="font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted);">Mobile Remote &amp; Security</span>
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span id="mobileTailscaleBadge" style="font-size: 0.7rem; color: var(--text-muted); display: inline-flex; align-items: center; gap: 5px;">
+                            <span id="mobileTailscaleDot" style="width: 6px; height: 6px; border-radius: 50%; background: #71717a;"></span>
+                            <span id="mobileTailscaleText">Checking network...</span>
+                        </span>
+                        <button type="button" onclick="loadMobileRemoteSettingsUI()" class="btn-quiet" style="padding: 2px 8px; font-size: 0.7rem;">Refresh</button>
+                    </div>
+                </div>
+                <div style="display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap;">
+                    <div style="background: #ffffff; padding: 8px; border-radius: 8px; border: 1px solid var(--border-subtle); flex-shrink: 0;">
+                        <img id="mobilePairQrImg" alt="Mobile pairing QR code" width="184" height="184" style="display: block; width: 184px; height: 184px;" />
+                    </div>
+                    <div style="flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 8px;">
+                        <div style="font-size: 0.72rem; color: var(--text-muted); line-height: 1.4;">
+                            Scan with the <strong>Unleash</strong> Android app to pair once. Only your locked phone can connect.
+                        </div>
+                        <div style="display: flex; gap: 6px; align-items: center;">
+                            <input type="text" id="mobilePairUrlInput" readonly placeholder="http://..." style="flex: 1; font-size: 0.72rem; font-family: var(--font-mono); padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-primary);">
+                            <button type="button" onclick="copyMobileField('mobilePairUrlInput')" class="btn-quiet" style="padding: 4px 8px; font-size: 0.7rem;">Copy</button>
+                        </div>
+                        <div style="display: flex; gap: 6px; align-items: center;">
+                            <input type="password" id="mobilePairTokenInput" readonly placeholder="Pairing token" style="flex: 1; font-size: 0.72rem; font-family: var(--font-mono); padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-primary);">
+                            <button type="button" onclick="toggleMobileTokenVisibility()" class="btn-quiet" style="padding: 4px 8px; font-size: 0.7rem;">Show</button>
+                            <button type="button" onclick="copyMobileField('mobilePairTokenInput')" class="btn-quiet" style="padding: 4px 8px; font-size: 0.7rem;">Copy</button>
+                        </div>
+                        <div style="display: flex; align-items: center; justify-content: space-between; font-size: 0.72rem; color: var(--text-secondary); padding-top: 2px;">
+                            <span id="mobileDeviceLockStatus">Waiting for phone to pair</span>
+                            <button type="button" onclick="revokeMobileDevice()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.7rem; color: #f87171; border-color: rgba(248,113,113,0.3);">Revoke &amp; Rotate</button>
+                        </div>
+                        <div style="display: flex; align-items: center; justify-content: space-between; font-size: 0.72rem;">
+                            <label style="display: inline-flex; align-items: center; gap: 7px; color: var(--text-primary); cursor: pointer;">
+                                <input type="checkbox" id="mobileTailscaleOnlyToggle" onchange="saveMobileSecurityPolicyUI(this.checked)" style="width: 14px; height: 14px;">
+                                <span>Tailscale only (block home Wi-Fi)</span>
+                            </label>
+                        </div>
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap; padding-top: 2px;">
+                            <button type="button" onclick="sendMobileTestEvent('message')" class="btn-quiet" style="padding: 4px 10px; font-size: 0.71rem;">Send Test Message</button>
+                            <button type="button" onclick="sendMobileTestEvent('call')" class="btn-quiet" style="padding: 4px 10px; font-size: 0.71rem;">Ring Phone</button>
+                            <span id="mobileRemoteToast" style="font-size: 0.7rem; color: var(--text-muted); align-self: center;"></span>
+                        </div>
                     </div>
                 </div>
             </div>

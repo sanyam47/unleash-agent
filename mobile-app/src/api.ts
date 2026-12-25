@@ -1,11 +1,24 @@
+import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
 const KEY_URL = 'unleash_server_url';
 const KEY_TOKEN = 'unleash_pairing_token';
+const KEY_DEVICE_ID = 'unleash_device_id';
 
 export interface MobileCreds {
   serverUrl: string;
   token: string;
+}
+
+export interface MobileEventItem {
+  id: string;
+  kind: 'message' | 'call';
+  title: string;
+  body: string;
+  priority: string;
+  created_at: string;
+  acked: boolean;
+  ack_action?: string | null;
 }
 
 export interface OverviewResponse {
@@ -13,6 +26,11 @@ export interface OverviewResponse {
   active_model: string;
   pending_suggestions: number;
   active_tasks_count: number;
+  device_locked?: boolean;
+  bound_device_name?: string | null;
+  tailscale_only?: boolean;
+  pending_events_count?: number;
+  pending_call?: MobileEventItem | null;
   ram: { used_percent?: number; used_gb?: number; total_gb?: number };
   battery: { percent?: number; ac?: boolean };
   gpu: { utilization_percent?: number; temperature_c?: number; name?: string };
@@ -25,6 +43,15 @@ export interface ChatResponse {
   reply: string;
   model: string;
   call_mode?: boolean;
+  tts_clip_id?: string | null;
+}
+
+export interface ChatHistoryItem {
+  id: string;
+  role: 'user' | 'bot';
+  text: string;
+  model?: string;
+  created_at?: string;
 }
 
 export interface ProposalItem {
@@ -63,6 +90,90 @@ export interface TaskItem {
   progress?: number;
 }
 
+export interface EventsResponse {
+  status: string;
+  events: MobileEventItem[];
+  pending_count: number;
+  pending_call: MobileEventItem | null;
+}
+
+export interface AppUpdateInfo {
+  status: string;
+  current_version: string;
+  latest_version: string;
+  apk_available: boolean;
+  update_available: boolean;
+  size_bytes: number;
+  download_path: string | null;
+}
+
+export interface ModelItem {
+  name: string;
+  size_gb: number;
+}
+
+export interface ModelsResponse {
+  status: string;
+  active_model: string;
+  models: ModelItem[];
+}
+
+export interface VoiceAudioResponse {
+  status: string;
+  transcript: string;
+  reply: string;
+  action?: string;
+  model?: string;
+  call_mode?: boolean;
+  tts_clip_id?: string | null;
+}
+
+export const APP_VERSION = '2.0.0';
+
+let cachedDeviceId: string | null = null;
+
+function generateDeviceId(): string {
+  const rand = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+  return `unleash_${Platform.OS}_${Date.now().toString(36)}_${rand.slice(0, 12)}`;
+}
+
+export async function getOrCreateDeviceId(): Promise<string> {
+  if (cachedDeviceId) return cachedDeviceId;
+  const existing = (await SecureStore.getItemAsync(KEY_DEVICE_ID)) || '';
+  if (existing.length >= 8) {
+    cachedDeviceId = existing;
+    return existing;
+  }
+  const created = generateDeviceId();
+  await SecureStore.setItemAsync(KEY_DEVICE_ID, created);
+  cachedDeviceId = created;
+  return created;
+}
+
+export function getDeviceName(): string {
+  const constants = Platform.constants as { Model?: string; Brand?: string } | undefined;
+  const brand = (constants?.Brand || '').trim();
+  const model = (constants?.Model || '').trim();
+  const combined = `${brand} ${model}`.trim();
+  return combined || (Platform.OS === 'android' ? 'Android Phone' : 'Mobile Phone');
+}
+
+export function parseQrPairPayload(raw: string): MobileCreds | null {
+  try {
+    const obj = JSON.parse(raw.trim());
+    if (obj && typeof obj.url === 'string' && typeof obj.token === 'string') {
+      const cleanUrl = obj.url.trim().replace(/\/+$/, '');
+      const cleanTok = obj.token.trim();
+      if (cleanUrl.startsWith('http') && cleanTok.length >= 8) {
+        return { serverUrl: cleanUrl, token: cleanTok };
+      }
+    }
+  } catch {
+    // not a valid Unleash QR payload
+  }
+  return null;
+}
+
 export async function loadCreds(): Promise<MobileCreds | null> {
   const serverUrl = (await SecureStore.getItemAsync(KEY_URL)) || '';
   const token = (await SecureStore.getItemAsync(KEY_TOKEN)) || '';
@@ -83,16 +194,26 @@ export async function clearCreds(): Promise<void> {
 
 async function req<T>(creds: MobileCreds, path: string, init?: RequestInit): Promise<T> {
   const base = creds.serverUrl.trim().replace(/\/+$/, '');
+  const deviceId = await getOrCreateDeviceId();
   const resp = await fetch(`${base}${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
       'X-Unleash-Token': creds.token,
+      'X-Unleash-Device-Id': deviceId,
+      'X-Unleash-Device-Name': getDeviceName(),
       ...(init?.headers || {}),
     },
   });
   if (resp.status === 401) {
     throw new Error('UNAUTHORIZED');
+  }
+  if (resp.status === 403) {
+    const body = await resp.json().catch(() => ({} as { detail?: string }));
+    throw new Error(body?.detail || 'DEVICE_LOCKED');
+  }
+  if (resp.status === 429) {
+    throw new Error('RATE_LIMITED');
   }
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status}`);
@@ -102,16 +223,60 @@ async function req<T>(creds: MobileCreds, path: string, init?: RequestInit): Pro
 
 export const mobileApi = {
   overview: (c: MobileCreds) => req<OverviewResponse>(c, '/api/mobile/overview'),
+  events: (c: MobileCreds, pendingOnly = false) =>
+    req<EventsResponse>(c, `/api/mobile/events?pending_only=${pendingOnly ? 'true' : 'false'}`),
+  ackEvent: (c: MobileCreds, eventId: string, action: 'read' | 'answer' | 'decline' | 'dismiss') =>
+    req<{ status: string }>(c, `/api/mobile/events/${encodeURIComponent(eventId)}/ack`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
+  registerPushToken: (c: MobileCreds, expoPushToken: string) =>
+    req<{ status: string }>(c, '/api/mobile/push-token', {
+      method: 'POST',
+      body: JSON.stringify({ expo_push_token: expoPushToken }),
+    }),
   chat: (c: MobileCreds, message: string) =>
     req<ChatResponse>(c, '/api/mobile/chat', {
       method: 'POST',
       body: JSON.stringify({ message }),
     }),
+  chatHistory: (c: MobileCreds) =>
+    req<{ status: string; messages: ChatHistoryItem[] }>(c, '/api/mobile/chat/history?limit=100'),
+  clearChatHistory: (c: MobileCreds) =>
+    req<{ status: string; cleared: boolean }>(c, '/api/mobile/chat/history', {
+      method: 'DELETE',
+    }),
+  ttsClipUrl: (c: MobileCreds, clipId: string, deviceId: string) =>
+    `${c.serverUrl.trim().replace(/\/+$/, '')}/api/mobile/tts/${encodeURIComponent(clipId)}?token=${encodeURIComponent(c.token)}&device_id=${encodeURIComponent(deviceId)}`,
   voiceTurn: (c: MobileCreds, message: string) =>
     req<ChatResponse>(c, '/api/mobile/voice-turn', {
       method: 'POST',
       body: JSON.stringify({ message, speak: true }),
     }),
+  voiceAudio: async (c: MobileCreds, fileUri: string): Promise<VoiceAudioResponse> => {
+    const base = c.serverUrl.trim().replace(/\/+$/, '');
+    const deviceId = await getOrCreateDeviceId();
+    const form = new FormData();
+    form.append('audio', {
+      uri: fileUri,
+      name: 'turn.m4a',
+      type: 'audio/m4a',
+    } as any);
+    const resp = await fetch(`${base}/api/mobile/voice-audio`, {
+      method: 'POST',
+      headers: {
+        'X-Unleash-Token': c.token,
+        'X-Unleash-Device-Id': deviceId,
+        'X-Unleash-Device-Name': getDeviceName(),
+      },
+      body: form,
+    });
+    if (resp.status === 401) throw new Error('UNAUTHORIZED');
+    if (resp.status === 403) throw new Error('DEVICE_LOCKED');
+    if (resp.status === 429) throw new Error('RATE_LIMITED');
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return (await resp.json()) as VoiceAudioResponse;
+  },
   lab: (c: MobileCreds) => req<LabResponse>(c, '/api/mobile/lab'),
   resolveProposal: (c: MobileCreds, proposalId: string, action: 'approve' | 'dismiss') =>
     req<{ status: string }>(c, `/api/mobile/lab/proposals/${encodeURIComponent(proposalId)}/resolve`, {
@@ -129,10 +294,20 @@ export const mobileApi = {
       body: JSON.stringify({ action }),
     }),
   quickAction: (c: MobileCreds, action: string, target?: string) =>
-    req<{ status: string }>(c, '/api/mobile/quick-action', {
+    req<{ status: string; result?: { message?: string; volume_percent?: number; muted?: boolean } }>(c, '/api/mobile/quick-action', {
       method: 'POST',
       body: JSON.stringify({ action, target: target || null }),
     }),
-  screenUrl: (c: MobileCreds) =>
-    `${c.serverUrl.trim().replace(/\/+$/, '')}/api/mobile/screen?token=${encodeURIComponent(c.token)}&t=${Date.now()}`,
+  screenUrl: (c: MobileCreds, deviceId: string) =>
+    `${c.serverUrl.trim().replace(/\/+$/, '')}/api/mobile/screen?token=${encodeURIComponent(c.token)}&device_id=${encodeURIComponent(deviceId)}&t=${Date.now()}`,
+  appUpdateInfo: (c: MobileCreds) =>
+    req<AppUpdateInfo>(c, `/api/mobile/app-update?current_version=${encodeURIComponent(APP_VERSION)}`),
+  appUpdateDownloadUrl: (c: MobileCreds, deviceId: string) =>
+    `${c.serverUrl.trim().replace(/\/+$/, '')}/api/mobile/app-update/download?token=${encodeURIComponent(c.token)}&device_id=${encodeURIComponent(deviceId)}`,
+  models: (c: MobileCreds) => req<ModelsResponse>(c, '/api/mobile/models'),
+  setModel: (c: MobileCreds, model: string) =>
+    req<{ status: string; active_model: string }>(c, '/api/mobile/model', {
+      method: 'POST',
+      body: JSON.stringify({ model }),
+    }),
 };

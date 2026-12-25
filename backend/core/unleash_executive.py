@@ -642,37 +642,67 @@ def system_control(action: str, value: Optional[str] = None) -> Dict[str, Any]:
         except Exception as e:
             return {"status": "error", "error": f"Failed to set clipboard: {str(e)}"}
 
-    # 4. Master Volume Control via Win32 Virtual Keys
-    if act in ("volume_mute", "mute", "unmute"):
+    # 4. Master Volume Control via CoreAudio (pycaw — works even from background/locked sessions)
+    if act in ("volume_mute", "mute", "unmute", "volume_up", "louder", "volume_down", "quieter", "lower_volume"):
         try:
-            import ctypes
-            ctypes.windll.user32.keybd_event(VK_VOLUME_MUTE, 0, 0, 0)
-            ctypes.windll.user32.keybd_event(VK_VOLUME_MUTE, 0, 2, 0)
-            return {"status": "success", "action": "volume_mute", "message": "Toggled master volume mute."}
-        except Exception as e:
-            return {"status": "error", "error": f"Failed to toggle mute: {str(e)}"}
+            import comtypes
+            from ctypes import cast, POINTER
+            from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
 
-    if act in ("volume_up", "louder"):
-        try:
-            import ctypes
-            steps = int(value or 5)
-            for _ in range(steps):
-                ctypes.windll.user32.keybd_event(VK_VOLUME_UP, 0, 0, 0)
-                ctypes.windll.user32.keybd_event(VK_VOLUME_UP, 0, 2, 0)
-            return {"status": "success", "action": "volume_up", "message": f"Increased volume (+{steps * 2}%)."}
-        except Exception as e:
-            return {"status": "error", "error": f"Failed to increase volume: {str(e)}"}
-
-    if act in ("volume_down", "quieter", "lower_volume"):
-        try:
-            import ctypes
-            steps = int(value or 5)
-            for _ in range(steps):
-                ctypes.windll.user32.keybd_event(VK_VOLUME_DOWN, 0, 0, 0)
-                ctypes.windll.user32.keybd_event(VK_VOLUME_DOWN, 0, 2, 0)
-            return {"status": "success", "action": "volume_down", "message": f"Decreased volume (-{steps * 2}%)."}
-        except Exception as e:
-            return {"status": "error", "error": f"Failed to decrease volume: {str(e)}"}
+            comtypes.CoInitialize()
+            try:
+                devices = AudioUtilities.GetSpeakers()
+                iface = (
+                    devices.EndpointVolume
+                    if hasattr(devices, "EndpointVolume")
+                    else cast(devices.Activate(IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None), POINTER(IAudioEndpointVolume))
+                )
+                if act in ("volume_mute", "mute", "unmute"):
+                    cur_mute = bool(iface.GetMute())
+                    new_mute = (True if act == "mute" else (False if act == "unmute" else (not cur_mute)))
+                    iface.SetMute(int(new_mute), None)
+                    pct = round(float(iface.GetMasterVolumeLevelScalar()) * 100)
+                    return {
+                        "status": "success",
+                        "action": "volume_mute",
+                        "muted": new_mute,
+                        "volume_percent": pct,
+                        "message": f"{'Muted' if new_mute else 'Unmuted'} master volume ({pct}%).",
+                    }
+                delta = 0.01 * max(1, min(50, int(value or 10)))
+                cur = float(iface.GetMasterVolumeLevelScalar())
+                if act in ("volume_up", "louder"):
+                    nxt = min(1.0, cur + delta)
+                    iface.SetMasterVolumeLevelScalar(nxt, None)
+                    if bool(iface.GetMute()):
+                        iface.SetMute(0, None)
+                    pct = round(nxt * 100)
+                    return {"status": "success", "action": "volume_up", "volume_percent": pct, "muted": False, "message": f"Volume: {pct}%."}
+                nxt = max(0.0, cur - delta)
+                iface.SetMasterVolumeLevelScalar(nxt, None)
+                pct = round(nxt * 100)
+                return {"status": "success", "action": "volume_down", "volume_percent": pct, "muted": bool(iface.GetMute()), "message": f"Volume: {pct}%."}
+            finally:
+                try:
+                    comtypes.CoUninitialize()
+                except Exception:
+                    pass
+        except Exception as pycaw_err:
+            # Fallback to Win32 Virtual Keys when pycaw is unavailable
+            try:
+                import ctypes
+                if act in ("volume_mute", "mute", "unmute"):
+                    ctypes.windll.user32.keybd_event(VK_VOLUME_MUTE, 0, 0, 0)
+                    ctypes.windll.user32.keybd_event(VK_VOLUME_MUTE, 0, 2, 0)
+                    return {"status": "success", "action": "volume_mute", "message": "Toggled master volume mute."}
+                vk = VK_VOLUME_UP if act in ("volume_up", "louder") else VK_VOLUME_DOWN
+                steps = int(value or 5)
+                for _ in range(steps):
+                    ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
+                    ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
+                return {"status": "success", "action": act, "message": f"Adjusted volume ({steps * 2}%)."}
+            except Exception as e:
+                return {"status": "error", "error": f"Volume control failed: {pycaw_err} / {e}"}
 
     if act in ("media_play_pause", "play_pause", "pause_media", "resume_media", "pause_video", "play_video"):
         try:
@@ -700,6 +730,18 @@ def system_control(action: str, value: Optional[str] = None) -> Dict[str, Any]:
             return {"status": "success", "action": "lock_workstation", "message": "Windows workstation locked."}
         except Exception as e:
             return {"status": "error", "error": f"Failed to lock workstation: {str(e)}"}
+
+    # 6. Sleep / Suspend Workstation
+    if act in ("sleep_workstation", "sleep", "sleep_pc", "suspend", "suspend_pc", "go_to_sleep"):
+        try:
+            import ctypes
+            ok = bool(ctypes.windll.powrprof.SetSuspendState(False, False, False))
+            if not ok:
+                import subprocess
+                subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])
+            return {"status": "success", "action": "sleep_workstation", "message": "Putting workstation to sleep now."}
+        except Exception as e:
+            return {"status": "error", "error": f"Failed to sleep workstation: {str(e)}"}
 
     return {"status": "error", "error": f"Unknown system control action '{action}'."}
 
@@ -882,19 +924,14 @@ def get_live_weather(location: Optional[str] = None) -> Dict[str, Any]:
 import random
 
 WHATS_UP_REPLIES = [
-    "All systems are operational and running at peak performance. How may I assist?",
-    "Quiet on all fronts. Standing by for your directive.",
-    "Monitoring system diagnostics and awaiting your instructions.",
-    "All telemetry is green. Ready when you are.",
-    "Standing by. What shall we tackle next?",
-    "Online and observing. Everything is running smoothly."
+    "Hey! What can I help you with?",
+    "Right here. What do you need?",
+    "Ready whenever you are — what's the plan?"
 ]
 
 HOW_ARE_YOU_REPLIES = [
-    "Operating at full capacity. CPU and thermals are well within nominal range.",
-    "Functioning optimally. Thank you for asking. How can I assist?",
-    "All background subroutines are performing flawlessly.",
-    "All cores engaged and ready for action."
+    "Doing good! What are we working on?",
+    "All good here. How can I help?"
 ]
 
 STATUS_CHECK_REPLIES = [
@@ -2305,13 +2342,34 @@ def _execute_parsed_executive_action(
 
     if action == "ui_interact":
         try:
-            from backend.core.gui_pilot import execute_self_healing_gui_action
             ui_act = (parsed.get("ui_action") or ("type_target" if parsed.get("query") else "click_target")).strip()
             target_desc = (parsed.get("target") or ("Search" if parsed.get("query") else "")).strip() or None
             text_val = str(parsed.get("query") or "")
             press_ent = parsed.get("press_enter")
             if press_ent is None:
                 press_ent = bool(text_val)
+
+            # Fast silent path: direct browser CDP WebSocket (~10ms, zero cursor movement)
+            try:
+                from backend.core.cdp_pilot import try_cdp_ui_interact
+                cdp_res = try_cdp_ui_interact(
+                    ui_action=ui_act,
+                    target=target_desc,
+                    text=text_val,
+                    press_enter=bool(press_ent),
+                )
+                if isinstance(cdp_res, dict) and cdp_res.get("status") == "success":
+                    return {
+                        "status": "success",
+                        "action": "ui_interact",
+                        "engine": "cdp",
+                        "reply": reply or f"Interacted silently with {target_desc or 'browser tab'}.",
+                        "result": cdp_res,
+                    }
+            except Exception:
+                pass
+
+            from backend.core.gui_pilot import execute_self_healing_gui_action
             res = execute_self_healing_gui_action(
                 action=ui_act,
                 target=target_desc,
@@ -2735,7 +2793,7 @@ def dispatch_semantic_executive_action(
         '  "ui_action": string or null (for ui_interact: "type_target", "click_target", or "press"),\n'
         '  "target": string or null (for ui_interact: semantic UI element label like "Search", "Play", "Message"),\n'
         '  "press_enter": boolean or null (for ui_interact: true to submit after typing),\n'
-        '  "command": string or null (e.g. "volume_up", "volume_down", "volume_mute", "media_play_pause", "media_next", "lock_workstation"),\n'
+        '  "command": string or null (e.g. "volume_up", "volume_down", "volume_mute", "media_play_pause", "media_next", "lock_workstation", "sleep_workstation"),\n'
         '  "metric": string or null (e.g. "thermals", "cpu", "battery", "processes"),\n'
         '  "days_ago": integer or null (compute 0=today, 1=yesterday, 2=two days ago using Live Real-Time Clock),\n'
         '  "target_date": string or null (YYYY-MM-DD resolved from Live Real-Time Clock if a specific date/weekday is mentioned),\n'

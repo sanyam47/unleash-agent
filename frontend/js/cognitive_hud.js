@@ -432,6 +432,7 @@ async function saveCognitiveSettingsUI() {
 
 (function pollCognitiveBadge() {
     loadCognitiveSettingsUI();
+    loadMobileRemoteSettingsUI();
     async function _tick() {
         try {
             var r = await fetch('/api/daemon/cognitive/status');
@@ -442,3 +443,109 @@ async function saveCognitiveSettingsUI() {
     }
     setInterval(_tick, 25000);
 })();
+
+// Calm Monochrome Mobile Remote & Security Settings Helpers (localhost-only endpoints)
+function _setMobileToast(msg, isErr) {
+    var el = document.getElementById('mobileRemoteToast');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.style.color = isErr ? '#f87171' : '#34d399';
+}
+
+async function loadMobileRemoteSettingsUI() {
+    var urlIn = document.getElementById('mobilePairUrlInput');
+    if (!urlIn) return;
+    try {
+        var r = await fetch('/api/mobile/pair-info');
+        if (!r.ok) return;
+        var d = await r.json();
+        urlIn.value = d.recommended_url || d.lan_url || '';
+        var tokIn = document.getElementById('mobilePairTokenInput');
+        if (tokIn) tokIn.value = d.token || '';
+        var qrImg = document.getElementById('mobilePairQrImg');
+        if (qrImg) qrImg.src = '/api/mobile/pair-qr?t=' + Date.now();
+        var dot = document.getElementById('mobileTailscaleDot');
+        var txt = document.getElementById('mobileTailscaleText');
+        if (dot && txt) {
+            if (d.tailscale_active) {
+                dot.style.background = '#10b981';
+                txt.textContent = 'Tailscale active';
+            } else if (d.tailscale_installed) {
+                dot.style.background = '#f59e0b';
+                txt.textContent = 'Tailscale installed (sign in)';
+            } else {
+                dot.style.background = '#71717a';
+                txt.textContent = 'Local Wi-Fi only';
+            }
+        }
+        var lockEl = document.getElementById('mobileDeviceLockStatus');
+        if (lockEl) {
+            lockEl.textContent = d.bound_device_id
+                ? ('Locked to: ' + (d.bound_device_name || 'Paired Phone'))
+                : 'Waiting for phone to pair';
+        }
+        var tsOnly = document.getElementById('mobileTailscaleOnlyToggle');
+        if (tsOnly) tsOnly.checked = !!d.tailscale_only;
+    } catch (_) {}
+}
+
+function toggleMobileTokenVisibility() {
+    var tokIn = document.getElementById('mobilePairTokenInput');
+    if (!tokIn) return;
+    tokIn.type = tokIn.type === 'password' ? 'text' : 'password';
+}
+
+async function copyMobileField(inputId) {
+    var el = document.getElementById(inputId);
+    if (!el || !el.value) return;
+    try {
+        await navigator.clipboard.writeText(el.value);
+        _setMobileToast('Copied.', false);
+    } catch (_) {
+        el.type = 'text';
+        el.select();
+        _setMobileToast('Selected — press Ctrl+C.', false);
+    }
+}
+
+async function saveMobileSecurityPolicyUI(enabled) {
+    try {
+        var r = await fetch('/api/mobile/security-policy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tailscale_only: !!enabled })
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        _setMobileToast(enabled ? 'Tailscale-only lock enabled.' : 'Wi-Fi + Tailscale allowed.', false);
+    } catch (e) {
+        _setMobileToast('Could not update policy.', true);
+    }
+}
+
+async function revokeMobileDevice() {
+    try {
+        var r = await fetch('/api/mobile/pair-rotate', { method: 'POST' });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        _setMobileToast('Old phone revoked & token rotated.', false);
+        loadMobileRemoteSettingsUI();
+    } catch (_) {
+        _setMobileToast('Revoke failed.', true);
+    }
+}
+
+async function sendMobileTestEvent(kind) {
+    try {
+        var payload = kind === 'call'
+            ? { kind: 'call', title: 'Unleash Calling', body: 'Incoming live voice check from your laptop.' }
+            : { kind: 'message', title: 'Unleash', body: 'Test alert from your laptop — remote alerts are working.' };
+        var r = await fetch('/api/mobile/notify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        _setMobileToast(kind === 'call' ? 'Ringing phone…' : 'Test message queued.', false);
+    } catch (_) {
+        _setMobileToast('Could not queue alert.', true);
+    }
+}

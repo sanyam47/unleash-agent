@@ -351,6 +351,7 @@ def _build_reflection_prompt(snapshot: Dict[str, Any], recent_proposals: List[Di
         "genuinely useful non-intrusive preparation/proposal.\n"
         "Return STRICT JSON ONLY with keys:\n"
         '{"decision":"NO_ACTION|PREPARE_SILENTLY|PROPOSE_VIA_HUD","action_kind":"none|memory_note|self_patch_proposal|sim_lab_prep|os_suggestion",'
+        '"urgency":"low|normal|high|critical",'
         '"title":"short title","message":"concise user message","reason":"brief reasoning","confidence":0.0,"payload":{}}\n'
         "Rules:\n"
         "- Default to NO_ACTION when nothing genuinely actionable changed.\n"
@@ -392,10 +393,14 @@ def parse_reflection_json(raw_text: str) -> Dict[str, Any]:
     except (TypeError, ValueError):
         conf = 0.0
     payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+    urgency = str(obj.get("urgency") or "normal").lower().strip()
+    if urgency not in ("low", "normal", "high", "critical"):
+        urgency = "normal"
 
     return {
         "decision": decision,
         "action_kind": action_kind,
+        "urgency": urgency,
         "title": str(obj.get("title") or "").strip()[:120],
         "message": str(obj.get("message") or "").strip()[:500],
         "reason": str(obj.get("reason") or "").strip()[:300],
@@ -700,6 +705,27 @@ def reflect_once(
                     json.dumps(verdict["payload"], ensure_ascii=False),
                 ),
             )
+            try:
+                from backend.api.mobile_router import enqueue_mobile_event, should_escalate_to_call
+                raw_urgency = str(verdict.get("urgency") or "normal").strip().lower()
+                # Treat critically low battery off AC as critical even if LLM didn't tag it
+                bat_pct = snap.get("battery_pct")
+                if (
+                    raw_urgency not in ("high", "critical")
+                    and bat_pct is not None
+                    and not snap.get("battery_ac", True)
+                    and float(bat_pct) <= 15.0
+                ):
+                    raw_urgency = "critical"
+                ring, _reason = should_escalate_to_call(urgency=raw_urgency)
+                enqueue_mobile_event(
+                    kind="call" if ring else "message",
+                    title=title,
+                    body=verdict["message"],
+                    priority="high" if ring else "normal",
+                )
+            except Exception:
+                pass
         conn.commit()
 
     silent_action_result: Optional[Dict[str, Any]] = None

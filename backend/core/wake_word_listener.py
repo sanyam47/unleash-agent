@@ -1300,6 +1300,16 @@ def listen_for_wake_words(
                                 _DUPLEX_STATE = "LISTENING" if _BRAINSTORM_ACTIVE else "IDLE"
                                 continue
 
+                    # Mute laptop wake-word speaker while user is actively talking on the Unleash phone app
+                    try:
+                        from backend.api.mobile_router import is_mobile_call_active
+                        if is_mobile_call_active():
+                            print("[WakeWord]: Suppressed (active phone call — answering on phone only).")
+                            _DUPLEX_STATE = "IDLE"
+                            continue
+                    except Exception:
+                        pass
+
                     matched_word, command_part = match_wake_word(text, wake_words)
                     if matched_word:
                         print(f"[WakeWord Detected]: Matched '{matched_word}'! Command: '{command_part}'")

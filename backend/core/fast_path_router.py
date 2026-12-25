@@ -114,14 +114,81 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
     clean = re.sub(r"^(?:hey\s+|ok\s+|hello\s+)?[a-z]+[,:\s]+(?=\S)", lambda m: "" if any(w in m.group(0).lower() for w in ("unleash", "friday", "assistant", "computer")) else m.group(0), clean_raw.lower()).strip()
     t0 = time.perf_counter()
 
-    # Fast check for greeting intent gate
+    # Greetings route directly to the active selected model (no canned fake status replies)
     _, gate_type = classify_user_action_intent(clean_raw)
     if gate_type == "unleash_greeting":
+        return None
+
+    # Tier 0 Instant Real-Time Clock & Date (<0.1ms, zero LLM/embedding wait)
+    # Only matches direct standalone queries so questions like "what time does class start" still go to LLM.
+    clock_clean = re.sub(r"[?!.,]+", "", clean).strip()
+    if re.fullmatch(
+        r"(?:please\s+)?(?:tell\s+me\s+)?(?:what(?:'?s|\s+is)\s+(?:the\s+)?(?:current\s+)?time(?:\s+(?:right\s+)?now|\s+please)?|what\s+time\s+is\s+it(?:\s+(?:right\s+)?now|\s+please)?|(?:the\s+)?current\s+time(?:\s+please)?|time(?:\s+now|\s+please)?)",
+        clock_clean,
+    ):
+        from datetime import datetime
+        now = datetime.now()
+        time_str = now.strftime("%I:%M %p").lstrip("0")
         return {
             "fast_path": True,
-            "tier": 1,
-            "action": "greeting",
-            "reply": get_unleash_greeting_response(clean_raw),
+            "tier": 0,
+            "action": "live_clock",
+            "reply": f"It's {time_str}.",
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+        }
+    if re.fullmatch(
+        r"(?:please\s+)?(?:tell\s+me\s+)?(?:what(?:'?s|\s+is)\s+(?:the\s+|today(?:'?s|\s+)?\s*)?(?:date|day)(?:\s+today|\s+is\s+it(?:\s+today)?)?|today(?:'?s)?\s+date|what\s+day\s+is\s+(?:it|today))",
+        clock_clean,
+    ):
+        from datetime import datetime
+        now = datetime.now()
+        date_str = now.strftime("%A, %B %d, %Y").replace(" 0", " ")
+        return {
+            "fast_path": True,
+            "tier": 0,
+            "action": "live_date",
+            "reply": f"Today is {date_str}.",
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+        }
+
+    # Tier 0 Sleep / Suspend Workstation (direct OS action — never hallucinate sleep!)
+    if re.search(r"\b(?:put|send|set)\b.*\b(?:workstation|laptop|pc|computer|system)\b.*\bsleep\b|\b(?:sleep|suspend)\s+(?:my\s+|the\s+)?(?:workstation|laptop|pc|computer)\b", clock_clean):
+        s_res = system_control("sleep_workstation")
+        return {
+            "fast_path": True,
+            "tier": 0,
+            "action": "sleep_workstation",
+            "reply": s_res.get("message") if s_res.get("status") == "success" else (s_res.get("error") or "Could not sleep the workstation."),
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+            "data": s_res,
+        }
+
+    # Tier 0 Active Project / Workspace Check (never send personal project queries to web search!)
+    if re.search(r"\b(?:are\s+we\s+working\s+on\s+any\s+project|what\s+project(?:s)?\s+(?:am\s+i|are\s+we)\s+working\s+on|what\s+are\s+we\s+working\s+on|any\s+active\s+project(?:s)?)\b", clock_clean):
+        parts: List[str] = []
+        try:
+            from backend.core.cognitive_loop import build_perception_snapshot
+            snap = build_perception_snapshot() or {}
+            goals = [g.get("title") for g in (snap.get("open_goals") or []) if isinstance(g, dict) and g.get("title")]
+            if goals:
+                parts.append(f"Open goals: {', '.join(goals[:3])}.")
+            tasks = [t.get("title") for t in (snap.get("active_tasks") or []) if isinstance(t, dict) and t.get("title")]
+            if tasks:
+                parts.append(f"Active tasks: {', '.join(tasks[:2])}.")
+            rfiles = snap.get("recent_files") or []
+            if rfiles:
+                parts.append(f"Recent files: {', '.join(str(f) for f in rfiles[:3])}.")
+            aw = str(snap.get("active_window") or "").strip()
+            if aw:
+                parts.append(f"Active window: {aw}.")
+        except Exception:
+            pass
+        reply_proj = (" ".join(parts)) if parts else "I don't see any open goals or active tasks right now — tell me what you'd like to work on."
+        return {
+            "fast_path": True,
+            "tier": 0,
+            "action": "active_project_check",
+            "reply": reply_proj,
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
         }
 

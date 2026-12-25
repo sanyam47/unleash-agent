@@ -220,6 +220,7 @@ def test_mobile_pwa_and_auth() -> None:
                 assert va.json()["transcript"] == "hello from my phone"
                 assert va.json()["reply"] == "Loud and clear!"
                 assert va.json()["call_mode"] is True
+                assert "tts_audio_b64" in va.json()
                 assert mr.is_mobile_call_active() is True
             # Explicit call-state toggle unmutes laptop wake-word listener immediately
             assert client.post("/api/mobile/call-state", headers=new_hdr, json={"active": False}).status_code == 200

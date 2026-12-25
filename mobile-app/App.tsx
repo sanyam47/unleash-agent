@@ -27,6 +27,7 @@ import {
   APP_VERSION,
   AppUpdateInfo,
   clearCreds,
+  getDeviceName,
   getOrCreateDeviceId,
   LabResponse,
   loadCreds,
@@ -143,6 +144,9 @@ function RootApp() {
   const [screenUri, setScreenUri] = useState<string | null>(null);
   const [screenErr, setScreenErr] = useState('');
   const [screenLoading, setScreenLoading] = useState(false);
+  const [screenLive, setScreenLive] = useState(false);
+  const screenSeqRef = useRef<number>(0);
+  const screenBusyRef = useRef<boolean>(false);
 
   const [pendingAlerts, setPendingAlerts] = useState<MobileEventItem[]>([]);
   const [incomingCall, setIncomingCall] = useState<MobileEventItem | null>(null);
@@ -337,13 +341,35 @@ function RootApp() {
       }
     };
     const unsubNative = nativeCall.subscribe(handleNativeAction);
+    const unsubNativeState = nativeCall.subscribeState((st) => {
+      if (st.phase === 'error') {
+        setCallPhase('idle');
+        if (st.reply) setCallReply(st.reply);
+        return;
+      }
+      setCallPhase(st.phase);
+      setCallBusy(st.phase === 'thinking');
+      if (st.transcript) setCallTranscript(st.transcript);
+      if (st.reply) setCallReply(st.reply);
+    });
     nativeCall.consumePendingAction().then((pending) => {
       if (pending) handleNativeAction(pending);
+    });
+    // Register FCM push token so the laptop can wake this phone even when the app is killed
+    nativeCall.getFcmToken().then((tok) => {
+      if (tok) {
+        mobileApi.registerPushToken(creds, tok, 'fcm').catch(() => { /* ignore */ });
+      }
+    });
+    const unsubFcm = nativeCall.subscribeFcmToken((tok) => {
+      mobileApi.registerPushToken(creds, tok, 'fcm').catch(() => { /* ignore */ });
     });
     const ovId = setInterval(() => refreshOverview(creds), 20000);
     const evId = setInterval(() => refreshEvents(creds), 5000);
     return () => {
       unsubNative();
+      unsubNativeState();
+      unsubFcm();
       clearInterval(ovId);
       clearInterval(evId);
       Vibration.cancel();
@@ -446,15 +472,9 @@ function RootApp() {
       // ignore
     }
     if (!callMuted && call.body) {
-      Speech.speak(call.body, {
-        language: 'en-US',
-        rate: 1.02,
-        onDone: () => {
-          setCallActive(true);
-          callActiveRef.current = true;
-          startListeningTurn();
-        },
-      });
+      setCallActive(true);
+      callActiveRef.current = true;
+      await playReplyAudio(call.body, call.tts_clip_id, null);
     } else {
       setCallActive(true);
       callActiveRef.current = true;
@@ -555,7 +575,7 @@ function RootApp() {
     }
   };
 
-  const playReplyAudio = async (reply: string, ttsClipId?: string | null) => {
+  const playReplyAudio = async (reply: string, ttsClipId?: string | null, ttsAudioB64?: string | null) => {
     const activeCreds = credsRef.current;
     if (callMutedRef.current || !callActiveRef.current) {
       if (callActiveRef.current && !micMutedRef.current) startListeningTurn();
@@ -570,12 +590,18 @@ function RootApp() {
       else setCallPhase('idle');
     };
 
-    if (ttsClipId && activeCreds && deviceId) {
+    // Fast path: inline Piper WAV base64 (zero extra HTTPS GET round-trip over Tailscale!)
+    const inlineUri = ttsAudioB64 ? `data:audio/wav;base64,${ttsAudioB64}` : null;
+    const remoteUri = !inlineUri && ttsClipId && activeCreds && deviceId
+      ? mobileApi.ttsClipUrl(activeCreds, ttsClipId, deviceId)
+      : null;
+    const targetUri = inlineUri || remoteUri;
+
+    if (targetUri) {
       try {
         await applyAudioRoute(false);
-        const url = mobileApi.ttsClipUrl(activeCreds, ttsClipId, deviceId);
         const { sound } = await Audio.Sound.createAsync(
-          { uri: url },
+          { uri: targetUri },
           { shouldPlay: true, volume: 1.0 },
         );
         soundRef.current = sound;
@@ -693,7 +719,7 @@ function RootApp() {
       const reply = res.reply || 'Done.';
       setCallReply(reply);
       setCallBusy(false);
-      await playReplyAudio(reply, res.tts_clip_id);
+      await playReplyAudio(reply, res.tts_clip_id, res.tts_audio_b64);
     } catch {
       setCallBusy(false);
       setCallReply('Could not reach your laptop. Tap to retry.');
@@ -717,22 +743,34 @@ function RootApp() {
       callActiveRef.current = true;
       setMicMuted(false);
       micMutedRef.current = false;
-      nativeCall.startOngoingCall('Unleash');
-      setCallReply('Listening… speak naturally.');
-      await startListeningTurn();
+      setCallReply('Listening in background… speak naturally.');
+      if (nativeCall.hasBackgroundLoop && creds && deviceId) {
+        nativeCall.startLiveCall('Unleash', creds.serverUrl, creds.token, deviceId, getDeviceName(), speakerOnRef.current);
+      } else {
+        nativeCall.startOngoingCall('Unleash');
+        await startListeningTurn();
+      }
       return;
     }
     if (callPhase === 'listening') {
-      await finishAndSendTurn();
+      if (nativeCall.hasBackgroundLoop) nativeCall.sendNow();
+      else await finishAndSendTurn();
       return;
     }
     if (callPhase === 'speaking') {
-      await stopPlaybackSafe();
-      await startListeningTurn();
+      if (nativeCall.hasBackgroundLoop) nativeCall.interruptCall();
+      else {
+        await stopPlaybackSafe();
+        await startListeningTurn();
+      }
       return;
     }
     if (callPhase === 'idle' && !micMutedRef.current) {
-      await startListeningTurn();
+      if (nativeCall.hasBackgroundLoop && creds && deviceId) {
+        nativeCall.startLiveCall('Unleash', creds.serverUrl, creds.token, deviceId, getDeviceName(), speakerOnRef.current);
+      } else {
+        await startListeningTurn();
+      }
     }
   };
 
@@ -740,35 +778,59 @@ function RootApp() {
     const next = !speakerOn;
     setSpeakerOn(next);
     speakerOnRef.current = next;
+    if (nativeCall.hasBackgroundLoop) nativeCall.setSpeaker(next);
     await applyAudioRoute(callPhase === 'listening');
   };
 
-  const handleCaptureScreen = async () => {
-    if (!creds || !deviceId) return;
-    setScreenErr('');
-    setScreenLoading(true);
+  const handleCaptureScreen = async (isLiveTick = false) => {
+    if (!creds || !deviceId || screenBusyRef.current) return;
+    screenBusyRef.current = true;
+    if (!isLiveTick) {
+      setScreenErr('');
+      setScreenLoading(true);
+    }
     try {
-      const url = mobileApi.screenUrl(creds, deviceId);
+      const url = mobileApi.screenUrl(creds, deviceId, screenSeqRef.current, isLiveTick);
       const resp = await fetch(url);
+      if (resp.status === 204) {
+        // Unchanged screen frame — skip re-render & save data!
+        const nextSeq = parseInt(resp.headers.get('X-Frame-Seq') || '0', 10);
+        if (nextSeq > 0) screenSeqRef.current = nextSeq;
+        return;
+      }
       if (!resp.ok) {
         const errJson = await resp.json().catch(() => ({} as { detail?: string }));
         setScreenUri(null);
         setScreenErr(errJson?.detail || `Screen capture failed (HTTP ${resp.status}).`);
+        if (isLiveTick) setScreenLive(false);
         return;
       }
+      const nextSeq = parseInt(resp.headers.get('X-Frame-Seq') || '0', 10);
+      if (nextSeq > 0) screenSeqRef.current = nextSeq;
       const blob = await resp.blob();
       const reader = new FileReader();
       reader.onloadend = () => {
         if (typeof reader.result === 'string') setScreenUri(reader.result);
       };
       reader.readAsDataURL(blob);
+      setScreenErr('');
     } catch {
-      setScreenUri(null);
-      setScreenErr('Could not reach your laptop for screen capture.');
+      if (!isLiveTick) {
+        setScreenUri(null);
+        setScreenErr('Could not reach your laptop for screen capture.');
+      }
     } finally {
-      setScreenLoading(false);
+      screenBusyRef.current = false;
+      if (!isLiveTick) setScreenLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (!screenLive || tab !== 'laptop' || !creds) return;
+    handleCaptureScreen(false);
+    const id = setInterval(() => handleCaptureScreen(true), 700);
+    return () => clearInterval(id);
+  }, [screenLive, tab, creds]);
 
   const handleVolumeAction = async (act: 'volume_down' | 'volume_mute' | 'volume_up') => {
     if (!creds) return;
@@ -796,7 +858,7 @@ function RootApp() {
       setCallBusy(false);
       if (!callMuted) {
         if (callActive) {
-          await playReplyAudio(reply, res.tts_clip_id);
+          await playReplyAudio(reply, res.tts_clip_id, res.tts_audio_b64);
         } else {
           setCallPhase('speaking');
           Speech.stop();
@@ -1064,7 +1126,9 @@ function RootApp() {
                     const next = !micMuted;
                     setMicMuted(next);
                     micMutedRef.current = next;
-                    if (next) {
+                    if (nativeCall.hasBackgroundLoop) {
+                      nativeCall.setMicMuted(next);
+                    } else if (next) {
                       await stopRecordingSafe();
                       if (callPhase === 'listening') setCallPhase('idle');
                     } else if (callActive && callPhase === 'idle') {
@@ -1291,9 +1355,19 @@ function RootApp() {
             <View style={styles.card}>
               <View style={styles.rowBetween}>
                 <Text style={styles.cardTitle}>Screen View</Text>
-                <Pressable style={styles.btnSmall} onPress={handleCaptureScreen} disabled={screenLoading}>
-                  <Text style={styles.btnText}>{screenLoading ? 'Capturing…' : 'Capture'}</Text>
-                </Pressable>
+                <View style={[styles.rowCenter, { gap: 8 }]}>
+                  <Pressable
+                    style={[styles.btnSmall, screenLive && { backgroundColor: theme.ok, borderColor: theme.ok }]}
+                    onPress={() => setScreenLive((v) => !v)}
+                  >
+                    <Text style={[styles.btnText, screenLive && { color: '#052e16', fontWeight: '700' }]}>
+                      {screenLive ? 'Live On' : 'Live'}
+                    </Text>
+                  </Pressable>
+                  <Pressable style={styles.btnSmall} onPress={() => handleCaptureScreen(false)} disabled={screenLoading}>
+                    <Text style={styles.btnText}>{screenLoading ? 'Capturing…' : 'Capture'}</Text>
+                  </Pressable>
+                </View>
               </View>
               {screenErr ? (
                 <Text style={[styles.muted, { marginTop: 8, color: theme.err }]}>{screenErr}</Text>

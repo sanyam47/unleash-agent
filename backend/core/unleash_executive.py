@@ -1014,7 +1014,13 @@ def record_voice_turn(user_text: str, assistant_reply: str, max_messages: int = 
             del _VOICE_HISTORY[:-max_messages]
 
 
-def dispatch_unleash_executive_action(prompt: str, history: Optional[List[Dict[str, str]]] = None, allow_semantic: bool = True, model: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def dispatch_unleash_executive_action(
+    prompt: str,
+    history: Optional[List[Dict[str, str]]] = None,
+    allow_semantic: bool = True,
+    model: Optional[str] = None,
+    on_reply_sentence: Optional[Any] = None,
+) -> Optional[Dict[str, Any]]:
     """
     Universal Dynamic Executive Action Dispatcher:
     Routes executive commands directly to the neural model via dynamic semantic tool execution.
@@ -1034,7 +1040,12 @@ def dispatch_unleash_executive_action(prompt: str, history: Optional[List[Dict[s
             except Exception:
                 pass
         threading.Thread(target=_bg_corr, daemon=True, name="VoiceCorrectionHarvester").start()
-    res = dispatch_semantic_executive_action(clean, history=effective_history, model=model or "unleash-qlora:latest")
+    res = dispatch_semantic_executive_action(
+        clean,
+        history=effective_history,
+        model=model or "unleash-qlora:latest",
+        on_reply_sentence=on_reply_sentence,
+    )
     if isinstance(res, dict) and res.get("reply"):
         record_voice_turn(clean, res["reply"])
     return res
@@ -2437,6 +2448,44 @@ def _execute_parsed_executive_action(
 
     elif action == "web_lookup":
         lookup_q = (parsed.get("query") or clean).strip()
+        low_q = re.sub(r"[?!.,']+", " ", lookup_q.lower()).strip()
+        low_q = re.sub(r"\s+", " ", low_q)
+        # Guard: small local models often mis-route greetings, identity questions, and short filler
+        # to web_lookup (wasting 10s+ and returning "I couldn't find verified info").
+        # Always route back to the active selected LLM — ZERO hardcoded reply strings.
+        is_self_or_smalltalk = bool(
+            len(low_q.split()) <= 1
+            or re.search(
+                r"\b(?:hello|hey|hi|what\s*s?\s*up|whatsup|wassup|how\s+are\s+you|good\s+(?:morning|afternoon|evening|night)|"
+                r"your\s+name|who\s+are\s+you|what\s+are\s+you|are\s+you\s+(?:there|listening|ok|okay|ready)|"
+                r"sorry|pardon|repeat|thanks|thank\s+you|bye|goodbye)\b",
+                low_q,
+            )
+            or re.search(r"\b(?:are\s+we|am\s+i|are\s+u|working\s+on\s+(?:any|a)\s+project)\b", low_q)
+        )
+        if is_self_or_smalltalk:
+            safe_reply = (reply or "").strip()
+            if not safe_reply or "couldn't find verified" in safe_reply.lower():
+                try:
+                    import urllib.request as _ureq
+                    body = json.dumps({
+                        "model": active_model,
+                        "messages": [
+                            {"role": "system", "content": "You are Unleash, the user's local AI assistant. Reply naturally in 1 short spoken sentence."},
+                            {"role": "user", "content": clean},
+                        ],
+                        "stream": False,
+                        "think": False,
+                        "keep_alive": "10m",
+                        "options": {"num_predict": 64},
+                    }).encode("utf-8")
+                    req = _ureq.Request(f"{ollama_url}/api/chat", data=body, headers={"Content-Type": "application/json"})
+                    with _ureq.urlopen(req, timeout=15) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                    safe_reply = str(((data.get("message") or {}).get("content")) or "").strip()
+                except Exception:
+                    safe_reply = ""
+            return {"status": "success", "action": "conversational", "reply": safe_reply}
         return _execute_fast_web_lookup(lookup_q, active_model, ollama_url, scaff)
 
     elif action == "recall_memory":
@@ -2667,10 +2716,137 @@ def _resolve_available_executive_model(requested_model: Optional[str], ollama_ur
         return target
 
 
+class _IncrementalReplyStreamer:
+    """
+    Incrementally watches Ollama structured JSON token streams and invokes
+    `on_sentence(text)` as soon as a complete sentence inside `"reply"` arrives
+    for a verified `"action": "conversational"` turn.
+    Never emits prematurely for tool actions or unverified action claims.
+    """
+
+    def __init__(self, on_sentence: Any):
+        self._on_sentence = on_sentence
+        self._raw = ""
+        self._action: Optional[str] = None
+        self._reply_start_idx: Optional[int] = None
+        self._reply_pos = 0
+        self._reply_done = False
+        self._decoded = ""
+        self._emitted_len = 0
+        self._emitted_any = False
+
+    def _unescape_json_prefix(self, s: str) -> tuple:
+        """Returns (decoded_text, consumed_chars, hit_closing_quote)."""
+        out: List[str] = []
+        i = 0
+        n = len(s)
+        while i < n:
+            ch = s[i]
+            if ch == '"':
+                return "".join(out), i + 1, True
+            if ch == "\\":
+                if i + 1 >= n:
+                    break
+                nxt = s[i + 1]
+                if nxt == "u":
+                    if i + 6 > n:
+                        break
+                    try:
+                        out.append(chr(int(s[i + 2 : i + 6], 16)))
+                    except Exception:
+                        pass
+                    i += 6
+                    continue
+                esc_map = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f"}
+                out.append(esc_map.get(nxt, nxt))
+                i += 2
+                continue
+            out.append(ch)
+            i += 1
+        return "".join(out), i, False
+
+    def _maybe_flush_sentences(self, final: bool = False) -> None:
+        if self._action != "conversational" or self._on_sentence is None:
+            return
+        pending = self._decoded[self._emitted_len :]
+        if not pending:
+            return
+        while pending:
+            if final:
+                chunk = pending.strip()
+                if chunk and not _reply_claims_unexecuted_action(chunk):
+                    self._emitted_any = True
+                    try:
+                        self._on_sentence(chunk)
+                    except Exception:
+                        pass
+                self._emitted_len = len(self._decoded)
+                break
+            # Find sentence boundary (. ? ! or newline) with minimum length so abbreviations don't spam TTS
+            m = re.search(r"([.!?]+(?:\s+|$)|\n+)", pending)
+            if not m:
+                break
+            end = m.end()
+            cand = pending[:end].strip()
+            if len(cand) < 18 and "\n" not in m.group(0):
+                # Look for a later boundary
+                m2 = re.search(r"([.!?]+(?:\s+|$)|\n+)", pending[end:])
+                if not m2:
+                    break
+                end = end + m2.end()
+                cand = pending[:end].strip()
+            if not cand:
+                self._emitted_len += end
+                pending = self._decoded[self._emitted_len :]
+                continue
+            if _reply_claims_unexecuted_action(cand):
+                # Hold back so the Verify Gate can catch & retry cleanly!
+                break
+            self._emitted_any = True
+            self._emitted_len += end
+            pending = self._decoded[self._emitted_len :]
+            try:
+                self._on_sentence(cand)
+            except Exception:
+                pass
+
+    def feed(self, delta: str) -> None:
+        if not delta:
+            return
+        self._raw += delta
+        if self._action is None:
+            m_act = re.search(r'"action"\s*:\s*"([^"]+)"', self._raw)
+            if m_act:
+                self._action = m_act.group(1)
+        if self._action != "conversational":
+            return
+        if self._reply_start_idx is None:
+            m_rep = re.search(r'"reply"\s*:\s*"', self._raw)
+            if m_rep:
+                self._reply_start_idx = m_rep.end()
+                self._reply_pos = self._reply_start_idx
+        if self._reply_start_idx is not None and not self._reply_done:
+            tail = self._raw[self._reply_pos :]
+            dec, consumed, closed = self._unescape_json_prefix(tail)
+            if dec:
+                self._decoded += dec
+            self._reply_pos += consumed
+            if closed:
+                self._reply_done = True
+            self._maybe_flush_sentences(final=self._reply_done)
+
+    def finish(self) -> bool:
+        """Flushes any remaining conversational sentence tail; returns True if anything was emitted."""
+        if self._action == "conversational":
+            self._maybe_flush_sentences(final=True)
+        return self._emitted_any
+
+
 def dispatch_semantic_executive_action(
     prompt: str,
     history: Optional[List[Dict[str, str]]] = None,
-    model: str = "unleash-qlora:latest"
+    model: str = "unleash-qlora:latest",
+    on_reply_sentence: Optional[Any] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Parameter-Adaptive Semantic Executive Gateway:
@@ -2828,7 +3004,7 @@ def dispatch_semantic_executive_action(
     messages.extend(context_msgs)
     messages.append({"role": "user", "content": clean})
 
-    def _invoke_router_llm(msgs: List[Dict[str, str]]) -> str:
+    def _invoke_router_llm(msgs: List[Dict[str, str]], enable_stream: bool = False) -> tuple:
         try:
             from backend.core.cloud_llm_client import is_cloud_model, call_cloud_llm_chat
             if is_cloud_model(active_model):
@@ -2838,34 +3014,57 @@ def dispatch_semantic_executive_action(
                     temperature=float(scaff.get("executive_temperature", 0.15)),
                     max_tokens=int(scaff.get("executive_num_predict", 320)),
                 )
-                return (c_res.get("content") or "").strip()
+                return (c_res.get("content") or "").strip(), False
         except Exception:
             pass
 
+        use_stream = bool(enable_stream and on_reply_sentence is not None)
+        payload = {
+            "model": active_model,
+            "messages": msgs,
+            "format": _EXECUTIVE_RESPONSE_JSON_SCHEMA,
+            "stream": use_stream,
+            "think": False,
+            "keep_alive": "30m",
+            "options": {
+                "temperature": float(scaff.get("executive_temperature", 0.1)),
+                "num_predict": int(scaff.get("executive_num_predict", 220)),
+                "num_ctx": int(ctx_info["allocated_ctx"]),
+            },
+        }
         req = urllib.request.Request(
             f"{ollama_url}/api/chat",
-            data=json.dumps({
-                "model": active_model,
-                "messages": msgs,
-                "format": _EXECUTIVE_RESPONSE_JSON_SCHEMA,
-                "stream": False,
-                "think": False,
-                "keep_alive": "10m",
-                "options": {
-                    "temperature": float(scaff.get("executive_temperature", 0.1)),
-                    "num_predict": int(scaff.get("executive_num_predict", 220)),
-                    "num_ctx": int(ctx_info["allocated_ctx"]),
-                },
-            }).encode("utf-8"),
+            data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         llm_timeout = 35.0 if param_profile["param_tier"] == "compact" else 75.0
+        if not use_stream:
+            with urllib.request.urlopen(req, timeout=llm_timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return (data.get("message", {}).get("content", "") or "").strip(), False
+
+        streamer = _IncrementalReplyStreamer(on_reply_sentence)
+        chunks: List[str] = []
         with urllib.request.urlopen(req, timeout=llm_timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            return (data.get("message", {}).get("content", "") or "").strip()
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="ignore").strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except Exception:
+                    continue
+                delta = str((ev.get("message") or {}).get("content") or "")
+                if delta:
+                    chunks.append(delta)
+                    streamer.feed(delta)
+                if ev.get("done"):
+                    break
+        emitted_any = streamer.finish()
+        return "".join(chunks).strip(), emitted_any
 
     try:
-        content = _invoke_router_llm(messages)
+        content, streamed_reply = _invoke_router_llm(messages, enable_stream=True)
         parsed = _extract_json_object(content)
         did_retry = False
         if parsed is None and scaff.get("json_repair_and_retry", True):
@@ -2874,7 +3073,7 @@ def dispatch_semantic_executive_action(
                 {"role": "assistant", "content": content},
                 {"role": "user", "content": "Return ONLY a valid JSON object matching the schema. No markdown, no extra text."},
             ]
-            parsed = _extract_json_object(_invoke_router_llm(retry_msgs))
+            parsed = _extract_json_object(_invoke_router_llm(retry_msgs, enable_stream=False)[0])
         if parsed is None:
             _log_router_telemetry(clean, None, active_model, retried=did_retry, cache_hit=False, status="parse_failed")
             return None
@@ -2980,7 +3179,7 @@ def dispatch_semantic_executive_action(
                         ),
                     },
                 ]
-                retried_parsed = _extract_json_object(_invoke_router_llm(retry_msgs))
+                retried_parsed = _extract_json_object(_invoke_router_llm(retry_msgs, enable_stream=False)[0])
                 if retried_parsed and retried_parsed.get("action") not in (None, "", "conversational"):
                     parsed = retried_parsed
                     fallback_override = "verify_gate_retry"
@@ -3003,6 +3202,8 @@ def dispatch_semantic_executive_action(
         print(f"[Executive Action]: action={parsed.get('action')} target={parsed.get('target') or parsed.get('app') or parsed.get('url') or parsed.get('query') or ''}")
         exec_res = _execute_parsed_executive_action(parsed, clean, active_model, ollama_url, scaff)
         if exec_res is not None:
+            if streamed_reply:
+                exec_res["streamed_reply"] = True
             if fallback_override and not exec_res.get("fallback_used"):
                 exec_res["fallback_used"] = fallback_override
             action = parsed.get("action")
@@ -3241,6 +3442,10 @@ _FAKE_ACTION_REPLY_PROTOS: Dict[str, List[str]] = {
         "Python is a high-level programming language.",
         "That sounds like a good plan.",
         "Sure, here is the explanation you asked for.",
+        "Ready when you are.",
+        "I am here and listening.",
+        "Got it, let me know what you need next.",
+        "Binary search divides the list in half each step.",
     ],
 }
 
@@ -3283,7 +3488,7 @@ def _reply_claims_unexecuted_action(reply_text: str) -> bool:
         return False
     try:
         from backend.core.tool_rag import match_semantic_intent
-        hit = match_semantic_intent(txt, _FAKE_ACTION_REPLY_PROTOS, min_score=0.58, min_margin=0.05)
+        hit = match_semantic_intent(txt, _FAKE_ACTION_REPLY_PROTOS, min_score=0.66, min_margin=0.08)
         return bool(hit and hit[0] == "claims_action")
     except Exception:
         return False

@@ -128,6 +128,11 @@ def startup_event():
             try_fast_path_os_dispatch("what time is it")
         except Exception:
             pass
+        try:
+            from backend.core.voice_pilot import prewarm_piper_voice
+            prewarm_piper_voice()
+        except Exception:
+            pass
 
     threading.Thread(target=_warmup_semantic_router, daemon=True, name="SemanticRouterWarmup").start()
 

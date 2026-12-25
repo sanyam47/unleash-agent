@@ -581,42 +581,82 @@ def _discover_local_piper_model() -> Optional[str]:
     return None
 
 
+def _get_cached_piper_voice(model_filename: Optional[str] = None):
+    """Loads and caches the local Piper ONNX voice instance (thread-safe best-effort)."""
+    import piper
+
+    chosen_name = model_filename or _discover_local_piper_model() or ""
+    if not chosen_name:
+        return None
+    model_candidates = [
+        VOICES_DIR / chosen_name,
+        Path.home() / "Downloads" / chosen_name
+    ]
+    target_model = None
+    for cand in model_candidates:
+        if cand.exists():
+            target_model = cand
+            break
+    if not target_model:
+        return None
+    cache_key = str(target_model.resolve())
+    voice = _PIPER_VOICE_CACHE.get(cache_key)
+    if voice is None:
+        config_path = str(target_model) + ".json"
+        if not os.path.exists(config_path):
+            config_path = str(target_model.with_suffix(".onnx.json"))
+        voice = piper.PiperVoice.load(
+            str(target_model),
+            config_path=config_path if os.path.exists(config_path) else None,
+        )
+        _PIPER_VOICE_CACHE[cache_key] = voice
+    return voice
+
+
+def prewarm_piper_voice(model_filename: Optional[str] = None) -> bool:
+    """Pre-loads the local Piper ONNX model into memory so the first voice turn is instant."""
+    try:
+        voice = _get_cached_piper_voice(model_filename)
+        if voice is None:
+            return False
+        import io
+        import wave
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            voice.synthesize_wav("ok", wf)
+        return len(buf.getvalue()) > 128
+    except Exception:
+        return False
+
+
+def synthesize_piper_wav_bytes(text: str, model_filename: Optional[str] = None) -> bytes:
+    """Synthesizes speech directly to in-memory WAV bytes (zero temp-file disk I/O)."""
+    try:
+        import io
+        import wave
+
+        voice = _get_cached_piper_voice(model_filename)
+        if voice is None:
+            return b""
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            voice.synthesize_wav(text, wf)
+        data = buf.getvalue()
+        return data if len(data) > 128 else b""
+    except Exception as e:
+        print(f"[Voice Pilot] Piper RAM synthesis exception: {e}")
+        return b""
+
+
 def synthesize_with_piper(text: str, output_path: str, model_filename: Optional[str] = None) -> bool:
     """Synthesizes speech using cached local Piper ONNX model without external binaries."""
     try:
-        import wave
-        import piper
-
-        chosen_name = model_filename or _discover_local_piper_model() or ""
-        if not chosen_name:
+        wav_bytes = synthesize_piper_wav_bytes(text, model_filename=model_filename)
+        if not wav_bytes:
             return False
-
-        model_candidates = [
-            VOICES_DIR / chosen_name,
-            Path.home() / "Downloads" / chosen_name
-        ]
-        target_model = None
-        for cand in model_candidates:
-            if cand.exists():
-                target_model = cand
-                break
-
-        if not target_model:
-            print(f"[Voice Pilot] Piper model '{chosen_name}' not found in voices dir or Downloads.")
-            return False
-
-        cache_key = str(target_model.resolve())
-        voice = _PIPER_VOICE_CACHE.get(cache_key)
-        if voice is None:
-            config_path = str(target_model) + ".json"
-            if not os.path.exists(config_path):
-                config_path = str(target_model.with_suffix(".onnx.json"))
-            voice = piper.PiperVoice.load(str(target_model), config_path=config_path if os.path.exists(config_path) else None)
-            _PIPER_VOICE_CACHE[cache_key] = voice
-
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-        with wave.open(output_path, "wb") as wf:
-            voice.synthesize_wav(text, wf)
+        with open(output_path, "wb") as f:
+            f.write(wav_bytes)
         return os.path.exists(output_path) and os.path.getsize(output_path) > 100
     except Exception as e:
         print(f"[Voice Pilot] Piper ONNX synthesis exception: {e}")

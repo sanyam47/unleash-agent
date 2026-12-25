@@ -43,6 +43,10 @@ _DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 MOBILE_AUTH_PATH = _DATA_DIR / "mobile_auth.json"
 MOBILE_EVENTS_PATH = _DATA_DIR / "mobile_events.json"
 MOBILE_CHAT_HISTORY_PATH = _DATA_DIR / "mobile_chat_history.json"
+FIREBASE_SA_PATH = _DATA_DIR / "firebase_service_account.json"
+
+_FCM_LOCK = threading.RLock()
+_FCM_CRED_CACHE: Dict[str, Any] = {"creds": None, "project_id": None, "mtime": 0.0}
 
 _AUTH_LOCK = threading.RLock()
 _EVENTS_LOCK = threading.RLock()
@@ -96,6 +100,7 @@ def _default_auth_data() -> Dict[str, Any]:
         "bound_at": None,
         "tailscale_only": False,
         "expo_push_token": None,
+        "fcm_token": None,
         "calls_enabled": True,
         "call_cooldown_sec": 1800,
         "quiet_hours_enabled": False,
@@ -408,6 +413,90 @@ def _save_events_unlocked(events: List[Dict[str, Any]]) -> None:
     MOBILE_EVENTS_PATH.write_text(json.dumps(events[-100:], indent=2), encoding="utf-8")
 
 
+def _get_fcm_auth_and_project() -> tuple:
+    """Loads & caches a Firebase service account credential for FCM HTTP v1."""
+    if not FIREBASE_SA_PATH.exists():
+        return None, None
+    try:
+        mtime = FIREBASE_SA_PATH.stat().st_mtime
+        with _FCM_LOCK:
+            creds = _FCM_CRED_CACHE.get("creds")
+            project_id = _FCM_CRED_CACHE.get("project_id")
+            if creds is None or _FCM_CRED_CACHE.get("mtime") != mtime:
+                from google.oauth2 import service_account
+
+                raw = json.loads(FIREBASE_SA_PATH.read_text(encoding="utf-8"))
+                project_id = str(raw.get("project_id") or "").strip()
+                if not project_id:
+                    return None, None
+                creds = service_account.Credentials.from_service_account_info(
+                    raw,
+                    scopes=["https://www.googleapis.com/auth/firebase.messaging"],
+                )
+                _FCM_CRED_CACHE["creds"] = creds
+                _FCM_CRED_CACHE["project_id"] = project_id
+                _FCM_CRED_CACHE["mtime"] = mtime
+            if not creds.valid or not creds.token:
+                from google.auth.transport.requests import Request as GoogleAuthRequest
+
+                creds.refresh(GoogleAuthRequest())
+            return creds.token, project_id
+    except Exception:
+        return None, None
+
+
+def _send_fcm_push_async(fcm_token: str, event: Dict[str, Any]) -> None:
+    """
+    Sends a high-priority data-only FCM HTTP v1 push so Android wakes
+    UnleashMessagingService -> UnleashCallService even when the app is killed.
+    """
+    tok = str(fcm_token or "").strip()
+    if not tok or not FIREBASE_SA_PATH.exists():
+        return
+
+    def _worker() -> None:
+        try:
+            import urllib.request
+
+            access_token, project_id = _get_fcm_auth_and_project()
+            if not access_token or not project_id:
+                return
+            is_call = event.get("kind") == "call"
+            title = str(event.get("title") or ("Unleash Call" if is_call else "Unleash"))[:120]
+            body = str(event.get("body") or "")[:500]
+            payload = {
+                "message": {
+                    "token": tok,
+                    "data": {
+                        "kind": "call" if is_call else "message",
+                        "event_id": str(event.get("id") or ""),
+                        "title": title,
+                        "body": body,
+                    },
+                    "android": {
+                        "priority": "HIGH",
+                        "ttl": "60s" if is_call else "3600s",
+                    },
+                }
+            }
+            url = f"https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json; charset=UTF-8",
+                    "Authorization": f"Bearer {access_token}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8):
+                pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 def _send_expo_push_async(expo_push_token: str, event: Dict[str, Any]) -> None:
     """Best-effort Expo Push dispatch so locked/backgrounded Android phones wake up."""
     if not expo_push_token or not expo_push_token.startswith(("ExponentPushToken[", "ExpoPushToken[")):
@@ -543,6 +632,10 @@ def enqueue_mobile_event(
         "acked_at": None,
         "ack_action": None,
     }
+    if norm_kind == "call":
+        clip_id, _ = _synthesize_tts_clip_and_b64(event["body"])
+        if clip_id:
+            event["tts_clip_id"] = clip_id
     with _EVENTS_LOCK:
         events = _load_events_unlocked()
         events.append(event)
@@ -556,6 +649,9 @@ def enqueue_mobile_event(
 
     if send_push:
         auth = _load_or_create_token(rotate=False)
+        fcm_tok = str(auth.get("fcm_token") or "").strip()
+        if fcm_tok and FIREBASE_SA_PATH.exists():
+            _send_fcm_push_async(fcm_tok, event)
         push_tok = str(auth.get("expo_push_token") or "").strip()
         if push_tok:
             _send_expo_push_async(push_tok, event)
@@ -605,6 +701,8 @@ def get_pair_info_endpoint(request: Request) -> Dict[str, Any]:
         "bound_at": info.get("bound_at"),
         "tailscale_only": bool(info.get("tailscale_only", False)),
         "expo_push_registered": bool(info.get("expo_push_token")),
+        "fcm_configured": FIREBASE_SA_PATH.exists(),
+        "fcm_push_registered": bool(info.get("fcm_token")),
         "calls_enabled": bool(info.get("calls_enabled", True)),
         "call_cooldown_sec": int(info.get("call_cooldown_sec", 1800)),
         "quiet_hours_enabled": bool(info.get("quiet_hours_enabled", False)),
@@ -705,16 +803,26 @@ def mobile_notify_endpoint(request: Request, req: MobileNotifyRequest) -> Dict[s
 # ---------------------------------------------------------------------------
 
 class PushTokenRequest(BaseModel):
-    expo_push_token: str = Field(..., min_length=8, max_length=256)
+    expo_push_token: Optional[str] = Field(default=None, min_length=8, max_length=256)
+    fcm_token: Optional[str] = Field(default=None, min_length=16, max_length=512)
 
 
 @router.post("/push-token", dependencies=[Depends(require_mobile_auth)])
 def register_push_token_endpoint(req: PushTokenRequest) -> Dict[str, Any]:
+    if not req.expo_push_token and not req.fcm_token:
+        raise HTTPException(status_code=400, detail="Provide fcm_token or expo_push_token.")
     with _AUTH_LOCK:
         info = _load_or_create_token(rotate=False)
-        info["expo_push_token"] = req.expo_push_token.strip()
+        if req.expo_push_token:
+            info["expo_push_token"] = req.expo_push_token.strip()
+        if req.fcm_token:
+            info["fcm_token"] = req.fcm_token.strip()
         _save_auth_data(info)
-    return {"status": "success", "registered": True}
+    return {
+        "status": "success",
+        "registered": True,
+        "fcm_registered": bool(req.fcm_token or info.get("fcm_token")),
+    }
 
 
 @router.get("/events", dependencies=[Depends(require_mobile_auth)])
@@ -841,21 +949,21 @@ def _append_chat_messages(entries: List[Dict[str, Any]]) -> None:
 
 
 def _synthesize_tts_clip(text: str) -> Optional[str]:
-    """Synthesizes reply text via local Piper ONNX and caches WAV bytes for mobile playback."""
-    import os
-    import tempfile
+    clip_id, _ = _synthesize_tts_clip_and_b64(text)
+    return clip_id
+
+
+def _synthesize_tts_clip_and_b64(text: str) -> tuple:
+    """Synthesizes reply text via local Piper ONNX directly in RAM; returns (clip_id, base64_wav)."""
+    import base64
     clean = str(text or "").strip()
     if not clean:
-        return None
-    tmp_path = ""
+        return None, None
     try:
-        from backend.core.voice_pilot import synthesize_with_piper
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tf:
-            tmp_path = tf.name
-        ok = synthesize_with_piper(clean[:600], tmp_path)
-        if not ok or not os.path.exists(tmp_path) or os.path.getsize(tmp_path) < 128:
-            return None
-        wav_bytes = Path(tmp_path).read_bytes()
+        from backend.core.voice_pilot import synthesize_piper_wav_bytes
+        wav_bytes = synthesize_piper_wav_bytes(clean[:600])
+        if not wav_bytes or len(wav_bytes) < 128:
+            return None, None
         clip_id = f"tts_{int(time.time() * 1000)}_{secrets.token_hex(4)}"
         with _TTS_LOCK:
             _TTS_CACHE[clip_id] = wav_bytes
@@ -863,15 +971,11 @@ def _synthesize_tts_clip(text: str) -> Optional[str]:
             while len(_TTS_ORDER) > 20:
                 old = _TTS_ORDER.pop(0)
                 _TTS_CACHE.pop(old, None)
-        return clip_id
+        # Inline base64 for short/normal voice clips (< 1.5 MB) to skip an extra Tailscale HTTPS GET
+        b64 = base64.b64encode(wav_bytes).decode("ascii") if len(wav_bytes) <= 1_500_000 else None
+        return clip_id, b64
     except Exception:
-        return None
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except Exception:
-                pass
+        return None, None
 
 
 def _prewarm_model_async(new_model: str, old_model: str = "") -> None:
@@ -1013,12 +1117,14 @@ def mobile_call_state_endpoint(req: MobileCallStateRequest) -> Dict[str, Any]:
 
 @router.post("/voice-turn", dependencies=[Depends(require_mobile_auth)])
 def mobile_voice_turn_endpoint(req: MobileChatRequest) -> Dict[str, Any]:
-    """Live Call Mode turn handler (attaches real local Piper TTS WAV clip when speak=True)."""
+    """Live Call Mode turn handler (attaches inline Piper TTS WAV when speak=True)."""
     mark_mobile_call_active(active=True, lease_sec=15.0)
     out = mobile_chat_endpoint(req)
     out["call_mode"] = True
     if req.speak and out.get("reply"):
-        out["tts_clip_id"] = _synthesize_tts_clip(out["reply"])
+        clip_id, b64 = _synthesize_tts_clip_and_b64(out["reply"])
+        out["tts_clip_id"] = clip_id
+        out["tts_audio_b64"] = b64
     return out
 
 
@@ -1031,9 +1137,10 @@ def _transcribe_audio_file_local(file_path: str) -> str:
     segments, _ = model.transcribe(
         file_path,
         language="en",
-        beam_size=2,
+        beam_size=1,
+        best_of=1,
         temperature=0.0,
-        vad_filter=True,
+        vad_filter=False,
         condition_on_previous_text=False,
     )
     text = " ".join(
@@ -1098,12 +1205,201 @@ async def mobile_voice_audio_endpoint(audio: UploadFile = File(...)) -> Dict[str
     tts_ms = 0.0
     if out.get("reply"):
         t_tts = time.perf_counter()
-        out["tts_clip_id"] = _synthesize_tts_clip(out["reply"])
+        clip_id, b64 = _synthesize_tts_clip_and_b64(out["reply"])
+        out["tts_clip_id"] = clip_id
+        out["tts_audio_b64"] = b64
         tts_ms = round((time.perf_counter() - t_tts) * 1000.0, 1)
     total_ms = round((time.perf_counter() - t_total) * 1000.0, 1)
     out["timings"] = {"stt_ms": stt_ms, "llm_ms": llm_ms, "tts_ms": tts_ms, "total_ms": total_ms}
     print(f"[MobileCall] stt={stt_ms}ms llm={llm_ms}ms tts={tts_ms}ms total={total_ms}ms | '{transcript[:60]}'")
     return out
+
+
+@router.post("/voice-audio-stream", dependencies=[Depends(require_mobile_auth)])
+async def mobile_voice_audio_stream_endpoint(audio: UploadFile = File(...)):
+    """
+    Streaming NDJSON 1-on-1 Call Mode endpoint:
+    Emits `transcript` immediately after Whisper STT, then streams each sentence's
+    in-RAM Piper WAV chunk (`type: "chunk"`) as soon as Ollama finishes that sentence
+    so the phone starts speaking sentence 1 while sentence 2 is still generating.
+    Works dynamically for whichever model the user selected.
+    """
+    import os
+    import queue
+    import tempfile
+    from fastapi.responses import StreamingResponse
+
+    mark_mobile_call_active(active=True, lease_sec=20.0)
+    raw = await audio.read()
+    if not raw:
+        async def _empty_gen():
+            yield json.dumps({"type": "done", "status": "empty", "transcript": "", "reply": ""}) + "\n"
+        return StreamingResponse(_empty_gen(), media_type="application/x-ndjson")
+    if len(raw) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Audio clip too large (max 15 MB).")
+
+    suffix = Path(audio.filename or "turn.m4a").suffix.lower() or ".m4a"
+    if suffix not in (".m4a", ".wav", ".mp3", ".ogg", ".webm", ".3gp", ".aac", ".caf"):
+        suffix = ".m4a"
+
+    def _event_stream():
+        tmp_path = ""
+        t_total = time.perf_counter()
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tf:
+                tf.write(raw)
+                tmp_path = tf.name
+            t_stt = time.perf_counter()
+            transcript = _transcribe_audio_file_local(tmp_path)
+            stt_ms = round((time.perf_counter() - t_stt) * 1000.0, 1)
+        except Exception as exc:
+            yield json.dumps({"type": "error", "detail": f"Speech transcription failed: {exc}"}) + "\n"
+            return
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+
+        if not transcript:
+            yield json.dumps({"type": "done", "status": "empty", "transcript": "", "reply": ""}) + "\n"
+            return
+
+        yield json.dumps({"type": "transcript", "transcript": transcript, "stt_ms": stt_ms}) + "\n"
+
+        # Tier-0 instant fast path (clock / date / sleep / live project) without touching Ollama
+        try:
+            from backend.core.fast_path_router import try_fast_path_os_dispatch
+            fast_res = try_fast_path_os_dispatch(transcript)
+        except Exception:
+            fast_res = None
+
+        from backend.core.wake_word_listener import _get_active_voice_model
+        model = _get_active_voice_model()
+        now_iso = _utc_iso()
+
+        if isinstance(fast_res, dict) and fast_res.get("reply"):
+            reply_txt = str(fast_res.get("reply") or "").strip()
+            t_tts = time.perf_counter()
+            clip_id, b64 = _synthesize_tts_clip_and_b64(reply_txt)
+            tts_ms = round((time.perf_counter() - t_tts) * 1000.0, 1)
+            ttfa_ms = round((time.perf_counter() - t_total) * 1000.0, 1)
+            yield json.dumps({
+                "type": "chunk",
+                "index": 0,
+                "text": reply_txt,
+                "tts_clip_id": clip_id,
+                "tts_audio_b64": b64,
+                "tts_ms": tts_ms,
+                "ttfa_ms": ttfa_ms,
+            }) + "\n"
+            _append_chat_messages([
+                {"id": f"m_{int(time.time()*1000)}_u", "role": "user", "text": transcript, "model": model, "created_at": now_iso},
+                {"id": f"m_{int(time.time()*1000)}_b", "role": "bot", "text": reply_txt, "model": model, "created_at": _utc_iso()},
+            ])
+            total_ms = round((time.perf_counter() - t_total) * 1000.0, 1)
+            print(f"[MobileCallStream] FAST stt={stt_ms}ms tts={tts_ms}ms ttfa={ttfa_ms}ms total={total_ms}ms | '{transcript[:60]}'")
+            yield json.dumps({
+                "type": "done",
+                "status": fast_res.get("status", "success"),
+                "action": fast_res.get("action", "fast_path"),
+                "transcript": transcript,
+                "reply": reply_txt,
+                "model": model,
+                "timings": {"stt_ms": stt_ms, "tts_ms": tts_ms, "ttfa_ms": ttfa_ms, "total_ms": total_ms},
+            }) + "\n"
+            return
+
+        # Dynamic streaming executive dispatch using the user's EXACT selected model
+        chunk_q: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue()
+        holder: Dict[str, Any] = {"res": None, "err": None, "emitted_count": 0, "ttfa_ms": None, "tts_total_ms": 0.0}
+
+        def _on_sentence(sent: str) -> None:
+            clean_s = str(sent or "").strip()
+            if not clean_s:
+                return
+            t_tts = time.perf_counter()
+            clip_id, b64 = _synthesize_tts_clip_and_b64(clean_s)
+            dt_tts = round((time.perf_counter() - t_tts) * 1000.0, 1)
+            holder["tts_total_ms"] += dt_tts
+            idx = holder["emitted_count"]
+            holder["emitted_count"] = idx + 1
+            ttfa = round((time.perf_counter() - t_total) * 1000.0, 1)
+            if holder["ttfa_ms"] is None:
+                holder["ttfa_ms"] = ttfa
+            chunk_q.put({
+                "type": "chunk",
+                "index": idx,
+                "text": clean_s,
+                "tts_clip_id": clip_id,
+                "tts_audio_b64": b64,
+                "tts_ms": dt_tts,
+                "ttfa_ms": ttfa,
+            })
+
+        def _runner() -> None:
+            try:
+                from backend.core.unleash_executive import dispatch_unleash_executive_action
+                t_llm = time.perf_counter()
+                res = dispatch_unleash_executive_action(
+                    transcript,
+                    model=model,
+                    on_reply_sentence=_on_sentence,
+                )
+                holder["llm_ms"] = round((time.perf_counter() - t_llm) * 1000.0, 1)
+                holder["res"] = res
+            except Exception as exc:
+                holder["err"] = str(exc)
+            finally:
+                chunk_q.put(None)
+
+        threading.Thread(target=_runner, daemon=True, name="MobileVoiceStreamLLM").start()
+
+        while True:
+            item = chunk_q.get()
+            if item is None:
+                break
+            yield json.dumps(item) + "\n"
+
+        res = holder.get("res")
+        reply_txt = str(res.get("reply") or "").strip() if isinstance(res, dict) else ""
+        if holder.get("emitted_count", 0) == 0 and reply_txt:
+            _on_sentence(reply_txt)
+            try:
+                final_chunk = chunk_q.get_nowait()
+                if final_chunk is not None:
+                    yield json.dumps(final_chunk) + "\n"
+            except queue.Empty:
+                pass
+
+        if reply_txt:
+            _append_chat_messages([
+                {"id": f"m_{int(time.time()*1000)}_u", "role": "user", "text": transcript, "model": model, "created_at": now_iso},
+                {"id": f"m_{int(time.time()*1000)}_b", "role": "bot", "text": reply_txt, "model": model, "created_at": _utc_iso()},
+            ])
+
+        total_ms = round((time.perf_counter() - t_total) * 1000.0, 1)
+        ttfa_ms = holder.get("ttfa_ms") or total_ms
+        llm_ms = float(holder.get("llm_ms") or 0.0)
+        tts_ms = round(float(holder.get("tts_total_ms") or 0.0), 1)
+        print(f"[MobileCallStream] stt={stt_ms}ms llm={llm_ms}ms tts={tts_ms}ms ttfa={ttfa_ms}ms total={total_ms}ms chunks={holder['emitted_count']} | '{transcript[:60]}'")
+        yield json.dumps({
+            "type": "done",
+            "status": (res.get("status", "success") if isinstance(res, dict) else "error"),
+            "action": (res.get("action", "conversational") if isinstance(res, dict) else "none"),
+            "transcript": transcript,
+            "reply": reply_txt,
+            "model": model,
+            "chunks": holder["emitted_count"],
+            "timings": {"stt_ms": stt_ms, "llm_ms": llm_ms, "tts_ms": tts_ms, "ttfa_ms": ttfa_ms, "total_ms": total_ms},
+        }) + "\n"
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/lab", dependencies=[Depends(require_mobile_auth)])
@@ -1216,12 +1512,28 @@ def mobile_quick_action_endpoint(req: MobileQuickActionRequest) -> Dict[str, Any
 
 
 @router.get("/screen", dependencies=[Depends(require_mobile_auth)])
-def mobile_screen_snapshot_endpoint() -> Response:
-    """Returns a compressed on-demand JPEG snapshot via zero-disk RAM Shared-Memory capture."""
+def mobile_screen_snapshot_endpoint(
+    since_seq: Optional[int] = Query(default=None),
+    skip_unchanged: bool = Query(default=False),
+) -> Response:
+    """
+    Returns a compressed on-demand JPEG snapshot via zero-disk RAM Shared-Memory capture.
+    When `skip_unchanged=true` (Live Screen View), returns 204 No Content if the screen
+    has not meaningfully changed (<0.5% visual delta) to save bandwidth & battery.
+    """
     try:
-        from backend.core.shm_capture import read_shm_frame_jpeg
-        jpeg_bytes = read_shm_frame_jpeg(max_width=1280, quality=68, capture_new=True)
-        return Response(content=jpeg_bytes, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+        from backend.core.shm_capture import capture_frame_to_shm, read_shm_frame_jpeg
+        meta = capture_frame_to_shm()
+        seq = int(meta.get("seq", 0))
+        delta = float(meta.get("visual_delta_pct", 100.0))
+        if skip_unchanged and since_seq is not None and seq > int(since_seq) and delta < 0.5:
+            return Response(status_code=204, headers={"Cache-Control": "no-store", "X-Frame-Seq": str(seq), "X-Visual-Delta": str(delta)})
+        jpeg_bytes = read_shm_frame_jpeg(max_width=1280, quality=68, capture_new=False)
+        return Response(
+            content=jpeg_bytes,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-store", "X-Frame-Seq": str(seq), "X-Visual-Delta": str(delta)},
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=503,

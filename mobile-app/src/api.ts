@@ -19,6 +19,7 @@ export interface MobileEventItem {
   created_at: string;
   acked: boolean;
   ack_action?: string | null;
+  tts_clip_id?: string | null;
 }
 
 export interface OverviewResponse {
@@ -44,6 +45,7 @@ export interface ChatResponse {
   model: string;
   call_mode?: boolean;
   tts_clip_id?: string | null;
+  tts_audio_b64?: string | null;
 }
 
 export interface ChatHistoryItem {
@@ -126,9 +128,10 @@ export interface VoiceAudioResponse {
   model?: string;
   call_mode?: boolean;
   tts_clip_id?: string | null;
+  tts_audio_b64?: string | null;
 }
 
-export const APP_VERSION = '2.0.1';
+export const APP_VERSION = '2.4.0';
 
 let cachedDeviceId: string | null = null;
 
@@ -230,10 +233,10 @@ export const mobileApi = {
       method: 'POST',
       body: JSON.stringify({ action }),
     }),
-  registerPushToken: (c: MobileCreds, expoPushToken: string) =>
+  registerPushToken: (c: MobileCreds, token: string, provider: 'fcm' | 'expo' = 'fcm') =>
     req<{ status: string }>(c, '/api/mobile/push-token', {
       method: 'POST',
-      body: JSON.stringify({ expo_push_token: expoPushToken }),
+      body: JSON.stringify(provider === 'fcm' ? { fcm_token: token } : { expo_push_token: token }),
     }),
   chat: (c: MobileCreds, message: string) =>
     req<ChatResponse>(c, '/api/mobile/chat', {
@@ -298,8 +301,13 @@ export const mobileApi = {
       method: 'POST',
       body: JSON.stringify({ action, target: target || null }),
     }),
-  screenUrl: (c: MobileCreds, deviceId: string) =>
-    `${c.serverUrl.trim().replace(/\/+$/, '')}/api/mobile/screen?token=${encodeURIComponent(c.token)}&device_id=${encodeURIComponent(deviceId)}&t=${Date.now()}`,
+  screenUrl: (c: MobileCreds, deviceId: string, sinceSeq?: number, skipUnchanged = false) => {
+    const base = `${c.serverUrl.trim().replace(/\/+$/, '')}/api/mobile/screen?token=${encodeURIComponent(c.token)}&device_id=${encodeURIComponent(deviceId)}&t=${Date.now()}`;
+    if (skipUnchanged && typeof sinceSeq === 'number' && sinceSeq > 0) {
+      return `${base}&since_seq=${sinceSeq}&skip_unchanged=true`;
+    }
+    return base;
+  },
   appUpdateInfo: (c: MobileCreds) =>
     req<AppUpdateInfo>(c, `/api/mobile/app-update?current_version=${encodeURIComponent(APP_VERSION)}`),
   appUpdateDownloadUrl: (c: MobileCreds, deviceId: string) =>

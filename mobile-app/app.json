@@ -1,0 +1,26 @@
+{
+  "expo": {
+    "name": "Unleash",
+    "slug": "unleash-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0d0d10",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "android": {
+      "package": "com.unleash.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#0d0d10"
+      },
+      "permissions": [
+        "INTERNET",
+        "RECORD_AUDIO"
+      ]
+    },
+    "plugins": [
+      "expo-secure-store"
+    ]
+  }
+}

@@ -191,6 +191,7 @@ def main() -> int:
         ("Simulation Lab suite", lambda: run_script("backend/tests/verify_sim_lab.py")),
         ("OS Pilot Hardening suite", lambda: run_script("backend/tests/verify_os_pilot_hardening.py")),
         ("Screen Pointer Overlay suite", lambda: run_script("backend/tests/verify_pointer_overlay.py")),
+        ("Mobile PWA suite", lambda: run_script("backend/tests/verify_mobile_pwa.py")),
         ("Cognitive & Self-Patch suite", lambda: run_script("backend/tests/verify_cognitive_and_self_patch.py")),
         ("Wake-word & study routing", lambda: run_script("backend/tests/verify_wake_word_and_study_routing.py")),
         ("Dynamic Island HUD", lambda: run_script("backend/tests/verify_dynamic_island_hud.py")),

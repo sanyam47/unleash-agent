@@ -1,0 +1,19 @@
+{
+  "name": "Unleash Mobile",
+  "short_name": "Unleash",
+  "description": "Self-updating remote control for your local Unleash-Agent desktop.",
+  "start_url": "/mobile",
+  "scope": "/mobile",
+  "display": "standalone",
+  "background_color": "#0d0d10",
+  "theme_color": "#0d0d10",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/static/assets/logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,8 +1,8 @@
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from backend.api import llm_studio_router, chat_router, skills_router, voice_router, memory_router, daemon_router, traces_router
+from backend.api import llm_studio_router, chat_router, skills_router, voice_router, memory_router, daemon_router, traces_router, mobile_router
 from backend.core.paths import FRONTEND_DIR
 import os
 
@@ -43,6 +43,27 @@ app.include_router(memory_router.router, prefix="/api/memory")
 app.include_router(daemon_router.router)
 app.include_router(daemon_router.dashboard_router)
 app.include_router(traces_router.router)
+app.include_router(mobile_router.router)
+
+
+@app.get("/mobile")
+@app.get("/mobile/")
+def serve_mobile_pwa():
+    """Serves the self-updating Unleash Mobile PWA with no-store headers."""
+    p = os.path.join(FRONTEND_DIR, "mobile", "index.html")
+    return FileResponse(p, media_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/mobile/manifest.json")
+def serve_mobile_manifest():
+    p = os.path.join(FRONTEND_DIR, "mobile", "manifest.json")
+    return FileResponse(p, media_type="application/manifest+json", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/mobile/sw.js")
+def serve_mobile_sw():
+    p = os.path.join(FRONTEND_DIR, "mobile", "sw.js")
+    return FileResponse(p, media_type="application/javascript", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/system/telemetry")

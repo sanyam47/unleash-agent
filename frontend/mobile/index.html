@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0d0d10" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/mobile/manifest.json" />
+  <title>Unleash Mobile</title>
+  <style>
+    :root {
+      --bg: #0d0d10;
+      --surface: #15151a;
+      --elevated: #1c1c23;
+      --border: rgba(255,255,255,0.09);
+      --text: #f4f4f5;
+      --muted: #a1a1aa;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+    #app { display: flex; flex-direction: column; height: 100dvh; max-width: 560px; margin: 0 auto; }
+    header { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 10px; border-bottom: 1px solid var(--border); background: var(--surface); }
+    header .title { font-size: 0.96rem; font-weight: 600; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
+    header .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+    main { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+    nav { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--border); background: var(--surface); padding-bottom: env(safe-area-inset-bottom); }
+    nav button { border: none; background: transparent; color: var(--muted); padding: 12px 4px; font-size: 0.74rem; font-weight: 500; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+    nav button.active { color: var(--text); }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 13px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .btn { border: 1px solid var(--border); background: var(--elevated); color: var(--text); border-radius: 8px; padding: 8px 13px; font-size: 0.8rem; font-weight: 500; cursor: pointer; }
+    .btn-primary { background: var(--text); color: #0d0d10; border-color: var(--text); font-weight: 600; }
+    .btn-danger { color: #fca5a5; border-color: rgba(239,68,68,0.35); background: rgba(239,68,68,0.08); }
+    input, textarea { width: 100%; border: 1px solid var(--border); background: var(--elevated); color: var(--text); border-radius: 10px; padding: 10px 12px; font-size: 0.9rem; outline: none; }
+    .msg { padding: 10px 13px; border-radius: 12px; font-size: 0.88rem; line-height: 1.45; max-width: 88%; white-space: pre-wrap; word-break: break-word; }
+    .msg.user { align-self: flex-end; background: var(--text); color: #0d0d10; }
+    .msg.bot { align-self: flex-start; background: var(--surface); border: 1px solid var(--border); }
+    .muted { color: var(--muted); font-size: 0.76rem; }
+    .dot-sm { width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+    .call-orb { width: 148px; height: 148px; border-radius: 50%; margin: 24px auto 12px; background: radial-gradient(circle at 35% 35%, #27272f, #111115); border: 2px solid var(--border); display: flex; align-items: center; justify-content: center; font-size: 0.86rem; font-weight: 500; color: var(--muted); transition: border-color 0.2s, transform 0.2s; }
+    .call-orb.live { border-color: var(--ok); color: var(--text); box-shadow: 0 0 36px rgba(16,185,129,0.2); transform: scale(1.03); }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    #pairScreen { padding: 28px 20px; display: flex; flex-direction: column; justify-content: center; gap: 14px; height: 100dvh; max-width: 420px; margin: 0 auto; }
+    #screenImg { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: none; }
+    .badge { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); margin-left: 4px; vertical-align: middle; }
+  </style>
+</head>
+<body>
+  <div id="pairScreen" style="display:none;">
+    <div style="font-size:1.25rem;font-weight:700;letter-spacing:-0.02em;">Unleash Mobile</div>
+    <div class="muted" style="line-height:1.5;">
+      Pair this phone with your laptop over your private Tailscale network. On your PC, open
+      <code>/api/mobile/pair-info</code> to copy your pairing token.
+    </div>
+    <input id="pairTokenInput" type="password" placeholder="Paste pairing token…" autocomplete="off" />
+    <button class="btn btn-primary" onclick="savePairingToken()">Connect to Laptop</button>
+    <div id="pairError" class="muted" style="color:var(--err);"></div>
+  </div>
+
+  <div id="app" style="display:none;">
+    <header>
+      <div class="title"><span class="dot" id="connDot"></span><span>Unleash</span></div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span id="hdrModel" class="muted"></span>
+        <button class="btn" style="padding:4px 9px;font-size:0.72rem;" onclick="unpair()">Unpair</button>
+      </div>
+    </header>
+
+    <main id="paneChat">
+      <div id="chatLog" style="flex:1;display:flex;flex-direction:column;gap:8px;overflow-y:auto;"></div>
+      <div style="display:flex;gap:8px;align-items:center;padding-top:6px;">
+        <input id="chatInput" placeholder="Message Unleash…" onkeydown="if(event.key==='Enter')sendMobileChat()" />
+        <button class="btn btn-primary" onclick="sendMobileChat()">Send</button>
+      </div>
+    </main>
+
+    <main id="paneCall" style="display:none;align-items:center;text-align:center;">
+      <div class="call-orb" id="callOrb" onclick="triggerCallTurn()">Tap to Speak</div>
+      <div id="callStatus" class="muted">Ready to talk with your local PC</div>
+      <div id="callTranscript" class="card" style="width:100%;text-align:left;min-height:64px;font-size:0.84rem;color:var(--muted);"></div>
+      <div style="display:flex;gap:10px;margin-top:8px;">
+        <button class="btn" id="btnCallMute" onclick="toggleCallMute()">Mute Reply</button>
+        <button class="btn btn-danger" onclick="endCallSpeech()">Stop Speaking</button>
+      </div>
+    </main>
+
+    <main id="paneLab" style="display:none;"></main>
+
+    <main id="paneLaptop" style="display:none;">
+      <div class="card">
+        <div class="row" style="margin-bottom:8px;"><strong>Laptop Status</strong><span id="lapWin" class="muted"></span></div>
+        <div class="grid3" id="lapStats"></div>
+      </div>
+      <div class="card">
+        <div class="row" style="margin-bottom:10px;"><strong>Quick Controls</strong></div>
+        <div class="grid3">
+          <button class="btn" onclick="quickAction('volume_down')">Vol −</button>
+          <button class="btn" onclick="quickAction('volume_mute')">Mute</button>
+          <button class="btn" onclick="quickAction('volume_up')">Vol +</button>
+        </div>
+        <div class="grid2" style="margin-top:8px;">
+          <input id="openAppInput" placeholder="App name…" />
+          <button class="btn" onclick="openRemoteApp()">Open App</button>
+        </div>
+        <div style="margin-top:8px;">
+          <button class="btn btn-danger" style="width:100%;" onclick="if(confirm('Lock your laptop?'))quickAction('lock_workstation')">Lock Laptop</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="row" style="margin-bottom:8px;"><strong>Screen View</strong><button class="btn" onclick="refreshScreen()">Capture</button></div>
+        <img id="screenImg" alt="Laptop screen snapshot" />
+      </div>
+      <div class="card" id="lapTasksCard"><strong>Active Tasks</strong><div id="lapTasks" class="muted" style="margin-top:6px;">None</div></div>
+    </main>
+
+    <nav>
+      <button id="tabChat" class="active" onclick="switchTab('chat')">Chat</button>
+      <button id="tabCall" onclick="switchTab('call')">Call</button>
+      <button id="tabLab" onclick="switchTab('lab')">Lab<span id="navLabDot" class="badge" style="display:none;"></span></button>
+      <button id="tabLaptop" onclick="switchTab('laptop')">Laptop</button>
+    </nav>
+  </div>
+
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/mobile/sw.js').catch(() => {});
+    }
+
+    let TOKEN = localStorage.getItem('unleash_mobile_token') || '';
+    let CALL_MUTED = false;
+    const esc = (s) => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+    async function api(path, opts = {}) {
+      const headers = Object.assign({ 'X-Unleash-Token': TOKEN, 'Content-Type': 'application/json' }, opts.headers || {});
+      const r = await fetch(path, Object.assign({}, opts, { headers }));
+      if (r.status === 401) { showPairScreen('Session expired or invalid token.'); throw new Error('401'); }
+      return r.json();
+    }
+
+    function showPairScreen(errMsg = '') {
+      document.getElementById('app').style.display = 'none';
+      document.getElementById('pairScreen').style.display = 'flex';
+      document.getElementById('pairError').textContent = errMsg;
+    }
+
+    function showApp() {
+      document.getElementById('pairScreen').style.display = 'none';
+      document.getElementById('app').style.display = 'flex';
+      refreshOverview();
+      refreshLab();
+    }
+
+    async function savePairingToken() {
+      const t = document.getElementById('pairTokenInput').value.trim();
+      if (!t) return;
+      TOKEN = t;
+      try {
+        await api('/api/mobile/overview');
+        localStorage.setItem('unleash_mobile_token', TOKEN);
+        showApp();
+      } catch (_) {
+        TOKEN = '';
+        showPairScreen('Could not authenticate with that token.');
+      }
+    }
+
+    function unpair() {
+      localStorage.removeItem('unleash_mobile_token');
+      TOKEN = '';
+      showPairScreen('');
+    }
+
+    function switchTab(tab) {
+      ['chat','call','lab','laptop'].forEach(t => {
+        document.getElementById('pane' + t.charAt(0).toUpperCase() + t.slice(1)).style.display = (t === tab) ? 'flex' : 'none';
+        document.getElementById('tab' + t.charAt(0).toUpperCase() + t.slice(1)).classList.toggle('active', t === tab);
+      });
+      if (tab === 'lab') refreshLab();
+      if (tab === 'laptop') { refreshOverview(); refreshTasks(); }
+    }
+
+    function appendMsg(role, text) {
+      const log = document.getElementById('chatLog');
+      const d = document.createElement('div');
+      d.className = 'msg ' + role;
+      d.textContent = text;
+      log.appendChild(d);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    async function sendMobileChat() {
+      const inp = document.getElementById('chatInput');
+      const text = inp.value.trim();
+      if (!text) return;
+      inp.value = '';
+      appendMsg('user', text);
+      try {
+        const d = await api('/api/mobile/chat', { method: 'POST', body: JSON.stringify({ message: text }) });
+        appendMsg('bot', d.reply || 'Done.');
+      } catch (_) {
+        appendMsg('bot', 'Could not reach laptop.');
+      }
+    }
+
+    function toggleCallMute() {
+      CALL_MUTED = !CALL_MUTED;
+      document.getElementById('btnCallMute').textContent = CALL_MUTED ? 'Unmute Reply' : 'Mute Reply';
+      if (CALL_MUTED && window.speechSynthesis) window.speechSynthesis.cancel();
+    }
+
+    function endCallSpeech() {
+      if (window.speechSynthesis) window.speechSynthesis.cancel();
+      document.getElementById('callOrb').classList.remove('live');
+      document.getElementById('callStatus').textContent = 'Ready to talk with your local PC';
+    }
+
+    function speakText(text) {
+      if (CALL_MUTED || !window.speechSynthesis || !text) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = 1.02;
+      u.onend = () => { document.getElementById('callOrb').classList.remove('live'); };
+      window.speechSynthesis.speak(u);
+    }
+
+    function triggerCallTurn() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const orb = document.getElementById('callOrb');
+      const status = document.getElementById('callStatus');
+      const box = document.getElementById('callTranscript');
+      if (!SR) {
+        status.textContent = 'Voice recognition unavailable in this browser — use Chat tab.';
+        return;
+      }
+      const rec = new SR();
+      rec.lang = 'en-US';
+      orb.classList.add('live');
+      orb.textContent = 'Listening…';
+      status.textContent = 'Speak now…';
+      rec.onresult = async (ev) => {
+        const heard = ev.results[0][0].transcript;
+        orb.textContent = 'Thinking…';
+        status.textContent = 'You: ' + heard;
+        try {
+          const d = await api('/api/mobile/voice-turn', { method: 'POST', body: JSON.stringify({ message: heard, speak: true }) });
+          const reply = d.reply || 'Done.';
+          box.textContent = reply;
+          status.textContent = 'Speaking…';
+          orb.textContent = 'Tap to Speak';
+          speakText(reply);
+        } catch (_) {
+          orb.classList.remove('live');
+          orb.textContent = 'Tap to Speak';
+          status.textContent = 'Could not reach laptop.';
+        }
+      };
+      rec.onerror = () => {
+        orb.classList.remove('live');
+        orb.textContent = 'Tap to Speak';
+        status.textContent = 'Mic error or cancelled.';
+      };
+      rec.start();
+    }
+
+    async function refreshOverview() {
+      try {
+        const d = await api('/api/mobile/overview');
+        document.getElementById('connDot').style.background = 'var(--ok)';
+        document.getElementById('hdrModel').textContent = (d.active_model || '').split(':')[0];
+        document.getElementById('navLabDot').style.display = (d.pending_suggestions || 0) > 0 ? 'inline-block' : 'none';
+        const bat = d.battery || {};
+        const ram = d.ram || {};
+        const gpu = d.gpu || {};
+        document.getElementById('lapWin').textContent = (d.active_window && d.active_window.process) || '';
+        document.getElementById('lapStats').innerHTML =
+          '<div><div class="muted">Battery</div><div style="font-weight:600;">' + (bat.percent != null ? bat.percent + '%' : '—') + '</div></div>' +
+          '<div><div class="muted">RAM</div><div style="font-weight:600;">' + (ram.used_percent != null ? ram.used_percent + '%' : '—') + '</div></div>' +
+          '<div><div class="muted">GPU</div><div style="font-weight:600;">' + (gpu.utilization_percent != null ? gpu.utilization_percent + '%' : '—') + '</div></div>';
+      } catch (_) {
+        document.getElementById('connDot').style.background = 'var(--err)';
+      }
+    }
+
+    async function refreshLab() {
+      const pane = document.getElementById('paneLab');
+      try {
+        const d = await api('/api/mobile/lab');
+        let html = '<div class="card"><strong>Suggestions</strong>';
+        if (!(d.proposals || []).length) {
+          html += '<div class="muted" style="margin-top:6px;">All quiet — nothing waiting.</div>';
+        } else {
+          html += d.proposals.map(p => {
+            const act = (p.action_kind === 'self_patch_proposal' || p.action_kind === 'sim_lab_prep');
+            const btns = act
+              ? '<button class="btn btn-primary" onclick="resolveProp(\'' + esc(p.proposal_id) + '\',\'approve\')">Approve</button> <button class="btn" onclick="resolveProp(\'' + esc(p.proposal_id) + '\',\'dismiss\')">Dismiss</button>'
+              : '<button class="btn" onclick="resolveProp(\'' + esc(p.proposal_id) + '\',\'dismiss\')">Got it</button>';
+            return '<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);"><div style="font-weight:600;font-size:0.86rem;">' + esc(p.title) + '</div><div class="muted" style="margin:4px 0 8px;">' + esc(p.message) + '</div><div>' + btns + '</div></div>';
+          }).join('');
+        }
+        html += '</div><div class="card"><strong>Sim Lab Runs</strong>';
+        html += (d.sim_runs || []).length
+          ? d.sim_runs.slice(0,5).map(r => '<div style="margin-top:8px;font-size:0.8rem;"><span class="dot-sm" style="background:' + (r.status==='passed'?'var(--ok)':'var(--warn)') + ';margin-right:6px;"></span>' + esc(r.goal) + ' <span class="muted">(' + Math.round((r.best_score||0)*100) + '%)</span></div>').join('')
+          : '<div class="muted" style="margin-top:6px;">No runs yet.</div>';
+        html += '</div><div class="card"><strong>Self-Patches</strong>';
+        html += (d.patches || []).length
+          ? d.patches.slice(0,5).map(p => {
+              let b = '';
+              if (p.status === 'verified') b = ' <button class="btn btn-primary" style="padding:3px 8px;font-size:0.72rem;" onclick="patchAct(\'' + esc(p.patch_id) + '\',\'apply\')">Apply</button>';
+              if (p.status === 'applied') b = ' <button class="btn" style="padding:3px 8px;font-size:0.72rem;" onclick="patchAct(\'' + esc(p.patch_id) + '\',\'rollback\')">Rollback</button>';
+              return '<div class="row" style="margin-top:8px;font-size:0.78rem;"><span>' + esc(p.target_rel_path) + ' <span class="muted">[' + esc(p.status) + ']</span></span>' + b + '</div>';
+            }).join('')
+          : '<div class="muted" style="margin-top:6px;">No patches yet.</div>';
+        html += '</div>';
+        pane.innerHTML = html;
+      } catch (_) {}
+    }
+
+    async function resolveProp(id, action) {
+      await api('/api/mobile/lab/proposals/' + encodeURIComponent(id) + '/resolve', { method: 'POST', body: JSON.stringify({ action }) });
+      refreshLab(); refreshOverview();
+    }
+
+    async function patchAct(id, verb) {
+      await api('/api/mobile/lab/patches/' + encodeURIComponent(id) + '/' + verb, { method: 'POST' });
+      refreshLab();
+    }
+
+    async function quickAction(action, target = null) {
+      await api('/api/mobile/quick-action', { method: 'POST', body: JSON.stringify({ action, target }) });
+    }
+
+    async function openRemoteApp() {
+      const inp = document.getElementById('openAppInput');
+      const name = inp.value.trim();
+      if (!name) return;
+      await quickAction('open_app', name);
+      inp.value = '';
+    }
+
+    function refreshScreen() {
+      const img = document.getElementById('screenImg');
+      img.src = '/api/mobile/screen?token=' + encodeURIComponent(TOKEN) + '&t=' + Date.now();
+      img.style.display = 'block';
+    }
+
+    async function refreshTasks() {
+      const box = document.getElementById('lapTasks');
+      try {
+        const d = await api('/api/mobile/tasks');
+        if (!(d.tasks || []).length) { box.textContent = 'No active tasks.'; return; }
+        box.innerHTML = d.tasks.map(t =>
+          '<div class="row" style="margin-top:8px;"><span>' + esc(t.title) + ' (' + Math.round(t.progress||0) + '%)</span>' +
+          '<button class="btn btn-danger" style="padding:3px 8px;font-size:0.72rem;" onclick="ctrlTask(\'' + esc(t.task_id) + '\',\'cancel\')">Cancel</button></div>'
+        ).join('');
+      } catch (_) {}
+    }
+
+    async function ctrlTask(id, action) {
+      await api('/api/mobile/tasks/' + encodeURIComponent(id) + '/control', { method: 'POST', body: JSON.stringify({ action }) });
+      refreshTasks();
+    }
+
+    if (TOKEN) showApp(); else showPairScreen('');
+    setInterval(() => { if (TOKEN) refreshOverview(); }, 20000);
+  </script>
+</body>
+</html>

@@ -3,8 +3,10 @@ package com.unleash.mobile
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.NoiseSuppressor
 import android.net.Uri
@@ -50,6 +52,9 @@ class UnleashCallModule(private val reactCtx: ReactApplicationContext) :
   private val liveIntercomActive = AtomicBoolean(false)
   @Volatile private var liveIntercomWs: WebSocket? = null
   @Volatile private var liveIntercomThread: Thread? = null
+  private val laptopMicActive = AtomicBoolean(false)
+  @Volatile private var laptopMicWs: WebSocket? = null
+  @Volatile private var laptopMicTrack: AudioTrack? = null
 
   init {
     UnleashCallService.eventListener = { action, eventId ->
@@ -362,6 +367,123 @@ class UnleashCallModule(private val reactCtx: ReactApplicationContext) :
     liveIntercomWs = null
     try { liveIntercomThread?.join(500) } catch (_: Throwable) {}
     liveIntercomThread = null
+  }
+
+  @ReactMethod
+  fun startListenLaptopMic(
+    baseUrl: String,
+    token: String,
+    deviceId: String,
+    deviceName: String,
+    promise: Promise
+  ) {
+    stopListenLaptopMicInternal()
+    laptopMicActive.set(true)
+
+    Thread({
+      try {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val wsUrl = when {
+          cleanBase.startsWith("https://") -> "wss://" + cleanBase.removePrefix("https://")
+          cleanBase.startsWith("http://") -> "ws://" + cleanBase.removePrefix("http://")
+          else -> "wss://$cleanBase"
+        } + "/api/mobile/ws/laptop-mic"
+
+        val sampleRate = 16000
+        val minBuf = AudioTrack.getMinBufferSize(
+          sampleRate,
+          AudioFormat.CHANNEL_OUT_MONO,
+          AudioFormat.ENCODING_PCM_16BIT
+        )
+        val track = AudioTrack.Builder()
+          .setAudioAttributes(
+            AudioAttributes.Builder()
+              .setUsage(AudioAttributes.USAGE_MEDIA)
+              .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+              .build()
+          )
+          .setAudioFormat(
+            AudioFormat.Builder()
+              .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+              .setSampleRate(sampleRate)
+              .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+              .build()
+          )
+          .setBufferSizeInBytes(maxOf(minBuf, 6400))
+          .setTransferMode(AudioTrack.MODE_STREAM)
+          .build()
+        track.play()
+        laptopMicTrack = track
+
+        val client = OkHttpClient.Builder()
+          .connectTimeout(6, TimeUnit.SECONDS)
+          .readTimeout(0, TimeUnit.MILLISECONDS)
+          .build()
+        val opened = AtomicBoolean(false)
+        val latch = CountDownLatch(1)
+        val errRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+        val ws = client.newWebSocket(
+          Request.Builder()
+            .url(wsUrl)
+            .addHeader("X-Unleash-Token", token)
+            .addHeader("X-Unleash-Device-Id", deviceId)
+            .addHeader("X-Unleash-Device-Name", deviceName)
+            .build(),
+          object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+              opened.set(true)
+              latch.countDown()
+            }
+            override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+              if (!laptopMicActive.get()) return
+              try {
+                val arr = bytes.toByteArray()
+                laptopMicTrack?.write(arr, 0, arr.size)
+              } catch (_: Throwable) {}
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+              errRef.set(t.message ?: "WebSocket failed")
+              laptopMicActive.set(false)
+              latch.countDown()
+            }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+              laptopMicActive.set(false)
+            }
+          }
+        )
+        laptopMicWs = ws
+        latch.await(6, TimeUnit.SECONDS)
+        if (!opened.get()) {
+          stopListenLaptopMicInternal()
+          promise.reject("WS_OPEN_ERR", errRef.get() ?: "Could not connect to laptop mic.")
+          return@Thread
+        }
+        promise.resolve(true)
+      } catch (e: Throwable) {
+        stopListenLaptopMicInternal()
+        try { promise.reject("MIC_LISTEN_ERR", e.message ?: e.javaClass.simpleName) } catch (_: Throwable) {}
+      }
+    }, "UnleashLaptopMic").apply {
+      isDaemon = true
+      start()
+    }
+  }
+
+  private fun stopListenLaptopMicInternal() {
+    laptopMicActive.set(false)
+    try { laptopMicWs?.send("{\"type\":\"stop\"}") } catch (_: Throwable) {}
+    try { laptopMicWs?.close(1000, "stopped") } catch (_: Throwable) {}
+    laptopMicWs = null
+    try { laptopMicTrack?.stop() } catch (_: Throwable) {}
+    try { laptopMicTrack?.release() } catch (_: Throwable) {}
+    laptopMicTrack = null
+  }
+
+  @ReactMethod
+  fun stopListenLaptopMic(promise: Promise) {
+    stopListenLaptopMicInternal()
+    promise.resolve(true)
   }
 
   @ReactMethod

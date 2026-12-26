@@ -117,6 +117,10 @@ def startup_event():
     if is_primary:
         from backend.core.task_daemon import start_proactive_watchdog_loop
         start_proactive_watchdog_loop(interval_sec=120)
+        try:
+            mobile_router.start_mobile_keep_awake_loop(interval_sec=30.0)
+        except Exception as e:
+            print(f"[Startup Warning] Mobile keep-awake notice: {e}")
     else:
         print("[Startup Notice] Secondary backend instance detected; skipping duplicate watchdog & wake-word daemon.")
 
@@ -150,6 +154,10 @@ def startup_event():
 @app.on_event("shutdown")
 def shutdown_event():
     """Ensures Ctrl+C / terminal shutdown stops Gyro Sphere, Ollama, Docker, and voice daemons."""
+    try:
+        mobile_router.stop_mobile_keep_awake()
+    except Exception:
+        pass
     try:
         from backend.api.daemon_router import cleanup_all_runtime_processes
         cleanup_all_runtime_processes()

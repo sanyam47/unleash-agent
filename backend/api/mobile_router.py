@@ -29,6 +29,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -1949,6 +1950,182 @@ def _play_wav_bytes_on_laptop(wav_bytes: bytes) -> bool:
     return False
 
 
+_WEBCAM_LOCK = threading.RLock()
+_WEBCAM_CAP: Any = None
+_WEBCAM_LAST_USE = 0.0
+_WEBCAM_WATCHER_STARTED = False
+
+
+def _release_webcam_unlocked() -> None:
+    global _WEBCAM_CAP
+    if _WEBCAM_CAP is not None:
+        try:
+            _WEBCAM_CAP.release()
+        except Exception:
+            pass
+        _WEBCAM_CAP = None
+
+
+def _ensure_webcam_idle_watcher() -> None:
+    global _WEBCAM_WATCHER_STARTED
+    if _WEBCAM_WATCHER_STARTED:
+        return
+    _WEBCAM_WATCHER_STARTED = True
+
+    def _watcher() -> None:
+        while True:
+            time.sleep(2.5)
+            with _WEBCAM_LOCK:
+                if _WEBCAM_CAP is not None and (time.monotonic() - _WEBCAM_LAST_USE) > 10.0:
+                    _release_webcam_unlocked()
+
+    threading.Thread(target=_watcher, daemon=True, name="MobileWebcamIdleRelease").start()
+
+
+@router.get("/webcam", dependencies=[Depends(require_mobile_auth)])
+def mobile_webcam_snapshot_endpoint(quality: int = Query(default=72, ge=35, le=90)) -> Response:
+    """
+    On-demand laptop webcam frame (private Tailscale HTTPS + 4-layer auth).
+    Automatically releases the webcam after 10s of inactivity so the LED turns off.
+    """
+    import cv2
+    import os
+    import sys
+
+    global _WEBCAM_CAP, _WEBCAM_LAST_USE
+    _ensure_webcam_idle_watcher()
+    with _WEBCAM_LOCK:
+        _WEBCAM_LAST_USE = time.monotonic()
+        if _WEBCAM_CAP is None or not _WEBCAM_CAP.isOpened():
+            flag = getattr(cv2, "CAP_MSMF", cv2.CAP_ANY) if (sys.platform == "win32" or os.name == "nt") else cv2.CAP_ANY
+            cap = cv2.VideoCapture(0, flag)
+            if not cap.isOpened():
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+                cap = cv2.VideoCapture(0, getattr(cv2, "CAP_DSHOW", cv2.CAP_ANY) if os.name == "nt" else cv2.CAP_ANY)
+            if not cap.isOpened():
+                raise HTTPException(status_code=503, detail="Laptop webcam could not be opened.")
+            try:
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            except Exception:
+                pass
+            _WEBCAM_CAP = cap
+        # Grab fresh frame
+        ok, frame = _WEBCAM_CAP.read()
+        if not ok or frame is None:
+            _release_webcam_unlocked()
+            raise HTTPException(status_code=503, detail="Webcam returned an empty frame.")
+        if frame.shape[1] > 640:
+            frame = cv2.resize(frame, (640, int(frame.shape[0] * (640.0 / frame.shape[1]))), interpolation=cv2.INTER_LINEAR)
+        enc_ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+        if not enc_ok:
+            raise HTTPException(status_code=500, detail="Failed to encode webcam frame.")
+        _WEBCAM_LAST_USE = time.monotonic()
+        jpg_bytes = buf.tobytes()
+
+    return Response(content=jpg_bytes, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/webcam/stop", dependencies=[Depends(require_mobile_auth)])
+def mobile_webcam_stop_endpoint() -> Dict[str, Any]:
+    """Immediately releases the laptop webcam so the camera LED goes dark."""
+    with _WEBCAM_LOCK:
+        _release_webcam_unlocked()
+    return {"status": "success", "released": True}
+
+
+@router.websocket("/ws/laptop-mic")
+async def mobile_ws_laptop_mic_endpoint(websocket: WebSocket) -> None:
+    """
+    On-demand live laptop microphone stream -> phone (16 kHz mono int16 PCM).
+    Only opens the laptop mic while connected; releases it immediately on disconnect/stop.
+    """
+    import asyncio
+
+    if not _authenticate_websocket(websocket):
+        await websocket.close(code=4401)
+        return
+
+    await websocket.accept()
+    pa = None
+    stream = None
+    stop_ev = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    try:
+        import pyaudio
+        pa = pyaudio.PyAudio()
+        stream = pa.open(
+            format=pyaudio.paInt16,
+            channels=1,
+            rate=16000,
+            input=True,
+            frames_per_buffer=1600,
+        )
+    except Exception as exc:
+        try:
+            await websocket.send_text(json.dumps({"type": "error", "detail": f"Laptop mic unavailable: {exc}"}))
+        except Exception:
+            pass
+        if stream is not None:
+            try: stream.close()
+            except Exception: pass
+        if pa is not None:
+            try: pa.terminate()
+            except Exception: pass
+        await websocket.close(code=1011)
+        return
+
+    def _reader_thread() -> None:
+        while not stop_ev.is_set():
+            try:
+                pcm = stream.read(1600, exception_on_overflow=False)
+                if pcm and not stop_ev.is_set():
+                    asyncio.run_coroutine_threadsafe(websocket.send_bytes(pcm), loop)
+            except Exception:
+                break
+
+    print("[MobileLaptopMicWS] Live laptop mic started -> phone")
+    try:
+        await websocket.send_text(json.dumps({"type": "ready", "sample_rate": 16000, "format": "pcm16_mono"}))
+        threading.Thread(target=_reader_thread, daemon=True, name="MobileLaptopMicRead").start()
+        while not stop_ev.is_set():
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            t_data = msg.get("text")
+            if t_data:
+                try:
+                    ev = json.loads(t_data)
+                    if ev.get("type") == "stop":
+                        break
+                    if ev.get("type") == "ping":
+                        await websocket.send_text(json.dumps({"type": "pong"}))
+                except Exception:
+                    continue
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        stop_ev.set()
+        print("[MobileLaptopMicWS] Live laptop mic stopped")
+        if stream is not None:
+            try:
+                stream.stop_stream()
+                stream.close()
+            except Exception:
+                pass
+        if pa is not None:
+            try:
+                pa.terminate()
+            except Exception:
+                pass
+
+
 @router.websocket("/ws/intercom")
 async def mobile_ws_intercom_endpoint(websocket: WebSocket) -> None:
     """
@@ -2455,3 +2632,126 @@ def mobile_select_model_endpoint(req: MobileSelectModelRequest) -> Dict[str, Any
         cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     _prewarm_model_async(chosen, old_model=old_model)
     return {"status": "success", "active_model": chosen}
+
+
+# ---------------------------------------------------------------------------
+# Smart AC-aware Keep-Awake (Windows Modern Standby / S0 protection)
+# ---------------------------------------------------------------------------
+_KEEP_AWAKE_STOP_EVENT = threading.Event()
+_KEEP_AWAKE_THREAD: Optional[threading.Thread] = None
+_KEEP_AWAKE_ACTIVE = False
+_ES_CONTINUOUS = 0x80000000
+_ES_SYSTEM_REQUIRED = 0x00000001
+
+
+def _is_windows_on_ac_power() -> bool:
+    """Returns True on Windows when plugged into AC power (False on battery/unknown)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        class _SYSTEM_POWER_STATUS(ctypes.Structure):
+            _fields_ = [
+                ("ACLineStatus", ctypes.c_byte),
+                ("BatteryFlag", ctypes.c_byte),
+                ("BatteryLifePercent", ctypes.c_byte),
+                ("SystemStatusFlag", ctypes.c_byte),
+                ("BatteryLifeTime", ctypes.c_ulong),
+                ("BatteryFullLifeTime", ctypes.c_ulong),
+            ]
+
+        status = _SYSTEM_POWER_STATUS()
+        if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+            return status.ACLineStatus == 1
+    except Exception:
+        pass
+    return False
+
+
+def _should_hold_keep_awake() -> bool:
+    """Hold ES_SYSTEM_REQUIRED only when paired, enabled, and plugged into AC."""
+    if sys.platform != "win32":
+        return False
+    try:
+        info = _load_or_create_token(rotate=False)
+        if not info.get("bound_device_id"):
+            return False
+        if not bool(info.get("keep_awake_when_locked", True)):
+            return False
+        return _is_windows_on_ac_power()
+    except Exception:
+        return False
+
+
+def _mobile_keep_awake_worker(interval_sec: float = 30.0) -> None:
+    """Per-thread SetThreadExecutionState loop (never sets ES_DISPLAY_REQUIRED so screen locks/offs normally)."""
+    global _KEEP_AWAKE_ACTIVE
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        set_exec_state = ctypes.windll.kernel32.SetThreadExecutionState
+    except Exception:
+        return
+
+    holding = False
+    try:
+        while not _KEEP_AWAKE_STOP_EVENT.is_set():
+            want = _should_hold_keep_awake()
+            if want and not holding:
+                try:
+                    set_exec_state(_ES_CONTINUOUS | _ES_SYSTEM_REQUIRED)
+                    holding = True
+                    _KEEP_AWAKE_ACTIVE = True
+                    print("[Mobile Keep-Awake] Enabled (AC + paired): screen locks normally, backend stays online.")
+                except Exception:
+                    pass
+            elif not want and holding:
+                try:
+                    set_exec_state(_ES_CONTINUOUS)
+                    holding = False
+                    _KEEP_AWAKE_ACTIVE = False
+                    print("[Mobile Keep-Awake] Released (on battery, unpaired, or disabled).")
+                except Exception:
+                    pass
+            _KEEP_AWAKE_STOP_EVENT.wait(timeout=interval_sec)
+    finally:
+        if holding:
+            try:
+                set_exec_state(_ES_CONTINUOUS)
+            except Exception:
+                pass
+        _KEEP_AWAKE_ACTIVE = False
+
+
+def start_mobile_keep_awake_loop(interval_sec: float = 30.0) -> None:
+    """Starts the idempotent Windows AC-aware keep-awake thread so locked laptops stay reachable."""
+    global _KEEP_AWAKE_THREAD
+    if sys.platform != "win32":
+        return
+    if _KEEP_AWAKE_THREAD is not None and _KEEP_AWAKE_THREAD.is_alive():
+        return
+    _KEEP_AWAKE_STOP_EVENT.clear()
+    _KEEP_AWAKE_THREAD = threading.Thread(
+        target=_mobile_keep_awake_worker,
+        args=(interval_sec,),
+        daemon=True,
+        name="MobileKeepAwake",
+    )
+    _KEEP_AWAKE_THREAD.start()
+
+
+def stop_mobile_keep_awake() -> None:
+    """Signals the keep-awake thread to release ES_SYSTEM_REQUIRED and exit cleanly."""
+    global _KEEP_AWAKE_THREAD
+    _KEEP_AWAKE_STOP_EVENT.set()
+    t = _KEEP_AWAKE_THREAD
+    if t is not None and t.is_alive():
+        t.join(timeout=2.0)
+    _KEEP_AWAKE_THREAD = None
+
+
+def get_mobile_keep_awake_active() -> bool:
+    return bool(_KEEP_AWAKE_ACTIVE)
+

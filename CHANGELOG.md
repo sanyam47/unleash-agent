@@ -2,6 +2,10 @@
 
 All notable changes to Unleash Mobile & Agent Backend.
 
+## v3.0.0 — 2026-12-26 (Remote Laptop Webcam & Live Mic Listen)
+- **Remote Laptop Webcam:** Added on-demand `GET /api/mobile/webcam` (JPEG snapshot / ~1.25 fps **Live Cam**) and `POST /api/mobile/webcam/stop` with automatic 10s idle release so the webcam LED goes dark right away.
+- **Live Laptop Mic Listen:** Added `WS /api/mobile/ws/laptop-mic` (`pyaudio` input) + native Kotlin `AudioTrack` (`startListenLaptopMic` / `stopListenLaptopMic`) — header-only auth, releases mic immediately on stop/disconnect.
+
 ## v2.9.0 — 2026-12-26 (Real-Time Live Intercom)
 - Added **`WS /api/mobile/ws/intercom`** + native Kotlin `UnleashCallModule.startLiveIntercom` / `stopLiveIntercom`: streams your **exact real voice** (`16 kHz` mono PCM16 over WebSocket, ~100ms chunks, `NoiseSuppressor`, header-only auth) directly out of your laptop speakers via `pyaudio` — zero Whisper, zero Piper delay.
 

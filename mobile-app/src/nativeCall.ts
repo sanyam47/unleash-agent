@@ -150,6 +150,19 @@ export const nativeCall = {
   stopLiveIntercom: async (): Promise<void> => {
     try { await nativeMod?.stopLiveIntercom?.(); } catch { /* ignore */ }
   },
+  hasLaptopMicListen: !!nativeMod?.startListenLaptopMic && !!nativeMod?.stopListenLaptopMic,
+  startListenLaptopMic: async (
+    baseUrl: string,
+    token: string,
+    deviceId: string,
+    deviceName: string,
+  ): Promise<boolean> => {
+    if (!nativeMod?.startListenLaptopMic) throw new Error('Laptop mic listen unavailable');
+    return await nativeMod.startListenLaptopMic(baseUrl, token, deviceId, deviceName);
+  },
+  stopListenLaptopMic: async (): Promise<void> => {
+    try { await nativeMod?.stopListenLaptopMic?.(); } catch { /* ignore */ }
+  },
   hasNativeIntercom: !!nativeMod?.startIntercomRecord && !!nativeMod?.stopAndSendIntercom,
   startIntercomRecord: async (): Promise<boolean> => {
     if (!nativeMod?.startIntercomRecord) throw new Error('Native intercom unavailable');

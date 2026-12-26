@@ -143,7 +143,7 @@ export interface VoiceAudioResponse {
   tts_audio_b64?: string | null;
 }
 
-export const APP_VERSION = '2.9.0';
+export const APP_VERSION = '3.0.0';
 
 let cachedDeviceId: string | null = null;
 
@@ -287,6 +287,27 @@ export const mobileApi = {
     req<{ status: string; cleared: boolean }>(c, '/api/mobile/call-logs', {
       method: 'DELETE',
     }),
+  webcamStop: (c: MobileCreds) =>
+    req<{ status: string; released: boolean }>(c, '/api/mobile/webcam/stop', { method: 'POST' }),
+  webcamFrame: async (c: MobileCreds): Promise<string> => {
+    const base = c.serverUrl.trim().replace(/\/+$/, '');
+    const deviceId = await getOrCreateDeviceId();
+    const resp = await fetch(`${base}/api/mobile/webcam?quality=72&t=${Date.now()}`, {
+      headers: {
+        'X-Unleash-Token': c.token,
+        'X-Unleash-Device-Id': deviceId,
+        'X-Unleash-Device-Name': getDeviceName(),
+      },
+    });
+    if (!resp.ok) throw new Error(`HTTP_${resp.status}`);
+    const blob = await resp.blob();
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('BLOB_READ_FAILED'));
+      reader.readAsDataURL(blob);
+    });
+  },
   sendIntercomText: (c: MobileCreds, text: string) =>
     req<{ status: string; spoken: boolean; text: string }>(c, '/api/mobile/intercom', {
       method: 'POST',

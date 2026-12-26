@@ -175,9 +175,74 @@ function RootApp() {
   const [intercomText, setIntercomText] = useState('');
   const [intercomBusy, setIntercomBusy] = useState(false);
   const [intercomRec, setIntercomRec] = useState(false);
+  const [webcamUri, setWebcamUri] = useState<string | null>(null);
+  const [webcamLive, setWebcamLive] = useState(false);
+  const [webcamBusy, setWebcamBusy] = useState(false);
+  const [webcamErr, setWebcamErr] = useState('');
+  const [laptopMicListening, setLaptopMicListening] = useState(false);
+  const webcamBusyRef = useRef(false);
   const intercomRecRef = useRef<Audio.Recording | null>(null);
   const chatListRef = useRef<FlatList<ChatMsg> | null>(null);
   const lastAnnouncedCallId = useRef<string | null>(null);
+
+  const fetchWebcamOnce = async (c: MobileCreds) => {
+    if (webcamBusyRef.current) return;
+    webcamBusyRef.current = true;
+    setWebcamBusy(true);
+    setWebcamErr('');
+    try {
+      const uri = await mobileApi.webcamFrame(c);
+      setWebcamUri(uri);
+    } catch (err: any) {
+      setWebcamErr(String(err?.message || 'Webcam unavailable'));
+      setWebcamLive(false);
+    } finally {
+      webcamBusyRef.current = false;
+      setWebcamBusy(false);
+    }
+  };
+
+  const handleToggleWebcamLive = async () => {
+    if (!creds) return;
+    if (webcamLive) {
+      setWebcamLive(false);
+      mobileApi.webcamStop(creds).catch(() => { /* ignore */ });
+      return;
+    }
+    setWebcamLive(true);
+    fetchWebcamOnce(creds);
+  };
+
+  const handleToggleLaptopMicListen = async () => {
+    if (!creds) return;
+    if (laptopMicListening) {
+      setLaptopMicListening(false);
+      await nativeCall.stopListenLaptopMic();
+      setCopyToast('Stopped laptop mic');
+      setTimeout(() => setCopyToast(''), 1400);
+      return;
+    }
+    try {
+      const id = deviceId || (await getOrCreateDeviceId());
+      await nativeCall.startListenLaptopMic(creds.serverUrl, creds.token, id, getDeviceName());
+      setLaptopMicListening(true);
+      setCopyToast('Listening to laptop mic');
+      setTimeout(() => setCopyToast(''), 1600);
+    } catch (err: any) {
+      setLaptopMicListening(false);
+      setCopyToast(`Mic error: ${String(err?.message || 'failed').slice(0, 32)}`);
+      setTimeout(() => setCopyToast(''), 2200);
+    }
+  };
+
+  useEffect(() => {
+    if (!webcamLive || !creds) return;
+    const id = setInterval(() => fetchWebcamOnce(creds), 800);
+    return () => {
+      clearInterval(id);
+      mobileApi.webcamStop(creds).catch(() => { /* ignore */ });
+    };
+  }, [webcamLive, creds]);
 
   const handleCopyText = (text: string) => {
     if (!text) return;
@@ -1635,6 +1700,46 @@ function RootApp() {
                   <Text style={styles.btnText}>Change</Text>
                 </Pressable>
               </View>
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Remote Camera & Mic</Text>
+              <Text style={[styles.muted, { marginTop: 2, marginBottom: 8 }]}>
+                On-demand access to your laptop webcam & mic (auto-releases when stopped).
+              </Text>
+              <View style={styles.rowCenter}>
+                <Pressable
+                  style={styles.btnSmall}
+                  onPress={() => fetchWebcamOnce(creds)}
+                  disabled={webcamBusy}
+                >
+                  <Text style={styles.btnText}>{webcamBusy && !webcamLive ? 'Loading…' : 'Snap'}</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.btnSmall, { marginLeft: 8 }, webcamLive && { borderColor: theme.ok }]}
+                  onPress={handleToggleWebcamLive}
+                >
+                  <Text style={{ color: webcamLive ? theme.ok : theme.text, fontSize: 12 }}>
+                    {webcamLive ? '● Stop Cam' : 'Live Cam'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.btnSmall, { marginLeft: 8 }, laptopMicListening && { borderColor: theme.err }]}
+                  onPress={handleToggleLaptopMicListen}
+                >
+                  <Text style={{ color: laptopMicListening ? '#fca5a5' : theme.text, fontSize: 12 }}>
+                    {laptopMicListening ? '● Stop Mic' : 'Listen Mic'}
+                  </Text>
+                </Pressable>
+              </View>
+              {webcamErr ? <Text style={{ color: theme.err, fontSize: 12, marginTop: 6 }}>{webcamErr}</Text> : null}
+              {webcamUri ? (
+                <Image
+                  source={{ uri: webcamUri }}
+                  style={{ width: '100%', height: 210, borderRadius: 8, marginTop: 10, backgroundColor: theme.elevated }}
+                  resizeMode="contain"
+                />
+              ) : null}
             </View>
 
             <View style={styles.card}>

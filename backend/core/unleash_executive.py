@@ -1943,14 +1943,14 @@ def _resolve_compact_backup_intent(prompt: str) -> Optional[str]:
         scored = score_semantic_intents(prompt, _COMPACT_SEMANTIC_BACKUP_PROTOS) or []
         if scored:
             recall_vec_score = dict(scored).get("recall_memory", 0.0)
-        res = match_semantic_intent(prompt, _COMPACT_SEMANTIC_BACKUP_PROTOS, min_score=0.62, min_margin=0.07)
+        res = match_semantic_intent(prompt, _COMPACT_SEMANTIC_BACKUP_PROTOS, min_score=0.56, min_margin=0.05)
         if res:
             if res[0] in ("web_lookup", "open_url", "create_dashboard", "auxiliary_task", "manage_reminder", "recall_memory", "inspect_screen", "brainstorm_start", "brainstorm_end"):
                 decision = res[0]
         elif scored:
             # Only override LLM with high-confidence semantic lead (never 0.50 / 0.01 hijack on normal chat!)
-            if len(scored) >= 2 and scored[0][1] >= 0.62 and (
-                (scored[0][0] in ("web_lookup", "open_url", "create_dashboard", "auxiliary_task", "manage_reminder", "recall_memory") and (scored[0][1] - scored[1][1]) >= 0.07)
+            if len(scored) >= 2 and scored[0][1] >= 0.56 and (
+                (scored[0][0] in ("web_lookup", "open_url", "create_dashboard", "auxiliary_task", "manage_reminder", "recall_memory") and (scored[0][1] - scored[1][1]) >= 0.05)
             ):
                 decision = scored[0][0]
     except Exception:

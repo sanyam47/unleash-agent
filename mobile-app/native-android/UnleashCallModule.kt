@@ -1,8 +1,10 @@
 package com.unleash.mobile
 
+import android.app.Activity
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.OpenableColumns
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -16,6 +18,7 @@ import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -23,12 +26,17 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.BufferedSink
 import okio.ByteString.Companion.toByteString
+import okio.source
 import org.json.JSONObject
 import java.io.DataOutputStream
 import java.io.File
@@ -55,8 +63,38 @@ class UnleashCallModule(private val reactCtx: ReactApplicationContext) :
   private val laptopMicActive = AtomicBoolean(false)
   @Volatile private var laptopMicWs: WebSocket? = null
   @Volatile private var laptopMicTrack: AudioTrack? = null
+  @Volatile private var pendingFilePickPromise: Promise? = null
+  private val REQ_PICK_VOICE_FILE = 9214
+
+  private val activityListener = object : BaseActivityEventListener() {
+    override fun onActivityResult(activity: Activity?, requestCode: Int, resultCode: Int, data: Intent?) {
+      if (requestCode != REQ_PICK_VOICE_FILE) return
+      val p = pendingFilePickPromise ?: return
+      pendingFilePickPromise = null
+      if (resultCode != Activity.RESULT_OK || data?.data == null) {
+        p.resolve(null)
+        return
+      }
+      val uri = data.data!!
+      var displayName = uri.lastPathSegment ?: "file"
+      try {
+        reactCtx.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+          val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+          if (idx >= 0 && cursor.moveToFirst()) {
+            displayName = cursor.getString(idx) ?: displayName
+          }
+        }
+      } catch (_: Throwable) {}
+      val map = Arguments.createMap().apply {
+        putString("uri", uri.toString())
+        putString("name", displayName)
+      }
+      p.resolve(map)
+    }
+  }
 
   init {
+    reactCtx.addActivityEventListener(activityListener)
     UnleashCallService.eventListener = { action, eventId ->
       emitToJs(action, eventId)
     }
@@ -727,5 +765,105 @@ class UnleashCallModule(private val reactCtx: ReactApplicationContext) :
       ActivityCompat.requestPermissions(act, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 9103)
     }
     promise.resolve(false)
+  }
+
+  @ReactMethod
+  fun pickDocumentFile(promise: Promise) {
+    val act = currentActivity
+    if (act == null) {
+      promise.reject("NO_ACTIVITY", "App window not active.")
+      return
+    }
+    try {
+      pendingFilePickPromise?.resolve(null)
+      pendingFilePickPromise = promise
+      val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "*/*"
+      }
+      act.startActivityForResult(intent, REQ_PICK_VOICE_FILE)
+    } catch (e: Throwable) {
+      pendingFilePickPromise = null
+      promise.reject("PICK_ERR", e.message ?: e.javaClass.simpleName)
+    }
+  }
+
+  private fun queryUriDisplayName(uri: Uri, fallback: String): String {
+    try {
+      reactCtx.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (idx >= 0 && cursor.moveToFirst()) {
+          return cursor.getString(idx) ?: fallback
+        }
+      }
+    } catch (_: Throwable) {}
+    return fallback
+  }
+
+  private fun uriRequestBody(uri: Uri, contentType: String): RequestBody {
+    val mt = contentType.toMediaType()
+    return object : RequestBody() {
+      override fun contentType() = mt
+      override fun writeTo(sink: BufferedSink) {
+        val stream = reactCtx.contentResolver.openInputStream(uri)
+          ?: throw IllegalStateException("Could not open selected file.")
+        stream.use { input ->
+          sink.writeAll(input.source())
+        }
+      }
+    }
+  }
+
+  @ReactMethod
+  fun uploadVoicePair(
+    baseUrl: String,
+    token: String,
+    deviceId: String,
+    deviceName: String,
+    displayName: String,
+    onnxUriStr: String,
+    jsonUriStr: String,
+    promise: Promise
+  ) {
+    Thread({
+      try {
+        val onnxUri = Uri.parse(onnxUriStr)
+        val jsonUri = Uri.parse(jsonUriStr)
+        val onnxName = queryUriDisplayName(onnxUri, "voice.onnx")
+        val jsonName = queryUriDisplayName(jsonUri, "voice.onnx.json")
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val body = MultipartBody.Builder()
+          .setType(MultipartBody.FORM)
+          .addFormDataPart("name", displayName.trim())
+          .addFormDataPart("onnx_file", onnxName, uriRequestBody(onnxUri, "application/octet-stream"))
+          .addFormDataPart("json_file", jsonName, uriRequestBody(jsonUri, "application/json"))
+          .build()
+        val req = Request.Builder()
+          .url("$cleanBase/api/mobile/voices/upload")
+          .addHeader("X-Unleash-Token", token)
+          .addHeader("X-Unleash-Device-Id", deviceId)
+          .addHeader("X-Unleash-Device-Name", deviceName)
+          .post(body)
+          .build()
+        val client = OkHttpClient.Builder()
+          .connectTimeout(15, TimeUnit.SECONDS)
+          .writeTimeout(180, TimeUnit.SECONDS)
+          .readTimeout(180, TimeUnit.SECONDS)
+          .build()
+        client.newCall(req).execute().use { resp ->
+          val txt = resp.body?.string() ?: ""
+          if (!resp.isSuccessful) {
+            promise.reject("UPLOAD_HTTP_${resp.code}", txt.ifBlank { "HTTP ${resp.code}" })
+            return@Thread
+          }
+          promise.resolve(txt)
+        }
+      } catch (e: Throwable) {
+        promise.reject("UPLOAD_ERR", e.message ?: e.javaClass.simpleName)
+      }
+    }, "UnleashVoiceUpload").apply {
+      isDaemon = true
+      start()
+    }
   }
 }

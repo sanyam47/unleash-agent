@@ -172,6 +172,24 @@ export const nativeCall = {
       }
     } catch { /* ignore */ }
   },
+  hasVoiceUpload: !!nativeMod?.pickDocumentFile && !!nativeMod?.uploadVoicePair,
+  pickDocumentFile: async (): Promise<{ uri: string; name: string } | null> => {
+    if (!nativeMod?.pickDocumentFile) throw new Error('File picker unavailable');
+    return (await nativeMod.pickDocumentFile()) || null;
+  },
+  uploadVoicePair: async (
+    baseUrl: string,
+    token: string,
+    deviceId: string,
+    deviceName: string,
+    displayName: string,
+    onnxUri: string,
+    jsonUri: string,
+  ): Promise<any> => {
+    if (!nativeMod?.uploadVoicePair) throw new Error('Voice upload unavailable');
+    const raw = await nativeMod.uploadVoicePair(baseUrl, token, deviceId, deviceName, displayName, onnxUri, jsonUri);
+    return typeof raw === 'string' ? JSON.parse(raw) : raw;
+  },
   hasNativeIntercom: !!nativeMod?.startIntercomRecord && !!nativeMod?.stopAndSendIntercom,
   startIntercomRecord: async (): Promise<boolean> => {
     if (!nativeMod?.startIntercomRecord) throw new Error('Native intercom unavailable');

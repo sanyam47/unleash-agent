@@ -35,6 +35,7 @@ import {
   mobileApi,
   MobileCreds,
   MobileEventItem,
+  MobileVoicesResponse,
   ModelItem,
   OverviewResponse,
   parseQrPairPayload,
@@ -182,6 +183,12 @@ function RootApp() {
   const [laptopMicListening, setLaptopMicListening] = useState(false);
   const [laptopMicSpeaker, setLaptopMicSpeaker] = useState(true);
   const [expandedMedia, setExpandedMedia] = useState<'screen' | 'webcam' | null>(null);
+  const [voicesData, setVoicesData] = useState<MobileVoicesResponse | null>(null);
+  const [voiceNameInput, setVoiceNameInput] = useState('');
+  const [pickedOnnx, setPickedOnnx] = useState<{ uri: string; name: string } | null>(null);
+  const [pickedJson, setPickedJson] = useState<{ uri: string; name: string } | null>(null);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceMsg, setVoiceMsg] = useState('');
   const webcamBusyRef = useRef(false);
   const intercomRecRef = useRef<Audio.Recording | null>(null);
   const chatListRef = useRef<FlatList<ChatMsg> | null>(null);
@@ -507,6 +514,7 @@ function RootApp() {
     if (!creds) return;
     nativeCall.requestNotificationPermission();
     refreshOverview(creds);
+    mobileApi.voices(creds).then(setVoicesData).catch(() => { /* ignore */ });
     refreshLab(creds);
     refreshEvents(creds);
     checkAppUpdate(creds);
@@ -1502,6 +1510,7 @@ function RootApp() {
                                 await mobileApi.resolveProposal(creds, p.proposal_id, 'approve');
                                 refreshLab(creds);
                                 refreshOverview(creds);
+    mobileApi.voices(creds).then(setVoicesData).catch(() => { /* ignore */ });
                               }}
                             >
                               <Text style={styles.btnPrimaryText}>Approve</Text>
@@ -1512,6 +1521,7 @@ function RootApp() {
                                 await mobileApi.resolveProposal(creds, p.proposal_id, 'dismiss');
                                 refreshLab(creds);
                                 refreshOverview(creds);
+    mobileApi.voices(creds).then(setVoicesData).catch(() => { /* ignore */ });
                               }}
                             >
                               <Text style={styles.btnText}>Dismiss</Text>
@@ -1524,6 +1534,7 @@ function RootApp() {
                               await mobileApi.resolveProposal(creds, p.proposal_id, 'dismiss');
                               refreshLab(creds);
                               refreshOverview(creds);
+    mobileApi.voices(creds).then(setVoicesData).catch(() => { /* ignore */ });
                             }}
                           >
                             <Text style={styles.btnText}>Got it</Text>
@@ -1720,6 +1731,192 @@ function RootApp() {
                   <Text style={styles.btnText}>Change</Text>
                 </Pressable>
               </View>
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Call Voice</Text>
+              <Text style={[styles.muted, { marginTop: 2, marginBottom: 8 }]}>
+                Default follows your laptop ({voicesData?.laptop_voice || 'loading…'}). Toggle ON to use a custom uploaded Piper voice (.onnx + .onnx.json) offline with zero delay.
+              </Text>
+              <View style={[styles.rowCenter, { flexWrap: 'wrap', gap: 8, marginBottom: 10 }]}>
+                <Pressable
+                  style={[styles.btnSmall, !voicesData?.use_custom && { borderColor: theme.ok }]}
+                  disabled={voiceBusy}
+                  onPress={async () => {
+                    setVoiceBusy(true);
+                    setVoiceMsg('');
+                    try {
+                      const res = await mobileApi.selectVoice(creds, false);
+                      setVoicesData(res);
+                      setCopyToast('Using laptop voice');
+                      setTimeout(() => setCopyToast(''), 1600);
+                    } catch (e: any) {
+                      setVoiceMsg(String(e?.message || 'Failed to switch'));
+                    } finally {
+                      setVoiceBusy(false);
+                    }
+                  }}
+                >
+                  <Text style={{ color: !voicesData?.use_custom ? theme.ok : theme.text, fontSize: 12 }}>
+                    {!voicesData?.use_custom ? '● Laptop Voice' : 'Use Laptop Voice'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.btnSmall, voicesData?.use_custom && { borderColor: theme.ok }]}
+                  disabled={voiceBusy || !(voicesData?.selected_voice_id || voicesData?.voices?.[0]?.id)}
+                  onPress={async () => {
+                    const targetId = voicesData?.selected_voice_id || voicesData?.voices?.[0]?.id || '';
+                    if (!targetId) return;
+                    setVoiceBusy(true);
+                    setVoiceMsg('');
+                    try {
+                      const res = await mobileApi.selectVoice(creds, true, targetId);
+                      setVoicesData(res);
+                      setCopyToast('Using custom voice');
+                      setTimeout(() => setCopyToast(''), 1600);
+                    } catch (e: any) {
+                      setVoiceMsg(String(e?.message || 'Failed to switch'));
+                    } finally {
+                      setVoiceBusy(false);
+                    }
+                  }}
+                >
+                  <Text style={{ color: voicesData?.use_custom ? theme.ok : theme.text, fontSize: 12 }}>
+                    {voicesData?.use_custom ? '● Custom Voice' : 'Use Custom Voice'}
+                  </Text>
+                </Pressable>
+              </View>
+              {(voicesData?.voices || []).length > 0 ? (
+                <View style={{ marginBottom: 10 }}>
+                  {(voicesData?.voices || []).map((v) => {
+                    const isSel = voicesData?.use_custom && voicesData?.selected_voice_id === v.id;
+                    return (
+                      <View key={v.id} style={[styles.listItem, styles.rowBetween]}>
+                        <View style={{ flex: 1, marginRight: 8 }}>
+                          <Text style={{ color: isSel ? theme.ok : theme.text, fontSize: 13, fontWeight: '600' }}>
+                            {v.name} {isSel ? '(Active)' : ''}
+                          </Text>
+                          <Text style={styles.muted}>{v.size_mb} MB · {v.filename}</Text>
+                        </View>
+                        <View style={styles.rowCenter}>
+                          <Pressable
+                            style={[styles.btnSmall, isSel && { borderColor: theme.ok }]}
+                            disabled={voiceBusy}
+                            onPress={async () => {
+                              setVoiceBusy(true);
+                              setVoiceMsg('');
+                              try {
+                                const res = await mobileApi.selectVoice(creds, true, v.id);
+                                setVoicesData(res);
+                              } catch (e: any) {
+                                setVoiceMsg(String(e?.message || 'Select failed'));
+                              } finally {
+                                setVoiceBusy(false);
+                              }
+                            }}
+                          >
+                            <Text style={{ color: isSel ? theme.ok : theme.text, fontSize: 11 }}>
+                              {isSel ? 'Active' : 'Use'}
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            style={[styles.btnSmall, { marginLeft: 6, borderColor: theme.err }]}
+                            disabled={voiceBusy}
+                            onPress={async () => {
+                              setVoiceBusy(true);
+                              setVoiceMsg('');
+                              try {
+                                const res = await mobileApi.deleteVoice(creds, v.id);
+                                setVoicesData(res);
+                              } catch (e: any) {
+                                setVoiceMsg(String(e?.message || 'Delete failed'));
+                              } finally {
+                                setVoiceBusy(false);
+                              }
+                            }}
+                          >
+                            <Text style={{ color: '#fca5a5', fontSize: 11 }}>Del</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : null}
+              <TextInput
+                style={[styles.input, { marginBottom: 8 }]}
+                value={voiceNameInput}
+                onChangeText={setVoiceNameInput}
+                placeholder="Custom voice name (e.g. Jarvis, Amy)…"
+                placeholderTextColor={theme.muted}
+              />
+              <View style={[styles.rowCenter, { flexWrap: 'wrap', gap: 8 }]}>
+                <Pressable
+                  style={styles.btnSmall}
+                  disabled={voiceBusy}
+                  onPress={async () => {
+                    try {
+                      const f = await nativeCall.pickDocumentFile();
+                      if (f) setPickedOnnx(f);
+                    } catch (e: any) {
+                      setVoiceMsg(String(e?.message || 'Picker error'));
+                    }
+                  }}
+                >
+                  <Text style={styles.btnText} numberOfLines={1}>
+                    {pickedOnnx ? `✓ ${pickedOnnx.name}` : 'Pick .onnx'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={styles.btnSmall}
+                  disabled={voiceBusy}
+                  onPress={async () => {
+                    try {
+                      const f = await nativeCall.pickDocumentFile();
+                      if (f) setPickedJson(f);
+                    } catch (e: any) {
+                      setVoiceMsg(String(e?.message || 'Picker error'));
+                    }
+                  }}
+                >
+                  <Text style={styles.btnText} numberOfLines={1}>
+                    {pickedJson ? `✓ ${pickedJson.name}` : 'Pick .onnx.json'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={styles.btnPrimarySmall}
+                  disabled={voiceBusy || !pickedOnnx || !pickedJson || !voiceNameInput.trim()}
+                  onPress={async () => {
+                    if (!pickedOnnx || !pickedJson || !voiceNameInput.trim()) return;
+                    setVoiceBusy(true);
+                    setVoiceMsg('Uploading voice files to laptop…');
+                    try {
+                      const devId = await getOrCreateDeviceId();
+                      const res = await nativeCall.uploadVoicePair(
+                        creds.serverUrl,
+                        creds.token,
+                        devId,
+                        getDeviceName(),
+                        voiceNameInput.trim(),
+                        pickedOnnx.uri,
+                        pickedJson.uri,
+                      );
+                      setVoicesData(res);
+                      setVoiceNameInput('');
+                      setPickedOnnx(null);
+                      setPickedJson(null);
+                      setVoiceMsg('Saved! Tap "Use Custom Voice" to activate.');
+                    } catch (e: any) {
+                      setVoiceMsg(`Upload failed: ${String(e?.message || 'error').slice(0, 60)}`);
+                    } finally {
+                      setVoiceBusy(false);
+                    }
+                  }}
+                >
+                  <Text style={styles.btnPrimaryText}>{voiceBusy ? '…' : 'Upload'}</Text>
+                </Pressable>
+              </View>
+              {voiceMsg ? <Text style={[styles.muted, { marginTop: 6, color: voiceMsg.startsWith('Saved') ? theme.ok : theme.text }]}>{voiceMsg}</Text> : null}
             </View>
 
             <View style={styles.card}>
@@ -1938,6 +2135,7 @@ function RootApp() {
               setTab(t);
               if (t === 'laptop') {
                 refreshOverview(creds);
+    mobileApi.voices(creds).then(setVoicesData).catch(() => { /* ignore */ });
                 refreshTasks(creds);
                 refreshCallLogs(creds);
               }

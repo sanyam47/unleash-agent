@@ -25,6 +25,7 @@ import hmac
 import io
 import ipaddress
 import json
+import os
 import secrets
 import shutil
 import socket
@@ -35,7 +36,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/mobile", tags=["Unleash Mobile"])
@@ -1139,25 +1140,81 @@ def _synthesize_tts_clip(text: str) -> Optional[str]:
 
 
 def _synthesize_tts_clip_and_b64(text: str) -> tuple:
-    """Synthesizes reply text via local Piper ONNX directly in RAM; returns (clip_id, base64_wav)."""
+    """
+    Synthesizes reply text using:
+      1. Custom uploaded Piper .onnx voice (when phone toggle `mobile_use_custom_voice` is ON), OR
+      2. The laptop's selected voice from `voice_config.json` (Edge-TTS or local Piper .onnx),
+         falling back cleanly to offline Piper if online TTS is unavailable.
+    Returns (clip_id, base64_audio).
+    """
     import base64
+    import tempfile
     clean = str(text or "").strip()
     if not clean:
         return None, None
     try:
-        from backend.core.voice_pilot import synthesize_piper_wav_bytes
-        wav_bytes = synthesize_piper_wav_bytes(clean[:600])
-        if not wav_bytes or len(wav_bytes) < 128:
+        from backend.core.voice_pilot import (
+            VOICES_DIR,
+            load_voice_config,
+            synthesize_piper_wav_bytes,
+            _synthesize_edge_tts_sync,
+        )
+        cfg = load_voice_config() or {}
+        audio_bytes = b""
+
+        use_custom = bool(cfg.get("mobile_use_custom_voice", False))
+        custom_id = str(cfg.get("mobile_custom_voice_id") or "").strip()
+        if use_custom and custom_id:
+            cand = VOICES_DIR / f"{custom_id}.onnx"
+            if cand.exists():
+                audio_bytes = synthesize_piper_wav_bytes(clean[:600], model_filename=cand.name)
+
+        if not audio_bytes:
+            mode = str(cfg.get("mode") or "work").lower()
+            if mode == "cinema":
+                laptop_voice = str(cfg.get("cinema_voice") or cfg.get("default_internet_voice") or "").strip()
+                pitch = str(cfg.get("cinema_pitch") or "+0Hz")
+                rate = str(cfg.get("cinema_rate") or "+0%")
+            else:
+                laptop_voice = str(cfg.get("work_voice") or cfg.get("default_internet_voice") or "").strip()
+                pitch = str(cfg.get("work_pitch") or "+0Hz")
+                rate = str(cfg.get("work_rate") or "+0%")
+
+            if laptop_voice.lower().endswith(".onnx"):
+                audio_bytes = synthesize_piper_wav_bytes(clean[:600], model_filename=laptop_voice)
+            elif laptop_voice and "Neural" in laptop_voice:
+                tmp_path = None
+                try:
+                    fd, tmp_path = tempfile.mkstemp(suffix=".mp3", prefix="unleash_mtts_")
+                    os.close(fd)
+                    ok = _synthesize_edge_tts_sync(clean[:600], laptop_voice, pitch=pitch, rate=rate, output_file=tmp_path)
+                    if ok and os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 128:
+                        with open(tmp_path, "rb") as f:
+                            audio_bytes = f.read()
+                except Exception:
+                    audio_bytes = b""
+                finally:
+                    if tmp_path:
+                        try:
+                            os.remove(tmp_path)
+                        except Exception:
+                            pass
+
+        # Reliable offline fallback: local Piper ONNX in RAM
+        if not audio_bytes:
+            audio_bytes = synthesize_piper_wav_bytes(clean[:600])
+
+        if not audio_bytes or len(audio_bytes) < 128:
             return None, None
         clip_id = f"tts_{int(time.time() * 1000)}_{secrets.token_hex(4)}"
         with _TTS_LOCK:
-            _TTS_CACHE[clip_id] = wav_bytes
+            _TTS_CACHE[clip_id] = audio_bytes
             _TTS_ORDER.append(clip_id)
             while len(_TTS_ORDER) > 20:
                 old = _TTS_ORDER.pop(0)
                 _TTS_CACHE.pop(old, None)
         # Inline base64 for short/normal voice clips (< 1.5 MB) to skip an extra Tailscale HTTPS GET
-        b64 = base64.b64encode(wav_bytes).decode("ascii") if len(wav_bytes) <= 1_500_000 else None
+        b64 = base64.b64encode(audio_bytes).decode("ascii") if len(audio_bytes) <= 1_500_000 else None
         return clip_id, b64
     except Exception:
         return None, None
@@ -2633,6 +2690,205 @@ def mobile_select_model_endpoint(req: MobileSelectModelRequest) -> Dict[str, Any
         cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     _prewarm_model_async(chosen, old_model=old_model)
     return {"status": "success", "active_model": chosen}
+
+
+# ---------------------------------------------------------------------------
+# Mobile Custom Piper Voice Library (.onnx + .onnx.json) & Laptop Voice Sync
+# ---------------------------------------------------------------------------
+def _slugify_voice_id(name: str) -> str:
+    import re as _re
+    cleaned = _re.sub(r"[^a-zA-Z0-9_-]+", "_", (name or "").strip()).strip("_").lower()
+    return cleaned[:48] or f"voice_{int(time.time())}"
+
+
+def _list_voices_payload() -> Dict[str, Any]:
+    from backend.core.voice_pilot import VOICES_DIR, load_voice_config
+    cfg = load_voice_config() or {}
+    names_map = cfg.get("mobile_custom_voices") or {}
+    if not isinstance(names_map, dict):
+        names_map = {}
+    voices: List[Dict[str, Any]] = []
+    if VOICES_DIR.exists():
+        for p in sorted(VOICES_DIR.glob("*.onnx")):
+            if not p.is_file():
+                continue
+            vid = p.stem
+            cfg_file = VOICES_DIR / f"{vid}.onnx.json"
+            display = str(names_map.get(vid) or vid.replace("_", " ").replace("-", " ").title())
+            voices.append({
+                "id": vid,
+                "name": display,
+                "filename": p.name,
+                "size_mb": round(p.stat().st_size / (1024.0 * 1024.0), 1),
+                "has_json": cfg_file.exists(),
+            })
+    mode = str(cfg.get("mode") or "work").lower()
+    laptop_voice = str(
+        (cfg.get("cinema_voice") if mode == "cinema" else cfg.get("work_voice"))
+        or cfg.get("default_internet_voice")
+        or "default"
+    )
+    return {
+        "status": "success",
+        "laptop_voice": laptop_voice,
+        "use_custom": bool(cfg.get("mobile_use_custom_voice", False)),
+        "selected_voice_id": str(cfg.get("mobile_custom_voice_id") or ""),
+        "voices": voices,
+    }
+
+
+def _update_voice_cfg(mutator) -> Dict[str, Any]:
+    cfg_path = _voice_config_path()
+    with _AUTH_LOCK:
+        cfg: Dict[str, Any] = {}
+        if cfg_path.exists():
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8")) or {}
+            except Exception:
+                cfg = {}
+        mutator(cfg)
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        return cfg
+
+
+@router.get("/voices", dependencies=[Depends(require_mobile_auth)])
+def mobile_list_voices_endpoint() -> Dict[str, Any]:
+    """Lists saved local Piper .onnx voices, display names, laptop default voice, and mobile toggle state."""
+    return _list_voices_payload()
+
+
+class MobileSelectVoiceRequest(BaseModel):
+    use_custom: bool
+    voice_id: Optional[str] = Field(default=None, max_length=64)
+
+
+@router.post("/voices/select", dependencies=[Depends(require_mobile_auth)])
+def mobile_select_voice_endpoint(req: MobileSelectVoiceRequest) -> Dict[str, Any]:
+    """Toggles between laptop's selected voice (use_custom=false) and a saved custom .onnx voice (use_custom=true)."""
+    from backend.core.voice_pilot import VOICES_DIR
+    vid = (req.voice_id or "").strip()
+    if req.use_custom:
+        if not vid:
+            raise HTTPException(status_code=400, detail="Select a custom voice first.")
+        safe_id = _slugify_voice_id(vid)
+        if not (VOICES_DIR / f"{safe_id}.onnx").exists():
+            raise HTTPException(status_code=404, detail="Selected voice file not found on laptop.")
+        vid = safe_id
+
+    def _mut(cfg: Dict[str, Any]) -> None:
+        cfg["mobile_use_custom_voice"] = bool(req.use_custom)
+        if vid:
+            cfg["mobile_custom_voice_id"] = vid
+
+    _update_voice_cfg(_mut)
+    return _list_voices_payload()
+
+
+@router.post("/voices/upload", dependencies=[Depends(require_mobile_auth)])
+async def mobile_upload_voice_endpoint(
+    name: str = Form(..., min_length=1, max_length=64),
+    onnx_file: UploadFile = File(...),
+    json_file: UploadFile = File(...),
+) -> Dict[str, Any]:
+    """Uploads and saves a Piper .onnx + .onnx.json voice pair with a custom display name."""
+    from backend.core.voice_pilot import VOICES_DIR, _PIPER_VOICE_CACHE
+
+    display_name = name.strip()
+    voice_id = _slugify_voice_id(display_name)
+    onnx_name = str(onnx_file.filename or "").lower()
+    json_name = str(json_file.filename or "").lower()
+    if onnx_name and not onnx_name.endswith(".onnx"):
+        raise HTTPException(status_code=400, detail="Voice model must be a .onnx file.")
+    if json_name and not json_name.endswith(".json"):
+        raise HTTPException(status_code=400, detail="Voice config must be a .onnx.json file.")
+
+    # Stream .onnx safely with 180 MB cap
+    VOICES_DIR.mkdir(parents=True, exist_ok=True)
+    dst_onnx = VOICES_DIR / f"{voice_id}.onnx"
+    dst_json = VOICES_DIR / f"{voice_id}.onnx.json"
+    tmp_onnx = VOICES_DIR / f".{voice_id}.onnx.tmp"
+    max_bytes = 180 * 1024 * 1024
+    total = 0
+    try:
+        with open(tmp_onnx, "wb") as out:
+            while True:
+                chunk = await onnx_file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise HTTPException(status_code=413, detail="Voice .onnx file exceeds 180 MB limit.")
+                out.write(chunk)
+        if total < 10_000:
+            raise HTTPException(status_code=400, detail="Uploaded .onnx file looks too small / invalid.")
+        json_raw = await json_file.read(2 * 1024 * 1024)
+        try:
+            parsed_cfg = json.loads(json_raw.decode("utf-8"))
+            if not isinstance(parsed_cfg, dict):
+                raise ValueError("JSON root must be an object.")
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid .onnx.json file: {exc}")
+
+        if dst_onnx.exists():
+            try:
+                _PIPER_VOICE_CACHE.pop(str(dst_onnx.resolve()), None)
+            except Exception:
+                pass
+        os.replace(tmp_onnx, dst_onnx)
+        dst_json.write_text(json.dumps(parsed_cfg, indent=2), encoding="utf-8")
+    except HTTPException:
+        if tmp_onnx.exists():
+            try: tmp_onnx.unlink()
+            except Exception: pass
+        raise
+    except Exception as exc:
+        if tmp_onnx.exists():
+            try: tmp_onnx.unlink()
+            except Exception: pass
+        raise HTTPException(status_code=500, detail=f"Failed to save voice files: {exc}")
+
+    def _mut(cfg: Dict[str, Any]) -> None:
+        m = cfg.get("mobile_custom_voices")
+        if not isinstance(m, dict):
+            m = {}
+        m[voice_id] = display_name
+        cfg["mobile_custom_voices"] = m
+        cfg["mobile_custom_voice_id"] = voice_id
+
+    _update_voice_cfg(_mut)
+    return _list_voices_payload()
+
+
+@router.delete("/voices/{voice_id}", dependencies=[Depends(require_mobile_auth)])
+def mobile_delete_voice_endpoint(voice_id: str) -> Dict[str, Any]:
+    """Deletes a saved custom Piper voice and falls back to laptop voice if it was active."""
+    from backend.core.voice_pilot import VOICES_DIR, _PIPER_VOICE_CACHE
+    safe_id = _slugify_voice_id(voice_id)
+    target_onnx = VOICES_DIR / f"{safe_id}.onnx"
+    target_json = VOICES_DIR / f"{safe_id}.onnx.json"
+    if not target_onnx.exists():
+        raise HTTPException(status_code=404, detail="Voice not found.")
+    try:
+        _PIPER_VOICE_CACHE.pop(str(target_onnx.resolve()), None)
+    except Exception:
+        pass
+    try: target_onnx.unlink()
+    except Exception: pass
+    if target_json.exists():
+        try: target_json.unlink()
+        except Exception: pass
+
+    def _mut(cfg: Dict[str, Any]) -> None:
+        m = cfg.get("mobile_custom_voices")
+        if isinstance(m, dict):
+            m.pop(safe_id, None)
+        if cfg.get("mobile_custom_voice_id") == safe_id:
+            cfg["mobile_custom_voice_id"] = ""
+            cfg["mobile_use_custom_voice"] = False
+
+    _update_voice_cfg(_mut)
+    return _list_voices_payload()
 
 
 # ---------------------------------------------------------------------------

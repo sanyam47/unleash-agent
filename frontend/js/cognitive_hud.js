@@ -484,6 +484,7 @@ async function loadMobileRemoteSettingsUI() {
                 ? ('Locked to: ' + (d.bound_device_name || 'Paired Phone'))
                 : 'Waiting for phone to pair';
         }
+        renderMobileConnectedDevices(d);
         var tsOnly = document.getElementById('mobileTailscaleOnlyToggle');
         if (tsOnly) tsOnly.checked = !!d.tailscale_only;
     } catch (_) {}
@@ -519,6 +520,62 @@ async function saveMobileSecurityPolicyUI(enabled) {
         _setMobileToast(enabled ? 'Tailscale-only lock enabled.' : 'Wi-Fi + Tailscale allowed.', false);
     } catch (e) {
         _setMobileToast('Could not update policy.', true);
+    }
+}
+
+function renderMobileConnectedDevices(d) {
+    var badge = document.getElementById('mobileConnectedCountBadge');
+    var list = document.getElementById('mobileConnectedDevicesList');
+    if (!list) return;
+    list.innerHTML = '';
+    if (!d || !d.bound_device_id) {
+        if (badge) badge.textContent = '0 / 1';
+        list.textContent = 'No devices connected.';
+        return;
+    }
+    if (badge) badge.textContent = '1 / 1';
+    var row = document.createElement('div');
+    row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px;';
+
+    var info = document.createElement('div');
+    info.style.cssText = 'min-width:0; flex:1;';
+
+    var nameEl = document.createElement('div');
+    nameEl.style.cssText = 'font-weight:600; color:var(--text-primary); font-size:0.74rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;';
+    nameEl.textContent = d.bound_device_name || 'Paired Phone';
+
+    var timeEl = document.createElement('div');
+    timeEl.style.cssText = 'font-size:0.68rem; color:var(--text-muted); margin-top:2px;';
+    var formattedTime = 'Unknown time';
+    if (d.bound_at) {
+        var parsed = new Date(d.bound_at);
+        formattedTime = isNaN(parsed.getTime()) ? String(d.bound_at) : parsed.toLocaleString();
+    }
+    timeEl.textContent = 'Connected: ' + formattedTime;
+
+    info.appendChild(nameEl);
+    info.appendChild(timeEl);
+
+    var removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'btn-quiet';
+    removeBtn.style.cssText = 'padding:3px 9px; font-size:0.69rem; color:#f87171; border-color:rgba(248,113,113,0.3); flex-shrink:0;';
+    removeBtn.textContent = 'Remove';
+    removeBtn.onclick = removeMobileDevice;
+
+    row.appendChild(info);
+    row.appendChild(removeBtn);
+    list.appendChild(row);
+}
+
+async function removeMobileDevice() {
+    try {
+        var r = await fetch('/api/mobile/pair-unbind', { method: 'POST' });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        _setMobileToast('Device removed.', false);
+        loadMobileRemoteSettingsUI();
+    } catch (_) {
+        _setMobileToast('Remove failed.', true);
     }
 }
 

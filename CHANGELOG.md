@@ -2,6 +2,11 @@
 
 All notable changes to Unleash Mobile & Agent Backend.
 
+## v3.1.0 — 2026-12-26 (Laptop Voice Sync + Custom Phone `.onnx` Voice Upload)
+- **Follow laptop voice by default:** `_synthesize_tts_clip_and_b64` now reads `voice_config.json` (Edge-TTS or local Piper `.onnx`) with automatic offline Piper fallback if internet is unavailable.
+- **Custom voice upload from phone:** Added `GET /api/mobile/voices`, `POST /api/mobile/voices/upload`, `POST /api/mobile/voices/select`, and `DELETE /api/mobile/voices/{voice_id}` — upload a Piper `.onnx` + `.onnx.json` pair straight from Android (`UnleashCallModule.pickDocumentFile` / `uploadVoicePair`, zero new npm deps, streaming OkHttp3 multipart upload), name it, save it to `backend/data/voices/`, and toggle anytime between **Laptop Voice** and **Custom Voice**.
+- **3-tier dynamic tool harness (`adaptive_tier.py` + `unleash_executive.py`):** Tiered validation self-retries (`compact=0`, `balanced=1`, `frontier=2`), tightened `hardware_telemetry` / `desktop_perception` / `os_loop` schema (`first_step`), and LLM-narrated honest `os_loop` outcomes (zero fake `"Goal completed."`).
+
 ## v3.0.3 — 2026-12-26 (Auto-Rotate Support & Zero-Flicker Live Cam)
 - Unlocked Android orientation (`orientation: "default"` in `app.json`, `android:screenOrientation="unspecified"` in `AndroidManifest.xml`, and `supportedOrientations` on expanded modal) so fullscreen **Laptop Screen** and **Laptop Camera** rotate smoothly with your phone's Auto-Rotate setting.
 - Added `fadeDuration={0}` to all Screen and Camera `<Image>` previews to eliminate the distracting `300 ms` Android fade/flash between Live Cam frames.

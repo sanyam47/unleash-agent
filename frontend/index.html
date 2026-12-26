@@ -3179,14 +3179,20 @@
                             <span id="mobileDeviceLockStatus">Waiting for phone to pair</span>
                             <button type="button" onclick="revokeMobileDevice()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.7rem; color: #f87171; border-color: rgba(248,113,113,0.3);">Revoke &amp; Rotate</button>
                         </div>
+                        <div style="border: 1px solid var(--border-subtle); border-radius: 6px; padding: 8px 10px; background: var(--bg-surface);">
+                            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+                                <span style="font-size: 0.7rem; font-weight: 600; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.4px;">Connected Devices</span>
+                                <span id="mobileConnectedCountBadge" style="font-size: 0.68rem; font-family: var(--font-mono); color: var(--text-muted);">0 / 1</span>
+                            </div>
+                            <div id="mobileConnectedDevicesList" style="font-size: 0.72rem; color: var(--text-muted);">No devices connected.</div>
+                        </div>
                         <div style="display: flex; align-items: center; justify-content: space-between; font-size: 0.72rem;">
                             <label style="display: inline-flex; align-items: center; gap: 7px; color: var(--text-primary); cursor: pointer;">
                                 <input type="checkbox" id="mobileTailscaleOnlyToggle" onchange="saveMobileSecurityPolicyUI(this.checked)" style="width: 14px; height: 14px;">
                                 <span>Tailscale only (block home Wi-Fi)</span>
                             </label>
                         </div>
-                        <div style="display: flex; gap: 8px; flex-wrap: wrap; padding-top: 2px;">
-                            <button type="button" onclick="sendMobileTestEvent('message')" class="btn-quiet" style="padding: 4px 10px; font-size: 0.71rem;">Send Test Message</button>
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap; padding-top: 2px; min-height: 16px;">
                             <span id="mobileRemoteToast" style="font-size: 0.7rem; color: var(--text-muted); align-self: center;"></span>
                         </div>
                     </div>
@@ -3370,7 +3376,7 @@
 </footer>
 
 <script src="/static/js/sim_lab.js?v=1"></script>
-<script src="/static/js/cognitive_hud.js?v=1"></script>
+<script src="/static/js/cognitive_hud.js?v=2"></script>
 <script src="/static/js/memory_graph.js?v=1"></script>
 <script src="/static/js/voice_hud.js?v=1"></script>
 <script src="/static/script_v2.js?v=1795686000"></script>

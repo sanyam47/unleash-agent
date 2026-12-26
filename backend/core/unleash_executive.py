@@ -1235,6 +1235,83 @@ def _execute_fast_web_lookup(
     }
 
 
+def _validate_tool_action_args(parsed: Dict[str, Any]) -> Optional[str]:
+    """
+    Validates required arguments for executable tool actions before running anything.
+    Returns None if valid, or a short error description for tier-dynamic self-retry.
+    """
+    if not isinstance(parsed, dict):
+        return "Response must be a JSON object."
+    act = str(parsed.get("action") or "").strip().lower()
+    if act == "os_loop":
+        q = str(parsed.get("query") or "").strip()
+        first_step = str(parsed.get("first_step") or "").strip()
+        if not first_step and len(q.split()) < 2:
+            return "os_loop requires 'first_step' (concrete action) and a full multi-step 'query' goal."
+    elif act in ("launch_app", "close_app"):
+        if not str(parsed.get("app") or "").strip():
+            return f"{act} requires a non-empty 'app' name."
+    elif act == "ui_interact":
+        if not str(parsed.get("target") or "").strip():
+            return "ui_interact requires a non-empty 'target' UI label."
+    elif act == "open_url":
+        if not str(parsed.get("url") or "").strip() and not str(parsed.get("query") or "").strip():
+            return "open_url requires a non-empty 'url' or 'query'."
+    return None
+
+
+def _narrate_tool_outcome_with_llm(
+    active_model: str,
+    ollama_url: str,
+    outcome: Dict[str, Any],
+    timeout_sec: float = 8.0,
+) -> Optional[str]:
+    """
+    Asks the user's selected LLM to summarize a real structured tool outcome in 1 short sentence.
+    Zero hardcoded reply templates — falls back to None only if the LLM is unreachable.
+    """
+    msgs = [
+        {
+            "role": "system",
+            "content": (
+                "You are Unleash. Report the exact outcome of the tool run below in ONE brief, direct, honest sentence. "
+                "Never claim success if steps_executed is 0 or status is 'aborted'/'error'. Output plain text only."
+            ),
+        },
+        {"role": "user", "content": json.dumps(outcome, ensure_ascii=False)},
+    ]
+    try:
+        from backend.core.cloud_llm_client import is_cloud_model, call_cloud_llm_chat
+        if is_cloud_model(active_model):
+            res = call_cloud_llm_chat(active_model, msgs, temperature=0.1, max_tokens=80)
+            txt = str(res.get("content") or "").strip()
+            return txt or None
+    except Exception:
+        pass
+    try:
+        import urllib.request
+        payload = {
+            "model": active_model,
+            "messages": msgs,
+            "stream": False,
+            "think": False,
+            "keep_alive": "10m",
+            "options": {"temperature": 0.1, "num_predict": 80},
+        }
+        req = urllib.request.Request(
+            f"{ollama_url}/api/chat",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        txt = str((data.get("message") or {}).get("content") or "").strip()
+        return txt or None
+    except Exception:
+        return None
+
+
 _EXECUTIVE_RESPONSE_JSON_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -1251,6 +1328,7 @@ _EXECUTIVE_RESPONSE_JSON_SCHEMA: Dict[str, Any] = {
         "url": {"type": ["string", "null"]},
         "query": {"type": ["string", "null"]},
         "target": {"type": ["string", "null"]},
+        "first_step": {"type": ["string", "null"]},
         "command": {"type": ["string", "null"]},
         "metric": {"type": ["string", "null"]},
         "days_ago": {"type": ["integer", "null"]},
@@ -2465,8 +2543,14 @@ def _execute_parsed_executive_action(
         }
 
     if action == "os_loop":
-        print(f"[Executive Action]: action=os_loop goal={str(parsed.get('query') or clean)[:80]!r}")
-        loop_goal = (parsed.get("query") or clean).strip()
+        v_err = _validate_tool_action_args(parsed)
+        if v_err:
+            print(f"[Executive Gate]: Skipping os_loop ({v_err}); returning conversational reply.")
+            if reply:
+                return {"status": "success", "action": "conversational", "reply": reply}
+            return None
+        loop_goal = str(parsed.get("query") or clean).strip()
+        print(f"[Executive Action]: action=os_loop goal={loop_goal[:80]!r}")
         return run_multistep_os_loop(loop_goal, max_steps=6, model=active_model)
 
     elif action == "open_url" and (parsed.get("url") or parsed.get("query")):
@@ -3050,6 +3134,7 @@ def dispatch_semantic_executive_action(
         '  "query": string or null (search terms for open_url search, ui_interact text, web_lookup, or recall_memory),\n'
         '  "ui_action": string or null (for ui_interact: "type_target", "click_target", or "press"),\n'
         '  "target": string or null (for ui_interact: semantic UI element label like "Search", "Play", "Message"),\n'
+        '  "first_step": string or null (REQUIRED for os_loop: concrete first desktop action to take),\n'
         '  "press_enter": boolean or null (for ui_interact: true to submit after typing),\n'
         '  "command": string or null (e.g. "volume_up", "volume_down", "volume_mute", "media_play_pause", "media_next", "lock_workstation", "sleep_workstation"),\n'
         '  "metric": string or null (e.g. "thermals", "cpu", "battery", "processes"),\n'
@@ -3060,14 +3145,14 @@ def dispatch_semantic_executive_action(
         "}\n\n"
         "Guidelines:\n"
         f"- If user asks what time it is, the date, day, or clock, answer immediately using the Live Real-Time Clock ({now_clock_str}) with action='conversational'. Never say '[insert time]' or guess.\n"
-        "- ONLY if user asks for live PC system diagnostics (CPU/GPU thermals, RAM usage, battery percentage, top processes), set action='hardware_telemetry'. Never use hardware_telemetry for app configs, network ports, or saved settings, and never put fake numbers in 'reply'.\n"
+        "- ONLY if user asks for numeric PC system diagnostics (CPU/GPU thermals, RAM usage, battery percentage, top processes), set action='hardware_telemetry'. Never use hardware_telemetry for whether the PC is awake/locked/sleeping, open apps, app configs, network ports, or saved settings, and never put fake numbers in 'reply'.\n"
         f"- If the user asks to open, click, select, search, or type inside an ALREADY-OPEN desktop app or active website (based on recent conversation history or Live Workstation Telemetry, e.g., opening a chat/item by name, searching, or clicking a button), use action='ui_interact' with ui_action='click_target' (or 'type_target' + query + press_enter=true) and target='<label>'. If no matching app/site is open and it's a 1-step website visit, use action='open_url' and 'url'{search_url_hint}. If user simply asks to 'open browser' with no website/search, set action='launch_app' and app='browser'.\n"
         "- ONLY set action='brainstorm_start' when the user explicitly asks to start a continuous/hands-free/pair-programming conversation without repeating your wake word (never for standalone questions like 'how do I ...'). Set action='brainstorm_end' when exiting brainstorming or going to sleep.\n"
         "- If user asks about past conversations, earlier bugs, preferences, what happened on a specific day, or personal saved details ('what was my ...', ports, configs, notes), set action='recall_memory', compute 'days_ago' or 'target_date' from the Live Real-Time Clock, and set 'query'. Never guess past events.\n"
         "- If user asks a factual, conceptual, biographical, or how-to setup question (e.g. 'who is ...', 'what is ...', 'how do I ...', news, weather) OR mentions an unfamiliar public topic/product/entity—even if live speech-to-text phrasing looks noisy—ALWAYS set action='web_lookup' and set 'query' (never desktop_perception, never brainstorm_start, and NEVER guess facts in 'conversational').\n"
         "- Reserve action='conversational' ONLY for greetings, casual banter, time/date replies, or well-known general concepts; NEVER claim to open, click, send, or perform an action inside 'conversational' — emit the real tool action (ui_interact, os_loop, launch_app, open_url) instead.\n"
         "- ONLY set action='launch_app' when opening or playing something on a local desktop application (not a website or browser).\n"
-        "- If user asks which apps, IDE, or dev stack are currently open (NOT RAM, CPU, or battery usage), set action='desktop_perception'. Never put guessed RAM/CPU numbers in 'reply'.\n"
+        "- If user asks which apps, IDE, or dev stack are currently open, OR whether the PC is awake/locked/idle/sleeping (NOT numeric RAM, CPU, or battery usage), set action='desktop_perception'. Never put guessed RAM/CPU numbers in 'reply'.\n"
         "- If user asks what is on their screen, to look at the screen, or inspect what is displayed, set action='inspect_screen'.\n"
         "- If the user asks where a button/setting/item is, or asks to point at / highlight something on screen without clicking it, set action='point_to_target' and target='<label>'.\n"
         "- If the user asks to watch, record, track, or follow a live meeting until it ends, set action='watch_meeting'.\n"
@@ -3077,7 +3162,7 @@ def dispatch_semantic_executive_action(
         "- Only if user asks simply to take or save a webcam photo without asking to identify an object, set action='capture_photo'.\n"
         "- If user asks to schedule a reminder, check upcoming reminders, or says 'don't remind me again about ...', set action='manage_reminder'.\n"
         "- If user asks to find/read/edit local files or PDFs, read/send an email, inspect error logs and fix code/tests, OR interact inside a website (play a specific video/song, click a result, fill/submit a form, chain actions like 'open X and click Y'), ALWAYS set action='auxiliary_task' (never open_url or recall_memory). Use open_url ONLY for opening a homepage or search page.\n"
-        "- If the user asks for a multi-step desktop/app workflow (e.g., 'open Spotify and play X', 'open YouTube, search Y, and click the first video'), set action='os_loop' and query='<full goal>'.\n"
+        "- ONLY set action='os_loop' when the user commands a multi-step desktop/app workflow (e.g., 'open Spotify and play X', 'start camera and take a photo'); set query='<full goal>' AND first_step='<first concrete action>'. Never use os_loop for questions like 'is it open?' or 'in sleep mode?'.\n"
         "- NEVER output markdown or text outside the JSON object."
         f"{few_shot_block}"
     )
@@ -3275,6 +3360,40 @@ def dispatch_semantic_executive_action(
                         "action": "verify_gate_blocked",
                         "reply": "I couldn't execute that action because no tool was triggered. Please rephrase or try again.",
                     }
+
+        # Tier-Dynamic Tool Argument Validation + Self-Retry (#2 + #3):
+        # COMPACT: 0 retries (fast voice calls, falls back cleanly);
+        # BALANCED: 1 retry with validation feedback;
+        # FRONTIER: up to 2 retries (full ReAct self-correction).
+        max_val_retries = int(scaff.get("tool_validation_retries", 0))
+        val_err = _validate_tool_action_args(parsed)
+        val_attempt = 0
+        retry_history = list(messages)
+        while val_err and val_attempt < max_val_retries:
+            val_attempt += 1
+            did_retry = True
+            print(f"[Schema Validation]: Attempt {val_attempt}/{max_val_retries} for action={parsed.get('action')}: {val_err}")
+            retry_history = retry_history + [
+                {"role": "assistant", "content": json.dumps(parsed)},
+                {
+                    "role": "user",
+                    "content": (
+                        f"Your tool call failed argument validation: {val_err} "
+                        "Either emit the corrected JSON tool call with complete required fields, "
+                        "or answer the user directly with action='conversational'."
+                    ),
+                },
+            ]
+            retried_obj = _extract_json_object(_invoke_router_llm(retry_history, enable_stream=False)[0])
+            if not retried_obj:
+                break
+            parsed = retried_obj
+            fallback_override = f"schema_retry_{val_attempt}"
+            val_err = _validate_tool_action_args(parsed)
+        if val_err:
+            print(f"[Schema Validation]: Demoting invalid tool call ({parsed.get('action')}: {val_err}) -> conversational.")
+            parsed["action"] = "conversational"
+            fallback_override = "schema_demote_conversational"
 
         # Promote premature 1-step `launch_app` into closed `os_loop` when the user actually asked
         # for a chained multi-step desktop workflow (e.g. "open X, open Y's chat, do not type").
@@ -3714,11 +3833,34 @@ def run_multistep_os_loop(
 
         step_act = str(parsed_step.get("action") or "").strip().lower()
         if step_act in ("done", "abort", ""):
-            status = "success" if step_act == "done" else "aborted"
+            step_reply = str(parsed_step.get("reply") or "").strip()
+            status = "success" if (step_act == "done" and (len(steps_log) > 0 or bool(step_reply))) else "aborted"
+            if not step_reply:
+                outcome_summary = {
+                    "goal": goal,
+                    "status": status,
+                    "steps_executed": len(steps_log),
+                    "window": compact_pre.get("window") or "unknown",
+                    "last_step": steps_log[-1] if steps_log else None,
+                }
+                if llm_step_fn is None:
+                    # Live run: let the user's selected LLM speak the real outcome naturally (zero canned strings).
+                    narrated = _narrate_tool_outcome_with_llm(active_model, ollama_url, outcome_summary)
+                    step_reply = narrated or ""
+                if not step_reply:
+                    if len(steps_log) == 0:
+                        step_reply = f"No actions executed for '{goal}' (window: {compact_pre.get('window') or 'unknown'})."
+                    else:
+                        last_step = steps_log[-1]
+                        step_reply = (
+                            f"Executed {len(steps_log)} step(s) for '{goal}' "
+                            f"(last: {last_step.get('action')} -> {last_step.get('exec_status')}, "
+                            f"window: {last_step.get('window_after') or 'unknown'})."
+                        )
             return {
                 "status": status,
                 "action": "os_loop",
-                "reply": parsed_step.get("reply") or ("Goal completed." if status == "success" else "Stopped OS loop."),
+                "reply": step_reply,
                 "steps": steps_log,
             }
 

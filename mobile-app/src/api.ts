@@ -143,7 +143,23 @@ export interface VoiceAudioResponse {
   tts_audio_b64?: string | null;
 }
 
-export const APP_VERSION = '3.0.3';
+export const APP_VERSION = '3.1.0';
+
+export interface MobileVoiceItem {
+  id: string;
+  name: string;
+  filename: string;
+  size_mb: number;
+  has_json: boolean;
+}
+
+export interface MobileVoicesResponse {
+  status: string;
+  laptop_voice: string;
+  use_custom: boolean;
+  selected_voice_id: string;
+  voices: MobileVoiceItem[];
+}
 
 let cachedDeviceId: string | null = null;
 
@@ -398,5 +414,15 @@ export const mobileApi = {
     req<{ status: string; active_model: string }>(c, '/api/mobile/model', {
       method: 'POST',
       body: JSON.stringify({ model }),
+    }),
+  voices: (c: MobileCreds) => req<MobileVoicesResponse>(c, '/api/mobile/voices'),
+  selectVoice: (c: MobileCreds, useCustom: boolean, voiceId?: string) =>
+    req<MobileVoicesResponse>(c, '/api/mobile/voices/select', {
+      method: 'POST',
+      body: JSON.stringify({ use_custom: useCustom, voice_id: voiceId || null }),
+    }),
+  deleteVoice: (c: MobileCreds, voiceId: string) =>
+    req<MobileVoicesResponse>(c, `/api/mobile/voices/${encodeURIComponent(voiceId)}`, {
+      method: 'DELETE',
     }),
 };

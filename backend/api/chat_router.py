@@ -101,7 +101,7 @@ class ChatRequest(BaseModel):
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
     top_p: float = Field(default=0.9, ge=0.0, le=1.0)
     max_tokens: int = Field(default=2048, ge=64, le=16384)
-    context_window: int = Field(default=4096, ge=1024, le=65536, description="Context window size (num_ctx)")
+    context_window: int = Field(default=4096, ge=1024, le=1048576, description="Context window size (num_ctx; dynamically bounded per hardware/cloud tier)")
     use_rag: bool = Field(default=True, description="Enable local Cybersecurity RAG context retrieval")
     skill_ids: Optional[List[str]] = Field(default=None, description="Optional active skill IDs to inject")
     agentic: bool = Field(default=False, description="Enable autonomous Antigravity ReAct agent loop")
@@ -115,6 +115,56 @@ class ChatRequest(BaseModel):
     is_voice: bool = Field(default=False, description="Flag indicating if the prompt was transcribed from hands-free voice or wake-word")
     use_vector_kv: bool = Field(default=False, description="Route prompt through the on-demand Zero-Prefill Vector-KV engine")
     memory_mode: Optional[str] = Field(default=None, description="Selected UI memory mode: 'hybrid', 'rag', or 'off'")
+
+
+def _pack_history_by_token_budget(
+    prior_history: List[Dict[str, Any]],
+    model_name: str,
+    requested_ctx: int,
+    share_ratio: float = 0.40,
+) -> List[Dict[str, Any]]:
+    """
+    Dynamically packs conversation history backwards from newest to fit a share of the active
+    model's real context budget across all 3 tiers (compact / balanced / frontier).
+    Never uses a hardcoded message count like [-6:].
+    """
+    if not prior_history:
+        return []
+    effective_ctx = max(1024, int(requested_ctx or 4096))
+    try:
+        from backend.core.adaptive_tier import probe_active_compute_tier
+        prof = probe_active_compute_tier(model_name=model_name)
+        is_cloud = bool((prof.get("param_profile") or {}).get("is_cloud", False))
+        dyn_ctx = int(prof.get("dynamic_context_window") or 0)
+        trained_ctx = int((prof.get("param_profile") or {}).get("trained_max_ctx") or 0)
+        if is_cloud:
+            effective_ctx = max(effective_ctx, dyn_ctx or 128000)
+        elif dyn_ctx > 0:
+            effective_ctx = max(effective_ctx, dyn_ctx)
+        if trained_ctx > 0 and not is_cloud:
+            effective_ctx = min(effective_ctx, trained_ctx)
+    except Exception:
+        pass
+
+    budget_tokens = max(1200, int(effective_ctx * share_ratio))
+    try:
+        from backend.core.token_budget import count_tokens as _count_tokens
+    except Exception:
+        def _count_tokens(text: str) -> int:
+            return max(1, len(text or "") // 4)
+
+    packed_rev: List[Dict[str, Any]] = []
+    used = 0
+    for idx, msg in enumerate(reversed(prior_history)):
+        content = str(msg.get("content") or "")
+        cost = _count_tokens(content) + 8
+        # Always keep at least the latest 2 turns for pronoun/reference continuity.
+        if idx >= 2 and (used + cost) > budget_tokens:
+            break
+        packed_rev.append(msg)
+        used += cost
+    packed_rev.reverse()
+    return packed_rev
 
 
 class ExecutiveRequest(BaseModel):
@@ -1083,9 +1133,13 @@ def send_chat_message(req: ChatRequest):
             from backend.core.agent_engine import run_agentic_react_loop
             skills_prompt_str = "\n\n".join(skill_blocks) if (chosen and 'skill_blocks' in locals()) else None
 
-            # Pass recent conversation history so the agent understands contextual references (e.g. 'it', 'fix that', 'start button')
+            # Pass conversation history packed dynamically by the active model's real token budget (all 3 tiers)
             prior_history = [m for m in payload_messages if m.get("role") in ("user", "assistant")][:-1]
-            recent_history = prior_history[-6:] if len(prior_history) > 6 else prior_history
+            recent_history = _pack_history_by_token_budget(
+                prior_history,
+                model_name=req.model,
+                requested_ctx=req.context_window,
+            )
 
             # If user specified existing host workspace path, mount it with Git shadow & rollback support
             if req.workspace_path:

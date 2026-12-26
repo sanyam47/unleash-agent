@@ -13,6 +13,37 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2026-12-26 — 3-Tier Dynamic Tool Harness, Fake `"Goal completed."` & Identity Clash (`v3.1.0` / `ff4003a`)
+- **Symptom:** On `jarvis-qlora:latest` (1.5B), questions like `"This is open or it's in sleep mode."` triggered `os_loop` with `query: "open"` and returned `"Goal completed."`; `"Start camera and click photo"` returned `"Stopped OS loop."`; assistant alternated between `"Unleash"` and `"Jarvis"`.
+- **Root Cause:** No argument validation before launching `os_loop`, legacy canned fallback strings when `os_loop` exited with 0 steps executed and empty `reply`, overlapping `hardware_telemetry` / `desktop_perception` / `os_loop` prompt rules, and `jarvis-qlora`'s Modelfile baked `"You are Jarvis..."` colliding with the harness's `"You are Unleash..."`.
+- **Fix & Result:** Added `first_step` + tightened guidelines, single validator `_validate_tool_action_args()`, tier-dynamic retries (`compact=0`, `balanced=1`, `frontier=2` in `adaptive_tier.py`), and `_narrate_tool_outcome_with_llm()` so the chosen LLM speaks real outcomes honestly (zero fake `"Goal completed."` when 0 steps ran).
+- **Prevention:** Unit assertions in `verify_os_pilot_hardening.py` + empty-done guard check (`status == "aborted"`).
+
+### 2026-12-26 — Laptop Voice Ignored on Mobile Calls & Robotic Piper Default (`v3.1.0` / `ff4003a`)
+- **Symptom:** Phone calls spoke in a robotic British male voice instead of the laptop's configured `en-US-GuyNeural`.
+- **Root Cause:** `_synthesize_tts_clip_and_b64()` hardcoded local Piper (`unleash-medium.onnx`, dataset `jarvis-medium`) and never read `backend/data/voice_profiles/voice_config.json`.
+- **Fix & Result:** Wired mobile calls to follow `voice_config.json` by default (Edge-TTS or Piper `.onnx`, with offline Piper fallback), plus added `/api/mobile/voices*` and native Kotlin SAF file picker/uploader (`pickDocumentFile` / `uploadVoicePair`) so users can upload, name, and toggle custom offline Piper `.onnx` + `.onnx.json` voices straight from their phone.
+
+### 2026-12-26 — Auto-Rotate Locked & Live Cam Strobe Flicker (`v3.0.3` / `e2f43dd`)
+- **Symptom:** Fullscreen **Laptop Screen** / **Laptop Camera** ignored the phone's Auto-Rotate setting; **Live Cam** flashed/strobed like rapid camera snaps.
+- **Root Cause:** `app.json` (`"orientation": "portrait"`) and `AndroidManifest.xml` (`android:screenOrientation="portrait"`) overrode system Auto-Rotate; Android React Native `<Image>` defaults to `fadeDuration={300}` on every frame swap. Also `CAP_MSMF` caused slow webcam cold-opens and `setInterval(..., 800)` capped Live Cam at `1.25 fps`.
+- **Fix & Result:** Switched to `"orientation": "default"`, `android:screenOrientation="unspecified"`, `supportedOrientations` on the fullscreen modal, `fadeDuration={0}` on all Screen/Camera previews, `CAP_DSHOW` first (`CAP_MSMF` fallback), and a non-overlapping ~8–10 fps loop.
+
+### 2026-12-26 — RAM Optimization Pass (`#1–#4`) (`04fb6e8`, `d2def17`, `ae75275`)
+- **Symptom:** `python.exe` (Uvicorn) committed `2.85 GB` private memory while idle, and Ollama held models for `30m`.
+- **Root Cause:** 3 separate in-process copies of `SentenceTransformer("all-MiniLM-L6-v2")` (`memory_pilot`, `cyber_rag`, `semantic_code_index`), `EasyOCR` and `faster-whisper` cached permanently, and two `"keep_alive": "30m"` sites.
+- **Fix & Result:** Shared single `MiniLM` instance, added `release_idle_ocr_reader(300)` and `release_idle_whisper_model(900)` on the existing 30s loop (zero extra threads), standardized `keep_alive` to `"10m"`, and added dynamic `embedding_profile` (`onnx_int8` on `≤ 8.5 GB` RAM, `pytorch` above). Live `python.exe` dropped to `~1,025 MB` with zero quality loss.
+
+### 2026-12-26 — Locked Laptop Went Offline (Modern Standby S0) (`4950021`, `4baa061`)
+- **Symptom:** Locking the laptop and leaving it idle turned the phone status dot red/offline until a key was pressed.
+- **Root Cause:** Windows Event Log showed Event `506` (`Entering Modern Standby`, idle timeout) at `17:34:47` and Event `507` (`Exiting Modern Standby`, keyboard) at `19:48:25` — suspending Uvicorn & Tailscale sockets.
+- **Fix & Result:** Added per-thread Win32 `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` (no `ES_DISPLAY_REQUIRED`, so screen still locks & turns off normally) inside `mobile_router.py` — active when paired + plugged in **or** on battery `> 30%`, auto-released `≤ 30%` / unpaired / shutdown.
+
+### 2026-12-26 — Stale `cognitive_hud.js` Cache Showed `0 / 1` Connected Devices (`ff4003a`)
+- **Symptom:** Desktop Settings showed `Locked to: samsung SM-S921E` alongside `CONNECTED DEVICES 0 / 1 · No devices connected.`
+- **Root Cause:** `frontend/index.html` referenced `/static/js/cognitive_hud.js?v=1`, so the browser served the cached JS without `renderMobileConnectedDevices()`.
+- **Fix & Result:** Bumped query string to `?v=2` and removed the redundant `Send Test Message` button.
+
 ### 2026-12-26 — `brainstorm_start` Demotion Blindly Forced `web_lookup` (`"Start camera"`)
 - **Symptom:** `"Start camera"` returned `"I couldn't find verified information on that."` (`router_telemetry.jsonl`: `action: "web_lookup"`, `fallback_used: "harness_web_lookup"`).
 - **Root Cause:** In `unleash_executive.py` line `3196–3199`, when `jarvis-qlora` emitted `brainstorm_start` and `_resolve_compact_backup_intent()` returned `None`, the `else:` branch blindly rewrote `action` to `web_lookup` (running a DuckDuckGo search for `"Start camera"`!).

@@ -2,9 +2,9 @@
   "expo": {
     "name": "Unleash",
     "slug": "unleash-mobile",
-    "version": "3.0.2",
+    "version": "3.0.3",
     "icon": "./assets/icon.png",
-    "orientation": "portrait",
+    "orientation": "default",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#0d0d10",
     "splash": {

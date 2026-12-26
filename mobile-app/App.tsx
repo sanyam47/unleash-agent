@@ -1672,6 +1672,7 @@ function RootApp() {
                 <Pressable onPress={() => setExpandedMedia('screen')}>
                   <Image
                     source={{ uri: screenUri }}
+                    fadeDuration={0}
                     style={{ width: '100%', height: 210, borderRadius: 8, marginTop: 10, backgroundColor: theme.elevated }}
                     resizeMode="contain"
                   />
@@ -1768,6 +1769,7 @@ function RootApp() {
                 <Pressable onPress={() => setExpandedMedia('webcam')}>
                   <Image
                     source={{ uri: webcamUri }}
+                    fadeDuration={0}
                     style={{ width: '100%', height: 210, borderRadius: 8, marginTop: 10, backgroundColor: theme.elevated }}
                     resizeMode="contain"
                   />
@@ -2112,6 +2114,7 @@ function RootApp() {
         visible={expandedMedia !== null}
         animationType="fade"
         transparent={false}
+        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
         onRequestClose={() => setExpandedMedia(null)}
       >
         <SafeAreaView style={{ flex: 1, backgroundColor: '#000' }}>
@@ -2127,6 +2130,7 @@ function RootApp() {
             {(expandedMedia === 'screen' ? screenUri : webcamUri) ? (
               <Image
                 source={{ uri: (expandedMedia === 'screen' ? screenUri : webcamUri) as string }}
+                fadeDuration={0}
                 style={{ width: '100%', height: '100%' }}
                 resizeMode="contain"
               />

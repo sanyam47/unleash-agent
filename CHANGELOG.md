@@ -2,6 +2,10 @@
 
 All notable changes to Unleash Mobile & Agent Backend.
 
+## v3.0.3 — 2026-12-26 (Auto-Rotate Support & Zero-Flicker Live Cam)
+- Unlocked Android orientation (`orientation: "default"` in `app.json`, `android:screenOrientation="unspecified"` in `AndroidManifest.xml`, and `supportedOrientations` on expanded modal) so fullscreen **Laptop Screen** and **Laptop Camera** rotate smoothly with your phone's Auto-Rotate setting.
+- Added `fadeDuration={0}` to all Screen and Camera `<Image>` previews to eliminate the distracting `300 ms` Android fade/flash between Live Cam frames.
+
 ## v3.0.2 — 2026-12-26 (Fast Webcam Open, Smooth Live Cam & Expandable Views)
 - Switched Windows webcam capture order to **`CAP_DSHOW` first** (with `CAP_MSMF` fallback) for faster **Snap** and **Live Cam** startup.
 - Upgraded **Live Cam** from fixed `800 ms` polling (~1.25 fps) to a non-overlapping loop targeting **~8–10 fps** without piling up requests on slow Tailscale relays.

@@ -143,7 +143,7 @@ export interface VoiceAudioResponse {
   tts_audio_b64?: string | null;
 }
 
-export const APP_VERSION = '3.0.2';
+export const APP_VERSION = '3.0.3';
 
 let cachedDeviceId: string | null = null;
 

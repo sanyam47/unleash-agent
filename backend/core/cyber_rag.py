@@ -14,18 +14,26 @@ DB_PATH = KNOWLEDGE_BASE_DIR / "cyber_knowledge.db"
 _EMBEDDER = None
 
 def get_embedder():
-    """Initializes and returns the in-memory SentenceTransformer embedder."""
+    """Returns the shared process-wide SentenceTransformer embedder (all-MiniLM-L6-v2)."""
     global _EMBEDDER
-    if _EMBEDDER is None:
+    if _EMBEDDER is not None:
+        return _EMBEDDER
+    try:
+        from backend.core.memory_pilot import _load_local_st_model
+        _EMBEDDER = _load_local_st_model()
+        if _EMBEDDER is not None:
+            return _EMBEDDER
+    except Exception:
+        pass
+    try:
+        from sentence_transformers import SentenceTransformer
         try:
-            from sentence_transformers import SentenceTransformer
-            try:
-                _EMBEDDER = SentenceTransformer("all-MiniLM-L6-v2", local_files_only=True)
-            except Exception:
-                _EMBEDDER = SentenceTransformer("all-MiniLM-L6-v2")
-        except Exception as e:
-            print(f"[RAG] Warning: Could not initialize SentenceTransformer: {e}")
-            _EMBEDDER = None
+            _EMBEDDER = SentenceTransformer("all-MiniLM-L6-v2", local_files_only=True)
+        except Exception:
+            _EMBEDDER = SentenceTransformer("all-MiniLM-L6-v2")
+    except Exception as e:
+        print(f"[RAG] Warning: Could not initialize SentenceTransformer: {e}")
+        _EMBEDDER = None
     return _EMBEDDER
 
 

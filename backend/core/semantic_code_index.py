@@ -596,6 +596,15 @@ class SemanticCodeIndex:
         if self._embedder is not None:
             return self._embedder
         try:
+            from backend.core.memory_pilot import _load_local_st_model
+
+            shared = _load_local_st_model()
+            if shared is not None:
+                self._embedder = shared
+                return self._embedder
+        except Exception:
+            pass
+        try:
             from sentence_transformers import SentenceTransformer  # type: ignore
 
             self._embedder = SentenceTransformer("all-MiniLM-L6-v2")

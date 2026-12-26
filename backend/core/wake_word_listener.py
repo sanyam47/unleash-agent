@@ -593,14 +593,23 @@ def _resolve_preferred_local_whisper_size(uses_cuda: bool) -> Tuple[str, bool]:
     return ("small" if uses_cuda else "base"), False
 
 
+_WHISPER_LAST_USED_TS = 0.0
+
+
 def _get_local_whisper_model():
     """Lazy-loads offline Whisper model using user-configured size or adaptive GPU/CPU INT8 default."""
-    global _WHISPER_MODEL, _WHISPER_DEVICE, _WHISPER_ACTIVE_SIZE
+    global _WHISPER_MODEL, _WHISPER_DEVICE, _WHISPER_ACTIVE_SIZE, _WHISPER_LAST_USED_TS
     if _WHISPER_MODEL is not None:
-        return _WHISPER_MODEL if _WHISPER_MODEL is not False else None
+        if _WHISPER_MODEL is not False:
+            _WHISPER_LAST_USED_TS = time.time()
+            return _WHISPER_MODEL
+        return None
     with _WHISPER_LOCK:
         if _WHISPER_MODEL is not None:
-            return _WHISPER_MODEL if _WHISPER_MODEL is not False else None
+            if _WHISPER_MODEL is not False:
+                _WHISPER_LAST_USED_TS = time.time()
+                return _WHISPER_MODEL
+            return None
         try:
             from faster_whisper import WhisperModel
             profiles = _resolve_whisper_device_profiles()
@@ -654,7 +663,40 @@ def _get_local_whisper_model():
             print(f"[WakeWord STT]: Local faster-whisper unavailable ({e}).")
             if "deadlock" not in str(e).lower() and "_modulelock" not in str(e).lower():
                 _WHISPER_MODEL = False
-    return _WHISPER_MODEL if (_WHISPER_MODEL is not None and _WHISPER_MODEL is not False) else None
+    if _WHISPER_MODEL is not None and _WHISPER_MODEL is not False:
+        _WHISPER_LAST_USED_TS = time.time()
+        return _WHISPER_MODEL
+    return None
+
+
+def release_idle_whisper_model(idle_sec: float = 900.0) -> bool:
+    """Frees cached faster-whisper model after idle_sec of inactivity (reloads lazily on next call)."""
+    global _WHISPER_MODEL, _WHISPER_DEVICE, _WHISPER_ACTIVE_SIZE, _WHISPER_LAST_USED_TS
+    if _WHISPER_MODEL is None or _WHISPER_MODEL is False:
+        return False
+    if _WHISPER_LAST_USED_TS <= 0.0 or (time.time() - _WHISPER_LAST_USED_TS) < idle_sec:
+        return False
+    with _WHISPER_LOCK:
+        if _WHISPER_MODEL is None or _WHISPER_MODEL is False:
+            return False
+        if (time.time() - _WHISPER_LAST_USED_TS) < idle_sec:
+            return False
+        was_cuda = (_WHISPER_DEVICE == "cuda")
+        _WHISPER_MODEL = None
+        _WHISPER_DEVICE = None
+        _WHISPER_ACTIVE_SIZE = None
+        _WHISPER_LAST_USED_TS = 0.0
+    try:
+        import gc
+        gc.collect()
+        if was_cuda:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+    except Exception:
+        pass
+    print(f"[RAM GC] Unloaded idle faster-whisper model (>{int(idle_sec)}s idle).")
+    return True
 
 
 def _condition_pcm_for_whisper(samples):

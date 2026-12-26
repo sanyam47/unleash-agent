@@ -508,10 +508,11 @@ def read_project_file(
 
 _EASYOCR_READER = None
 _EASYOCR_GPU_MODE = None
+_EASYOCR_LAST_USED_TS = 0.0
 
 def _get_ocr_reader(use_gpu: Optional[bool] = None):
     """Lazy-initializes and caches EasyOCR reader, enabling CUDA acceleration only when VRAM headroom permits."""
-    global _EASYOCR_READER, _EASYOCR_GPU_MODE
+    global _EASYOCR_READER, _EASYOCR_GPU_MODE, _EASYOCR_LAST_USED_TS
     if use_gpu is None:
         try:
             from backend.core.adaptive_tier import probe_active_compute_tier
@@ -536,7 +537,33 @@ def _get_ocr_reader(use_gpu: Optional[bool] = None):
                     _EASYOCR_READER = False
             else:
                 _EASYOCR_READER = False
+    if _EASYOCR_READER is not False:
+        _EASYOCR_LAST_USED_TS = time.time()
     return _EASYOCR_READER if _EASYOCR_READER is not False else None
+
+
+def release_idle_ocr_reader(idle_sec: float = 300.0) -> bool:
+    """Frees cached EasyOCR reader after idle_sec of inactivity (zero quality loss; reloads lazily)."""
+    global _EASYOCR_READER, _EASYOCR_GPU_MODE, _EASYOCR_LAST_USED_TS
+    if _EASYOCR_READER is None or _EASYOCR_READER is False:
+        return False
+    if _EASYOCR_LAST_USED_TS <= 0.0 or (time.time() - _EASYOCR_LAST_USED_TS) < idle_sec:
+        return False
+    was_gpu = bool(_EASYOCR_GPU_MODE)
+    _EASYOCR_READER = None
+    _EASYOCR_GPU_MODE = None
+    _EASYOCR_LAST_USED_TS = 0.0
+    try:
+        import gc
+        gc.collect()
+        if was_gpu:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+    except Exception:
+        pass
+    print(f"[RAM GC] Unloaded idle EasyOCR reader (>{int(idle_sec)}s idle).")
+    return True
 
 
 def read_pdf_file(

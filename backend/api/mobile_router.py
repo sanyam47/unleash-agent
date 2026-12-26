@@ -2715,6 +2715,17 @@ def _mobile_keep_awake_worker(interval_sec: float = 30.0) -> None:
                     print("[Mobile Keep-Awake] Released (on battery, unpaired, or disabled).")
                 except Exception:
                     pass
+            try:
+                from backend.core.agent_tools import release_idle_ocr_reader
+                release_idle_ocr_reader(idle_sec=300.0)
+            except Exception:
+                pass
+            if not is_mobile_call_active():
+                try:
+                    from backend.core.wake_word_listener import release_idle_whisper_model
+                    release_idle_whisper_model(idle_sec=900.0)
+                except Exception:
+                    pass
             _KEEP_AWAKE_STOP_EVENT.wait(timeout=interval_sec)
     finally:
         if holding:

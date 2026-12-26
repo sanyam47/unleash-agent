@@ -163,6 +163,15 @@ export const nativeCall = {
   stopListenLaptopMic: async (): Promise<void> => {
     try { await nativeMod?.stopListenLaptopMic?.(); } catch { /* ignore */ }
   },
+  setLaptopMicSpeaker: (enabled: boolean): void => {
+    try {
+      if (nativeMod?.setLaptopMicSpeaker) {
+        nativeMod.setLaptopMicSpeaker(enabled);
+      } else {
+        nativeMod?.setSpeaker?.(enabled);
+      }
+    } catch { /* ignore */ }
+  },
   hasNativeIntercom: !!nativeMod?.startIntercomRecord && !!nativeMod?.stopAndSendIntercom,
   startIntercomRecord: async (): Promise<boolean> => {
     if (!nativeMod?.startIntercomRecord) throw new Error('Native intercom unavailable');

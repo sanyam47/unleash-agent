@@ -180,6 +180,8 @@ function RootApp() {
   const [webcamBusy, setWebcamBusy] = useState(false);
   const [webcamErr, setWebcamErr] = useState('');
   const [laptopMicListening, setLaptopMicListening] = useState(false);
+  const [laptopMicSpeaker, setLaptopMicSpeaker] = useState(true);
+  const [expandedMedia, setExpandedMedia] = useState<'screen' | 'webcam' | null>(null);
   const webcamBusyRef = useRef(false);
   const intercomRecRef = useRef<Audio.Recording | null>(null);
   const chatListRef = useRef<FlatList<ChatMsg> | null>(null);
@@ -225,6 +227,7 @@ function RootApp() {
     try {
       const id = deviceId || (await getOrCreateDeviceId());
       await nativeCall.startListenLaptopMic(creds.serverUrl, creds.token, id, getDeviceName());
+      nativeCall.setLaptopMicSpeaker(laptopMicSpeaker);
       setLaptopMicListening(true);
       setCopyToast('Listening to laptop mic');
       setTimeout(() => setCopyToast(''), 1600);
@@ -237,9 +240,22 @@ function RootApp() {
 
   useEffect(() => {
     if (!webcamLive || !creds) return;
-    const id = setInterval(() => fetchWebcamOnce(creds), 800);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const loop = async () => {
+      if (cancelled) return;
+      const t0 = Date.now();
+      await fetchWebcamOnce(creds);
+      if (cancelled) return;
+      // Target ~8-10 fps max without piling up requests on slow Tailscale relays.
+      const elapsed = Date.now() - t0;
+      const wait = Math.max(40, 110 - elapsed);
+      timer = setTimeout(loop, wait);
+    };
+    loop();
     return () => {
-      clearInterval(id);
+      cancelled = true;
+      if (timer) clearTimeout(timer);
       mobileApi.webcamStop(creds).catch(() => { /* ignore */ });
     };
   }, [webcamLive, creds]);
@@ -1653,11 +1669,14 @@ function RootApp() {
               {screenErr ? (
                 <Text style={[styles.muted, { marginTop: 8, color: theme.err }]}>{screenErr}</Text>
               ) : screenUri ? (
-                <Image
-                  source={{ uri: screenUri }}
-                  style={{ width: '100%', height: 210, borderRadius: 8, marginTop: 10, backgroundColor: theme.elevated }}
-                  resizeMode="contain"
-                />
+                <Pressable onPress={() => setExpandedMedia('screen')}>
+                  <Image
+                    source={{ uri: screenUri }}
+                    style={{ width: '100%', height: 210, borderRadius: 8, marginTop: 10, backgroundColor: theme.elevated }}
+                    resizeMode="contain"
+                  />
+                  <Text style={[styles.muted, { fontSize: 11, textAlign: 'right', marginTop: 4 }]}>Tap to expand</Text>
+                </Pressable>
               ) : null}
             </View>
 
@@ -1707,7 +1726,7 @@ function RootApp() {
               <Text style={[styles.muted, { marginTop: 2, marginBottom: 8 }]}>
                 On-demand access to your laptop webcam & mic (auto-releases when stopped).
               </Text>
-              <View style={styles.rowCenter}>
+              <View style={[styles.rowCenter, { flexWrap: 'wrap', gap: 8 }]}>
                 <Pressable
                   style={styles.btnSmall}
                   onPress={() => fetchWebcamOnce(creds)}
@@ -1716,7 +1735,7 @@ function RootApp() {
                   <Text style={styles.btnText}>{webcamBusy && !webcamLive ? 'Loading…' : 'Snap'}</Text>
                 </Pressable>
                 <Pressable
-                  style={[styles.btnSmall, { marginLeft: 8 }, webcamLive && { borderColor: theme.ok }]}
+                  style={[styles.btnSmall, webcamLive && { borderColor: theme.ok }]}
                   onPress={handleToggleWebcamLive}
                 >
                   <Text style={{ color: webcamLive ? theme.ok : theme.text, fontSize: 12 }}>
@@ -1724,21 +1743,36 @@ function RootApp() {
                   </Text>
                 </Pressable>
                 <Pressable
-                  style={[styles.btnSmall, { marginLeft: 8 }, laptopMicListening && { borderColor: theme.err }]}
+                  style={[styles.btnSmall, laptopMicListening && { borderColor: theme.err }]}
                   onPress={handleToggleLaptopMicListen}
                 >
                   <Text style={{ color: laptopMicListening ? '#fca5a5' : theme.text, fontSize: 12 }}>
                     {laptopMicListening ? '● Stop Mic' : 'Listen Mic'}
                   </Text>
                 </Pressable>
+                <Pressable
+                  style={[styles.btnSmall, laptopMicSpeaker && { borderColor: theme.ok }]}
+                  onPress={() => {
+                    const next = !laptopMicSpeaker;
+                    setLaptopMicSpeaker(next);
+                    nativeCall.setLaptopMicSpeaker(next);
+                  }}
+                >
+                  <Text style={{ color: laptopMicSpeaker ? theme.ok : theme.text, fontSize: 12 }}>
+                    {laptopMicSpeaker ? 'Speaker' : 'Earpiece'}
+                  </Text>
+                </Pressable>
               </View>
               {webcamErr ? <Text style={{ color: theme.err, fontSize: 12, marginTop: 6 }}>{webcamErr}</Text> : null}
               {webcamUri ? (
-                <Image
-                  source={{ uri: webcamUri }}
-                  style={{ width: '100%', height: 210, borderRadius: 8, marginTop: 10, backgroundColor: theme.elevated }}
-                  resizeMode="contain"
-                />
+                <Pressable onPress={() => setExpandedMedia('webcam')}>
+                  <Image
+                    source={{ uri: webcamUri }}
+                    style={{ width: '100%', height: 210, borderRadius: 8, marginTop: 10, backgroundColor: theme.elevated }}
+                    resizeMode="contain"
+                  />
+                  <Text style={[styles.muted, { fontSize: 11, textAlign: 'right', marginTop: 4 }]}>Tap to expand</Text>
+                </Pressable>
               ) : null}
             </View>
 
@@ -2070,6 +2104,35 @@ function RootApp() {
             >
               <Text style={{ color: '#052e16', fontSize: 15, fontWeight: '700' }}>Answer</Text>
             </Pressable>
+          </View>
+        </SafeAreaView>
+      </Modal>
+
+      <Modal
+        visible={expandedMedia !== null}
+        animationType="fade"
+        transparent={false}
+        onRequestClose={() => setExpandedMedia(null)}
+      >
+        <SafeAreaView style={{ flex: 1, backgroundColor: '#000' }}>
+          <View style={[styles.rowBetween, { paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: theme.border }]}>
+            <Text style={{ color: '#fff', fontSize: 15, fontWeight: '600' }}>
+              {expandedMedia === 'screen' ? 'Laptop Screen' : 'Laptop Camera'}
+            </Text>
+            <Pressable style={styles.btnSmall} onPress={() => setExpandedMedia(null)}>
+              <Text style={styles.btnText}>Close</Text>
+            </Pressable>
+          </View>
+          <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+            {(expandedMedia === 'screen' ? screenUri : webcamUri) ? (
+              <Image
+                source={{ uri: (expandedMedia === 'screen' ? screenUri : webcamUri) as string }}
+                style={{ width: '100%', height: '100%' }}
+                resizeMode="contain"
+              />
+            ) : (
+              <Text style={styles.muted}>No frame available.</Text>
+            )}
           </View>
         </SafeAreaView>
       </Modal>

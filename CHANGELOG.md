@@ -2,6 +2,15 @@
 
 All notable changes to Unleash Mobile & Agent Backend.
 
+## v3.0.2 — 2026-12-26 (Fast Webcam Open, Smooth Live Cam & Expandable Views)
+- Switched Windows webcam capture order to **`CAP_DSHOW` first** (with `CAP_MSMF` fallback) for faster **Snap** and **Live Cam** startup.
+- Upgraded **Live Cam** from fixed `800 ms` polling (~1.25 fps) to a non-overlapping loop targeting **~8–10 fps** without piling up requests on slow Tailscale relays.
+- Made both **Laptop Screen** and **Laptop Camera** previews **tap-to-expand fullscreen** with live frame updates.
+
+## v3.0.1 — 2026-12-26 (Laptop Mic Speaker / Earpiece Toggle)
+- Added a live **Speaker / Earpiece** toggle next to **Listen Mic** inside the **Remote Camera & Mic** card (`App.tsx`, `nativeCall.ts`, `UnleashCallModule.kt`).
+- Switched laptop-mic `AudioTrack` to `USAGE_VOICE_COMMUNICATION` so loudspeaker ↔ earpiece switches reliably on Android 12+/S24, and resets `AudioManager.mode` back to `MODE_NORMAL` on stop when no call is active.
+
 ## v3.0.0 — 2026-12-26 (Remote Laptop Webcam & Live Mic Listen)
 - **Remote Laptop Webcam:** Added on-demand `GET /api/mobile/webcam` (JPEG snapshot / ~1.25 fps **Live Cam**) and `POST /api/mobile/webcam/stop` with automatic 10s idle release so the webcam LED goes dark right away.
 - **Live Laptop Mic Listen:** Added `WS /api/mobile/ws/laptop-mic` (`pyaudio` input) + native Kotlin `AudioTrack` (`startListenLaptopMic` / `stopListenLaptopMic`) — header-only auth, releases mic immediately on stop/disconnect.

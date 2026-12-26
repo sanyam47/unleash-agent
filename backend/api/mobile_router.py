@@ -1997,14 +1997,15 @@ def mobile_webcam_snapshot_endpoint(quality: int = Query(default=72, ge=35, le=9
     with _WEBCAM_LOCK:
         _WEBCAM_LAST_USE = time.monotonic()
         if _WEBCAM_CAP is None or not _WEBCAM_CAP.isOpened():
-            flag = getattr(cv2, "CAP_MSMF", cv2.CAP_ANY) if (sys.platform == "win32" or os.name == "nt") else cv2.CAP_ANY
-            cap = cv2.VideoCapture(0, flag)
+            primary_flag = getattr(cv2, "CAP_DSHOW", cv2.CAP_ANY) if (sys.platform == "win32" or os.name == "nt") else cv2.CAP_ANY
+            fallback_flag = getattr(cv2, "CAP_MSMF", cv2.CAP_ANY) if (sys.platform == "win32" or os.name == "nt") else cv2.CAP_ANY
+            cap = cv2.VideoCapture(0, primary_flag)
             if not cap.isOpened():
                 try:
                     cap.release()
                 except Exception:
                     pass
-                cap = cv2.VideoCapture(0, getattr(cv2, "CAP_DSHOW", cv2.CAP_ANY) if os.name == "nt" else cv2.CAP_ANY)
+                cap = cv2.VideoCapture(0, fallback_flag)
             if not cap.isOpened():
                 raise HTTPException(status_code=503, detail="Laptop webcam could not be opened.")
             try:
@@ -2644,10 +2645,10 @@ _ES_CONTINUOUS = 0x80000000
 _ES_SYSTEM_REQUIRED = 0x00000001
 
 
-def _is_windows_on_ac_power() -> bool:
-    """Returns True on Windows when plugged into AC power (False on battery/unknown)."""
+def _get_windows_power_status() -> tuple[bool, int]:
+    """Returns (on_ac, battery_percent) on Windows. battery_percent is -1 if unknown."""
     if sys.platform != "win32":
-        return False
+        return False, -1
     try:
         import ctypes
 
@@ -2655,7 +2656,7 @@ def _is_windows_on_ac_power() -> bool:
             _fields_ = [
                 ("ACLineStatus", ctypes.c_byte),
                 ("BatteryFlag", ctypes.c_byte),
-                ("BatteryLifePercent", ctypes.c_byte),
+                ("BatteryLifePercent", ctypes.c_ubyte),
                 ("SystemStatusFlag", ctypes.c_byte),
                 ("BatteryLifeTime", ctypes.c_ulong),
                 ("BatteryFullLifeTime", ctypes.c_ulong),
@@ -2663,14 +2664,24 @@ def _is_windows_on_ac_power() -> bool:
 
         status = _SYSTEM_POWER_STATUS()
         if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
-            return status.ACLineStatus == 1
+            on_ac = (status.ACLineStatus == 1)
+            pct = int(status.BatteryLifePercent)
+            if pct > 100:
+                pct = -1
+            return on_ac, pct
     except Exception:
         pass
-    return False
+    return False, -1
+
+
+def _is_windows_on_ac_power() -> bool:
+    """Returns True on Windows when plugged into AC power (False on battery/unknown)."""
+    on_ac, _ = _get_windows_power_status()
+    return on_ac
 
 
 def _should_hold_keep_awake() -> bool:
-    """Hold ES_SYSTEM_REQUIRED only when paired, enabled, and plugged into AC."""
+    """Hold ES_SYSTEM_REQUIRED when paired, enabled, and either on AC or on battery > 30%."""
     if sys.platform != "win32":
         return False
     try:
@@ -2679,7 +2690,12 @@ def _should_hold_keep_awake() -> bool:
             return False
         if not bool(info.get("keep_awake_when_locked", True)):
             return False
-        return _is_windows_on_ac_power()
+        on_ac, pct = _get_windows_power_status()
+        if on_ac:
+            return True
+        if bool(info.get("keep_awake_on_battery", True)) and pct > 30:
+            return True
+        return False
     except Exception:
         return False
 

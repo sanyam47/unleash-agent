@@ -370,6 +370,11 @@ class UnleashCallModule(private val reactCtx: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun setLaptopMicSpeaker(enabled: Boolean) {
+    UnleashCallService.applySpeaker(reactCtx, enabled)
+  }
+
+  @ReactMethod
   fun startListenLaptopMic(
     baseUrl: String,
     token: String,
@@ -398,7 +403,7 @@ class UnleashCallModule(private val reactCtx: ReactApplicationContext) :
         val track = AudioTrack.Builder()
           .setAudioAttributes(
             AudioAttributes.Builder()
-              .setUsage(AudioAttributes.USAGE_MEDIA)
+              .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
               .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
               .build()
           )
@@ -478,6 +483,14 @@ class UnleashCallModule(private val reactCtx: ReactApplicationContext) :
     try { laptopMicTrack?.stop() } catch (_: Throwable) {}
     try { laptopMicTrack?.release() } catch (_: Throwable) {}
     laptopMicTrack = null
+    try {
+      val am = reactCtx.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+      if (!UnleashCallService.loopActive) {
+        am.mode = android.media.AudioManager.MODE_NORMAL
+        @Suppress("DEPRECATION")
+        am.isSpeakerphoneOn = false
+      }
+    } catch (_: Throwable) {}
   }
 
   @ReactMethod

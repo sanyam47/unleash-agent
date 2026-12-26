@@ -125,4 +125,43 @@ export const nativeCall = {
   requestIgnoreBatteryOptimizations: (): void => {
     try { nativeMod?.requestIgnoreBatteryOptimizations?.(); } catch { /* ignore */ }
   },
+  getStableDeviceId: async (): Promise<string | null> => {
+    if (!nativeMod?.getStableDeviceId) return null;
+    try {
+      const id = await nativeMod.getStableDeviceId();
+      return typeof id === 'string' && id.length >= 8 ? id : null;
+    } catch {
+      return null;
+    }
+  },
+  copyToClipboard: (text: string): void => {
+    try { nativeMod?.copyToClipboard?.(text); } catch { /* ignore */ }
+  },
+  hasLiveIntercom: !!nativeMod?.startLiveIntercom && !!nativeMod?.stopLiveIntercom,
+  startLiveIntercom: async (
+    baseUrl: string,
+    token: string,
+    deviceId: string,
+    deviceName: string,
+  ): Promise<boolean> => {
+    if (!nativeMod?.startLiveIntercom) throw new Error('Live intercom unavailable');
+    return await nativeMod.startLiveIntercom(baseUrl, token, deviceId, deviceName);
+  },
+  stopLiveIntercom: async (): Promise<void> => {
+    try { await nativeMod?.stopLiveIntercom?.(); } catch { /* ignore */ }
+  },
+  hasNativeIntercom: !!nativeMod?.startIntercomRecord && !!nativeMod?.stopAndSendIntercom,
+  startIntercomRecord: async (): Promise<boolean> => {
+    if (!nativeMod?.startIntercomRecord) throw new Error('Native intercom unavailable');
+    return await nativeMod.startIntercomRecord();
+  },
+  stopAndSendIntercom: async (
+    baseUrl: string,
+    token: string,
+    deviceId: string,
+    deviceName: string,
+  ): Promise<{ status: string; spoken: boolean; transcript: string }> => {
+    if (!nativeMod?.stopAndSendIntercom) throw new Error('Native intercom unavailable');
+    return await nativeMod.stopAndSendIntercom(baseUrl, token, deviceId, deviceName);
+  },
 };

@@ -26,6 +26,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import {
   APP_VERSION,
   AppUpdateInfo,
+  CallLogEntry,
   clearCreds,
   getDeviceName,
   getOrCreateDeviceId,
@@ -49,6 +50,18 @@ interface ChatMsg {
   id: string;
   role: 'user' | 'bot';
   text: string;
+  created_at?: string;
+}
+
+function formatMsgTime(iso?: string): string {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
 }
 
 function formatCallDuration(sec: number): string {
@@ -155,7 +168,98 @@ function RootApp() {
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelsList, setModelsList] = useState<ModelItem[]>([]);
   const [switchingModel, setSwitchingModel] = useState(false);
+  const [callLogs, setCallLogs] = useState<CallLogEntry[]>([]);
+  const [selectedCallLog, setSelectedCallLog] = useState<CallLogEntry | null>(null);
+  const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const [copyToast, setCopyToast] = useState('');
+  const [intercomText, setIntercomText] = useState('');
+  const [intercomBusy, setIntercomBusy] = useState(false);
+  const [intercomRec, setIntercomRec] = useState(false);
+  const intercomRecRef = useRef<Audio.Recording | null>(null);
+  const chatListRef = useRef<FlatList<ChatMsg> | null>(null);
   const lastAnnouncedCallId = useRef<string | null>(null);
+
+  const handleCopyText = (text: string) => {
+    if (!text) return;
+    nativeCall.copyToClipboard(text);
+    setCopyToast('Copied');
+    setTimeout(() => setCopyToast(''), 1400);
+  };
+
+  const handleIntercomSendText = async () => {
+    const txt = intercomText.trim();
+    if (!creds || !txt || intercomBusy) return;
+    setIntercomBusy(true);
+    try {
+      await mobileApi.sendIntercomText(creds, txt);
+      setIntercomText('');
+      setCopyToast('Spoken on laptop');
+      setTimeout(() => setCopyToast(''), 1600);
+    } catch (err: any) {
+      setCopyToast(`Intercom error: ${String(err?.message || 'failed').slice(0, 32)}`);
+      setTimeout(() => setCopyToast(''), 2400);
+    } finally {
+      setIntercomBusy(false);
+    }
+  };
+
+  const handleIntercomVoiceToggle = async () => {
+    if (!creds || intercomBusy) return;
+    if (intercomRec) {
+      setIntercomRec(false);
+      if (nativeCall.hasLiveIntercom) {
+        await nativeCall.stopLiveIntercom();
+        setCopyToast('Intercom stopped');
+        setTimeout(() => setCopyToast(''), 1400);
+        return;
+      }
+      setIntercomBusy(true);
+      try {
+        if (nativeCall.hasNativeIntercom) {
+          const id = deviceId || (await getOrCreateDeviceId());
+          const res = await nativeCall.stopAndSendIntercom(
+            creds.serverUrl,
+            creds.token,
+            id,
+            getDeviceName(),
+          );
+          setCopyToast(res.transcript ? `Spoke: "${res.transcript.slice(0, 28)}"` : 'No speech detected');
+          setTimeout(() => setCopyToast(''), 2000);
+        }
+      } catch (err: any) {
+        setCopyToast(`Intercom error: ${String(err?.message || 'failed').slice(0, 36)}`);
+        setTimeout(() => setCopyToast(''), 2400);
+      } finally {
+        setIntercomBusy(false);
+      }
+      return;
+    }
+    try {
+      const perm = await Audio.requestPermissionsAsync();
+      if (!perm.granted) {
+        setCopyToast('Mic permission required');
+        setTimeout(() => setCopyToast(''), 2000);
+        return;
+      }
+      if (nativeCall.hasLiveIntercom) {
+        setIntercomBusy(true);
+        const id = deviceId || (await getOrCreateDeviceId());
+        await nativeCall.startLiveIntercom(creds.serverUrl, creds.token, id, getDeviceName());
+        setIntercomRec(true);
+        setCopyToast('LIVE on laptop speaker');
+        setTimeout(() => setCopyToast(''), 1800);
+        setIntercomBusy(false);
+      } else if (nativeCall.hasNativeIntercom) {
+        await nativeCall.startIntercomRecord();
+        setIntercomRec(true);
+      }
+    } catch (err: any) {
+      setIntercomRec(false);
+      setIntercomBusy(false);
+      setCopyToast(`Mic error: ${String(err?.message || 'failed').slice(0, 36)}`);
+      setTimeout(() => setCopyToast(''), 2400);
+    }
+  };
 
   useEffect(() => {
     (async () => {
@@ -202,6 +306,15 @@ function RootApp() {
       setOverview(ov);
     } catch (e: any) {
       await handleAuthError(e);
+    }
+  };
+
+  const refreshCallLogs = async (c: MobileCreds) => {
+    try {
+      const res = await mobileApi.callLogs(c);
+      setCallLogs(res.logs || []);
+    } catch {
+      // ignore transient error
     }
   };
 
@@ -300,6 +413,7 @@ function RootApp() {
             id: m.id,
             role: m.role === 'user' ? 'user' : 'bot',
             text: m.text,
+            created_at: m.created_at,
           })),
         );
       }
@@ -529,7 +643,8 @@ function RootApp() {
     if (!creds || !chatText.trim() || sending) return;
     const text = chatText.trim();
     setChatText('');
-    setMessages((prev) => [...prev, { id: String(Date.now()), role: 'user', text }]);
+    const nowIso = new Date().toISOString();
+    setMessages((prev) => [...prev, { id: String(Date.now()), role: 'user', text, created_at: nowIso }]);
     setSending(true);
     try {
       const res = await mobileApi.chat(creds, text);
@@ -656,6 +771,8 @@ function RootApp() {
     nativeCall.endCall();
     await stopPlaybackSafe();
     await stopRecordingSafe();
+    setTab('chat');
+    if (credsRef.current) refreshCallLogs(credsRef.current);
   };
 
   const startListeningTurn = async () => {
@@ -969,32 +1086,67 @@ function RootApp() {
     <SafeAreaView style={styles.root}>
       <StatusBar style="light" />
       <View style={styles.header}>
-        <View style={styles.rowCenter}>
+        <View style={[styles.rowCenter, { flexShrink: 1 }]}>
           <View style={[styles.dot, { backgroundColor: overview ? theme.ok : theme.err }]} />
           <Text style={styles.headerTitle}>Unleash</Text>
-          {overview?.device_locked ? (
-            <Text style={[styles.muted, { marginLeft: 8 }]}>Locked</Text>
-          ) : null}
         </View>
-        <View style={styles.rowCenter}>
-          <Pressable style={styles.btnSmall} onPress={openModelPicker}>
-            <Text style={styles.btnText}>
+        <View style={[styles.rowCenter, { flexShrink: 0 }]}>
+          {tab === 'chat' ? (
+            <Pressable
+              style={[styles.btnPrimarySmall, { marginRight: 6 }]}
+              onPress={() => setTab('call')}
+            >
+              <Text style={styles.btnPrimaryText}>Call</Text>
+            </Pressable>
+          ) : null}
+          <Pressable style={[styles.btnSmall, { maxWidth: 165 }]} onPress={openModelPicker}>
+            <Text style={styles.btnText} numberOfLines={1} ellipsizeMode="tail">
               {(overview?.active_model || 'Model').split(':')[0]} ▾
             </Text>
           </Pressable>
-          <Pressable
-            style={[styles.btnSmall, { marginLeft: 8 }]}
-            onPress={async () => {
-              Vibration.cancel();
-              Speech.stop();
-              await clearCreds();
-              setCreds(null);
-            }}
-          >
-            <Text style={styles.btnText}>Unpair</Text>
-          </Pressable>
         </View>
       </View>
+
+      {callActive && tab !== 'call' ? (
+        <Pressable
+          style={{
+            backgroundColor: '#0f291e',
+            borderBottomWidth: 1,
+            borderBottomColor: '#1f513b',
+            paddingHorizontal: 14,
+            paddingVertical: 8,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+          }}
+          onPress={() => setTab('call')}
+        >
+          <Text style={{ color: '#86efac', fontSize: 12, fontWeight: '600' }}>
+            ● Live Call · {formatCallDuration(callSeconds)} · Tap to return
+          </Text>
+          <Text style={{ color: '#86efac', fontSize: 12 }}>›</Text>
+        </Pressable>
+      ) : null}
+
+      {copyToast ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            top: 64,
+            alignSelf: 'center',
+            zIndex: 50,
+            backgroundColor: '#22242a',
+            borderWidth: 1,
+            borderColor: '#3f4450',
+            borderRadius: 16,
+            paddingHorizontal: 14,
+            paddingVertical: 6,
+          }}
+        >
+          <Text style={{ color: '#f4f4f5', fontSize: 12, fontWeight: '500' }}>{copyToast}</Text>
+        </View>
+      ) : null}
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
@@ -1032,19 +1184,65 @@ function RootApp() {
               </View>
             )}
             <FlatList
-              data={messages}
+              ref={chatListRef}
+              data={[...messages].reverse()}
+              inverted
               keyExtractor={(m) => m.id}
-              contentContainerStyle={{ gap: 8, paddingBottom: 12 }}
+              onScroll={(e) => {
+                const y = e.nativeEvent.contentOffset.y;
+                setShowJumpLatest(y > 220);
+              }}
+              scrollEventThrottle={60}
+              contentContainerStyle={{ gap: 8, paddingTop: 12, paddingBottom: 4 }}
               ListEmptyComponent={<Text style={styles.muted}>Send a command or question to your PC from anywhere.</Text>}
-              ListFooterComponent={sending ? <ThinkingDots /> : null}
-              renderItem={({ item }) => (
-                <View style={[styles.msg, item.role === 'user' ? styles.msgUser : styles.msgBot]}>
-                  <Text style={item.role === 'user' ? styles.msgUserText : styles.msgBotText}>
-                    {item.text}
-                  </Text>
-                </View>
-              )}
+              ListHeaderComponent={sending ? <ThinkingDots /> : null}
+              renderItem={({ item }) => {
+                const ts = formatMsgTime(item.created_at);
+                return (
+                  <Pressable
+                    onLongPress={() => handleCopyText(item.text)}
+                    style={[styles.msg, item.role === 'user' ? styles.msgUser : styles.msgBot]}
+                  >
+                    <Text style={item.role === 'user' ? styles.msgUserText : styles.msgBotText}>
+                      {item.text}
+                    </Text>
+                    {ts ? (
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          marginTop: 4,
+                          color: item.role === 'user' ? '#52525b' : '#71717a',
+                          alignSelf: item.role === 'user' ? 'flex-end' : 'flex-start',
+                        }}
+                      >
+                        {ts}
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                );
+              }}
             />
+            {showJumpLatest ? (
+              <Pressable
+                style={{
+                  position: 'absolute',
+                  right: 16,
+                  bottom: 68,
+                  backgroundColor: '#22242a',
+                  borderWidth: 1,
+                  borderColor: '#3f4450',
+                  borderRadius: 18,
+                  paddingHorizontal: 12,
+                  paddingVertical: 6,
+                }}
+                onPress={() => {
+                  chatListRef.current?.scrollToOffset({ offset: 0, animated: true });
+                  setShowJumpLatest(false);
+                }}
+              >
+                <Text style={{ color: '#f4f4f5', fontSize: 12, fontWeight: '600' }}>↓ Latest</Text>
+              </Pressable>
+            ) : null}
             <View style={styles.chatRow}>
               {messages.length > 0 && (
                 <Pressable
@@ -1087,15 +1285,14 @@ function RootApp() {
 
         {tab === 'call' && (
           <View style={[styles.pane, { alignItems: 'center', justifyContent: 'space-between', paddingVertical: 18 }]}>
-            <View style={{ alignItems: 'center', gap: 6 }}>
-              <Pressable style={styles.btnSmall} onPress={openModelPicker}>
-                <Text style={styles.muted}>
-                  {overview?.active_model || 'Select model'} ▾
-                </Text>
+            <View style={[styles.rowBetween, { width: '100%' }]}>
+              <Pressable style={styles.btnSmall} onPress={() => setTab('chat')}>
+                <Text style={styles.btnText}>← Chat</Text>
               </Pressable>
               <Text style={[styles.muted, { fontSize: 13 }]}>
                 {callActive ? `${formatCallDuration(callSeconds)} · ${speakerOn ? 'Speaker' : 'Earpiece'}` : 'Ready to call'}
               </Text>
+              <View style={{ width: 62 }} />
             </View>
 
             <View style={{ alignItems: 'center', gap: 16, width: '100%' }}>
@@ -1441,6 +1638,94 @@ function RootApp() {
             </View>
 
             <View style={styles.card}>
+              <Text style={styles.cardTitle}>Laptop Speaker (Intercom)</Text>
+              <Text style={[styles.muted, { marginTop: 2, marginBottom: 8 }]}>
+                Speak or type here — plays straight out of your laptop speakers.
+              </Text>
+              <View style={styles.rowCenter}>
+                <TextInput
+                  style={[styles.input, { flex: 1, marginRight: 8 }]}
+                  value={intercomText}
+                  onChangeText={setIntercomText}
+                  placeholder="Say something on laptop…"
+                  placeholderTextColor={theme.muted}
+                  onSubmitEditing={handleIntercomSendText}
+                />
+                <Pressable
+                  style={[styles.btnSmall, intercomRec && { borderColor: theme.err }]}
+                  onPress={handleIntercomVoiceToggle}
+                  disabled={intercomBusy}
+                >
+                  <Text style={{ color: intercomRec ? '#fca5a5' : theme.text, fontSize: 12 }}>
+                    {intercomRec ? '● Stop Live' : 'Live Mic'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.btnPrimarySmall, { marginLeft: 6 }]}
+                  onPress={handleIntercomSendText}
+                  disabled={intercomBusy}
+                >
+                  <Text style={styles.btnPrimaryText}>{intercomBusy ? '…' : 'Speak'}</Text>
+                </Pressable>
+              </View>
+            </View>
+
+            <View style={styles.card}>
+              <View style={styles.rowBetween}>
+                <Text style={styles.cardTitle}>Call Logs ({callLogs.length})</Text>
+                <View style={styles.rowCenter}>
+                  <Pressable style={styles.btnSmall} onPress={() => refreshCallLogs(creds)}>
+                    <Text style={styles.btnText}>Refresh</Text>
+                  </Pressable>
+                  {callLogs.length > 0 ? (
+                    <Pressable
+                      style={[styles.btnSmall, styles.btnDanger, { marginLeft: 8 }]}
+                      onPress={() =>
+                        Alert.alert('Clear Call Logs', 'Delete all saved call transcripts?', [
+                          { text: 'Cancel', style: 'cancel' },
+                          {
+                            text: 'Clear All',
+                            style: 'destructive',
+                            onPress: async () => {
+                              try {
+                                await mobileApi.clearCallLogs(creds);
+                                setCallLogs([]);
+                              } catch { /* ignore */ }
+                            },
+                          },
+                        ])
+                      }
+                    >
+                      <Text style={{ color: '#fca5a5', fontSize: 12 }}>Clear</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+              {callLogs.length === 0 ? (
+                <Text style={[styles.muted, { marginTop: 6 }]}>No recorded call logs yet.</Text>
+              ) : (
+                callLogs.slice(0, 15).map((log) => (
+                  <Pressable
+                    key={log.id}
+                    style={[styles.listItem, styles.rowBetween]}
+                    onPress={() => setSelectedCallLog(log)}
+                  >
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={styles.bodyText} numberOfLines={1}>
+                        {log.preview || 'Voice call'}
+                      </Text>
+                      <Text style={[styles.muted, { fontSize: 11, marginTop: 2 }]}>
+                        {log.started_at ? log.started_at.slice(0, 16).replace('T', ' ') : ''} · {formatCallDuration(log.duration_sec || 0)} · {log.msg_count} msgs
+                        {log.model ? ` · ${log.model.split(':')[0]}` : ''}
+                      </Text>
+                    </View>
+                    <Text style={styles.muted}>›</Text>
+                  </Pressable>
+                ))
+              )}
+            </View>
+
+            <View style={styles.card}>
               <View style={styles.rowBetween}>
                 <View>
                   <Text style={styles.cardTitle}>App Updates</Text>
@@ -1470,21 +1755,50 @@ function RootApp() {
                 <Text style={[styles.muted, { marginTop: 6 }]}>You are up to date.</Text>
               ) : null}
             </View>
+
+            <View style={styles.card}>
+              <View style={styles.rowBetween}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.cardTitle}>Pairing</Text>
+                  <Text style={styles.muted}>Disconnect this phone from your laptop</Text>
+                </View>
+                <Pressable
+                  style={[styles.btnSmall, styles.btnDanger]}
+                  onPress={() =>
+                    Alert.alert('Unpair Phone', 'Disconnect this phone from your laptop?', [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Unpair',
+                        style: 'destructive',
+                        onPress: async () => {
+                          Vibration.cancel();
+                          Speech.stop();
+                          await clearCreds();
+                          setCreds(null);
+                        },
+                      },
+                    ])
+                  }
+                >
+                  <Text style={{ color: '#fca5a5', fontSize: 12 }}>Unpair</Text>
+                </Pressable>
+              </View>
+            </View>
           </ScrollView>
         )}
       </KeyboardAvoidingView>
 
       <View style={styles.nav}>
-        {(['chat', 'call', 'lab', 'laptop'] as Tab[]).map((t) => (
+        {(['chat', 'laptop'] as Tab[]).map((t) => (
           <Pressable
             key={t}
             style={styles.navBtn}
             onPress={() => {
               setTab(t);
-              if (t === 'lab') refreshLab(creds);
               if (t === 'laptop') {
                 refreshOverview(creds);
                 refreshTasks(creds);
+                refreshCallLogs(creds);
               }
             }}
           >
@@ -1492,12 +1806,90 @@ function RootApp() {
               <Text style={[styles.navText, tab === t && { color: theme.text, fontWeight: '600' }]}>
                 {t.charAt(0).toUpperCase() + t.slice(1)}
               </Text>
-              {t === 'lab' && pendingCount > 0 ? <View style={styles.badge} /> : null}
               {t === 'chat' && pendingAlerts.length > 0 ? <View style={styles.badge} /> : null}
             </View>
           </Pressable>
         ))}
       </View>
+
+      {/* Call Log Transcript Modal */}
+      <Modal
+        visible={!!selectedCallLog}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSelectedCallLog(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={[styles.rowBetween, { marginBottom: 10 }]}>
+              <View style={{ flex: 1, paddingRight: 8 }}>
+                <Text style={styles.cardTitle}>Call Transcript</Text>
+                {selectedCallLog ? (
+                  <Text style={[styles.muted, { fontSize: 11 }]}>
+                    {selectedCallLog.started_at?.slice(0, 16).replace('T', ' ')} · {formatCallDuration(selectedCallLog.duration_sec || 0)}
+                    {selectedCallLog.model ? ` · ${selectedCallLog.model.split(':')[0]}` : ''}
+                  </Text>
+                ) : null}
+              </View>
+              <Pressable style={styles.btnSmall} onPress={() => setSelectedCallLog(null)}>
+                <Text style={styles.btnText}>Close</Text>
+              </Pressable>
+            </View>
+            <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ gap: 8 }}>
+              {(selectedCallLog?.messages || []).map((m, i) => {
+                const ts = formatMsgTime(m.created_at);
+                return (
+                  <Pressable
+                    key={`${selectedCallLog?.id}_${i}`}
+                    onLongPress={() => handleCopyText(m.text)}
+                    style={[styles.msg, m.role === 'user' ? styles.msgUser : styles.msgBot]}
+                  >
+                    <Text style={m.role === 'user' ? styles.msgUserText : styles.msgBotText}>
+                      {m.text}
+                    </Text>
+                    {ts ? (
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          marginTop: 4,
+                          color: m.role === 'user' ? '#52525b' : '#71717a',
+                          alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
+                        }}
+                      >
+                        {ts}
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+            {selectedCallLog ? (
+              <Pressable
+                style={[styles.btnSmall, styles.btnDanger, { marginTop: 12, alignSelf: 'flex-end' }]}
+                onPress={() => {
+                  const target = selectedCallLog;
+                  Alert.alert('Delete Call Log', 'Delete this call transcript?', [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: 'Delete',
+                      style: 'destructive',
+                      onPress: async () => {
+                        try {
+                          await mobileApi.deleteCallLog(creds, target.id);
+                          setCallLogs((prev) => prev.filter((x) => x.id !== target.id));
+                          setSelectedCallLog(null);
+                        } catch { /* ignore */ }
+                      },
+                    },
+                  ]);
+                }}
+              >
+                <Text style={{ color: '#fca5a5', fontSize: 12 }}>Delete Log</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
 
       {/* Model Picker Modal */}
       <Modal

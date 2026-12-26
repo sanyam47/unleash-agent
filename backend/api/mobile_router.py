@@ -43,12 +43,14 @@ _DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 MOBILE_AUTH_PATH = _DATA_DIR / "mobile_auth.json"
 MOBILE_EVENTS_PATH = _DATA_DIR / "mobile_events.json"
 MOBILE_CHAT_HISTORY_PATH = _DATA_DIR / "mobile_chat_history.json"
+MOBILE_CALL_LOGS_PATH = _DATA_DIR / "mobile_call_logs.json"
 FIREBASE_SA_PATH = _DATA_DIR / "firebase_service_account.json"
 CALL_METRICS_PATH = _DATA_DIR / "call_metrics.jsonl"
 SECURITY_AUDIT_PATH = _DATA_DIR / "security_audit.jsonl"
 CRASH_REPORTS_PATH = _DATA_DIR / "mobile_crash_reports.jsonl"
 
 _LOG_LOCK = threading.RLock()
+_CALL_LOGS_LOCK = threading.RLock()
 
 _FCM_LOCK = threading.RLock()
 _FCM_CRED_CACHE: Dict[str, Any] = {"creds": None, "project_id": None, "mtime": 0.0}
@@ -423,11 +425,13 @@ def _detect_network_info(force: bool = False) -> Dict[str, Any]:
     tailscale_ip: Optional[str] = None
     tailscale_dns: Optional[str] = None
 
+    import os as _os
+    _no_win = subprocess.CREATE_NO_WINDOW if _os.name == "nt" else 0
     ts_bin = _find_tailscale_bin()
     if ts_bin:
         tailscale_installed = True
         try:
-            r = subprocess.run([ts_bin, "ip", "-4"], capture_output=True, text=True, timeout=3)
+            r = subprocess.run([ts_bin, "ip", "-4"], capture_output=True, text=True, timeout=3, creationflags=_no_win)
             if r.returncode == 0:
                 first_ip = (r.stdout or "").strip().splitlines()[0].strip() if (r.stdout or "").strip() else ""
                 if first_ip and _is_tailscale_ip(first_ip):
@@ -437,7 +441,7 @@ def _detect_network_info(force: bool = False) -> Dict[str, Any]:
             pass
         if tailscale_active:
             try:
-                rs = subprocess.run([ts_bin, "status", "--json"], capture_output=True, text=True, timeout=3)
+                rs = subprocess.run([ts_bin, "status", "--json"], capture_output=True, text=True, timeout=3, creationflags=_no_win)
                 if rs.returncode == 0 and rs.stdout:
                     st = json.loads(rs.stdout)
                     dns_name = str(((st.get("Self") or {}).get("DNSName")) or "").strip().rstrip(".")
@@ -452,7 +456,7 @@ def _detect_network_info(force: bool = False) -> Dict[str, Any]:
     tailscale_serve_active = False
     if ts_bin and tailscale_active:
         try:
-            rsv = subprocess.run([ts_bin, "serve", "status"], capture_output=True, text=True, timeout=3)
+            rsv = subprocess.run([ts_bin, "serve", "status"], capture_output=True, text=True, timeout=3, creationflags=_no_win)
             if rsv.returncode == 0 and "8001" in (rsv.stdout or ""):
                 tailscale_serve_active = True
         except Exception:
@@ -647,20 +651,30 @@ def _get_pc_idle_seconds() -> Optional[float]:
         return None
 
 
+def _normalize_alert_key(alert_key: Optional[str]) -> str:
+    raw = str(alert_key or "").strip().lower()
+    if not raw:
+        return ""
+    cleaned = "".join(ch if (ch.isalnum() or ch in ("_", "-", ":")) else "_" for ch in raw)
+    return cleaned.strip("_")[:64]
+
+
 def should_escalate_to_call(
     urgency: str = "normal",
     force: bool = False,
     now_hour: Optional[int] = None,
     now_ts: Optional[float] = None,
     pc_idle_sec: Optional[float] = None,
+    alert_key: Optional[str] = None,
 ) -> tuple:
     """
     Decides whether a proactive alert should ring the user's phone as a Call
     versus arriving as a quiet message. Enforces:
       - calls_enabled toggle
+      - already-in-call guard (never rings you while you're already talking on a call!)
       - active-at-PC guard (doesn't ring your phone while you're using your laptop!)
       - quiet hours (supports overnight ranges like 23 -> 7; bypassed by 'critical')
-      - anti-spam cooldown (30 min for 'high', short 5 min safety gap for 'critical')
+      - per-key anti-spam cooldown (different warnings call immediately; same warning waits 30m / 5m for critical)
     """
     if force:
         return True, "forced"
@@ -670,6 +684,10 @@ def should_escalate_to_call(
     auth = _load_or_create_token(rotate=False)
     if not bool(auth.get("calls_enabled", True)):
         return False, "calls_disabled"
+
+    # Never ring the phone again while you're already live on a call with Unleash
+    if is_mobile_call_active():
+        return False, "already_in_call"
 
     # If user is actively working on the PC (<120s idle), keep it on the laptop HUD instead of ringing phone
     idle = _get_pc_idle_seconds() if pc_idle_sec is None else float(pc_idle_sec)
@@ -684,7 +702,12 @@ def should_escalate_to_call(
     base_cooldown = max(0, int(auth.get("call_cooldown_sec", 1800)))
     effective_cooldown = min(base_cooldown, 300) if norm_u == "critical" else base_cooldown
     cur_ts = time.time() if now_ts is None else float(now_ts)
-    last_ts = float(auth.get("last_call_ts") or 0.0)
+    norm_key = _normalize_alert_key(alert_key)
+    if norm_key:
+        by_key = auth.get("last_call_ts_by_key")
+        last_ts = float((by_key or {}).get(norm_key) or 0.0) if isinstance(by_key, dict) else 0.0
+    else:
+        last_ts = float(auth.get("last_call_ts") or 0.0)
     if effective_cooldown > 0 and last_ts > 0.0 and (cur_ts - last_ts) < effective_cooldown:
         return False, "cooldown"
     return True, "urgent_allowed"
@@ -696,6 +719,7 @@ def enqueue_mobile_event(
     body: str,
     priority: str = "normal",
     send_push: bool = True,
+    alert_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Queues a proactive message or incoming call event for the paired Android phone."""
     norm_kind = "call" if str(kind).strip().lower() == "call" else "message"
@@ -704,12 +728,14 @@ def enqueue_mobile_event(
         norm_prio = "normal"
 
     now_ts = time.time()
+    norm_key = _normalize_alert_key(alert_key or title)
     event = {
         "id": f"evt_{int(now_ts * 1000)}_{secrets.token_hex(3)}",
         "kind": norm_kind,
         "title": str(title or ("Unleash Call" if norm_kind == "call" else "Unleash"))[:120],
         "body": str(body or "")[:1000],
         "priority": "high" if norm_kind == "call" else norm_prio,
+        "alert_key": norm_key or None,
         "created_at": _utc_iso(),
         "ts": now_ts,
         "acked": False,
@@ -729,6 +755,16 @@ def enqueue_mobile_event(
         with _AUTH_LOCK:
             auth = _load_or_create_token(rotate=False)
             auth["last_call_ts"] = now_ts
+            if norm_key:
+                by_key = auth.get("last_call_ts_by_key")
+                if not isinstance(by_key, dict):
+                    by_key = {}
+                by_key[norm_key] = now_ts
+                # Keep bounded (last 50 distinct alert keys)
+                if len(by_key) > 50:
+                    oldest_k = min(by_key, key=lambda k: float(by_key.get(k) or 0.0))
+                    by_key.pop(oldest_k, None)
+                auth["last_call_ts_by_key"] = by_key
             _save_auth_data(auth)
 
     if send_push:
@@ -1021,6 +1057,68 @@ def _load_chat_history_unlocked() -> List[Dict[str, Any]]:
         return data if isinstance(data, list) else []
     except Exception:
         return []
+
+
+def _load_call_logs_unlocked() -> List[Dict[str, Any]]:
+    if not MOBILE_CALL_LOGS_PATH.exists():
+        return []
+    try:
+        raw = json.loads(MOBILE_CALL_LOGS_PATH.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, list) else []
+    except Exception:
+        return []
+
+
+def _save_call_logs_unlocked(logs: List[Dict[str, Any]]) -> None:
+    MOBILE_CALL_LOGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    MOBILE_CALL_LOGS_PATH.write_text(json.dumps(logs[-100:], indent=2), encoding="utf-8")
+
+
+def _record_call_log_turn(call_id: str, model: str, user_text: str, bot_text: str, started_ts: float) -> None:
+    """Creates or appends a spoken turn into a grouped call log session."""
+    if not call_id or (not user_text and not bot_text):
+        return
+    now_iso = _utc_iso()
+    now_ts = time.time()
+    with _CALL_LOGS_LOCK:
+        logs = _load_call_logs_unlocked()
+        entry = next((x for x in logs if x.get("id") == call_id), None)
+        if entry is None:
+            entry = {
+                "id": call_id,
+                "started_at": now_iso,
+                "started_ts": started_ts,
+                "ended_at": now_iso,
+                "duration_sec": max(1, int(now_ts - started_ts)),
+                "model": str(model or ""),
+                "messages": [],
+            }
+            logs.append(entry)
+        else:
+            entry["ended_at"] = now_iso
+            entry["duration_sec"] = max(1, int(now_ts - float(entry.get("started_ts") or started_ts)))
+            if model:
+                entry["model"] = str(model)
+        msgs = entry.setdefault("messages", [])
+        if user_text:
+            msgs.append({"role": "user", "text": user_text[:2000], "created_at": now_iso})
+        if bot_text:
+            msgs.append({"role": "bot", "text": bot_text[:2000], "created_at": now_iso})
+        _save_call_logs_unlocked(logs)
+
+
+def _finalize_call_log(call_id: str, started_ts: float) -> None:
+    if not call_id:
+        return
+    now_iso = _utc_iso()
+    now_ts = time.time()
+    with _CALL_LOGS_LOCK:
+        logs = _load_call_logs_unlocked()
+        entry = next((x for x in logs if x.get("id") == call_id), None)
+        if entry is not None:
+            entry["ended_at"] = now_iso
+            entry["duration_sec"] = max(1, int(now_ts - float(entry.get("started_ts") or started_ts)))
+            _save_call_logs_unlocked(logs)
 
 
 def _append_chat_messages(entries: List[Dict[str, Any]]) -> None:
@@ -1385,6 +1483,7 @@ async def mobile_voice_audio_stream_endpoint(audio: UploadFile = File(...)):
                 {"id": f"m_{int(time.time()*1000)}_u", "role": "user", "text": transcript, "model": model, "created_at": now_iso},
                 {"id": f"m_{int(time.time()*1000)}_b", "role": "bot", "text": reply_txt, "model": model, "created_at": _utc_iso()},
             ])
+            _record_call_log_turn(ws_call_id, model, transcript, reply_txt, ws_started_ts)
             total_ms = round((time.perf_counter() - t_total) * 1000.0, 1)
             print(f"[MobileCallStream] FAST stt={stt_ms}ms tts={tts_ms}ms ttfa={ttfa_ms}ms total={total_ms}ms | '{transcript[:60]}'")
             yield json.dumps({
@@ -1592,6 +1691,8 @@ async def mobile_ws_call_endpoint(websocket: WebSocket) -> None:
     loop = asyncio.get_running_loop()
     pcm_buf = bytearray()
     turn_counter = 0
+    ws_call_id = f"call_{int(time.time() * 1000)}_{secrets.token_hex(3)}"
+    ws_started_ts = time.time()
     active_cancel: Optional[threading.Event] = None
     max_pcm_bytes = 16000 * 2 * 25  # 25 seconds max per turn (~800 KB)
 
@@ -1671,6 +1772,7 @@ async def mobile_ws_call_endpoint(websocket: WebSocket) -> None:
                 {"id": f"m_{int(time.time()*1000)}_u", "role": "user", "text": transcript, "model": model, "created_at": now_iso},
                 {"id": f"m_{int(time.time()*1000)}_b", "role": "bot", "text": reply_txt, "model": model, "created_at": _utc_iso()},
             ])
+            _record_call_log_turn(ws_call_id, model, transcript, reply_txt, ws_started_ts)
             total_ms = round((time.perf_counter() - t_total) * 1000.0, 1)
             print(f"[MobileCallWS] FAST stt={stt_ms}ms tts={tts_ms}ms ttfa={ttfa_ms}ms total={total_ms}ms | '{transcript[:60]}'")
             asyncio.run_coroutine_threadsafe(
@@ -1751,6 +1853,7 @@ async def mobile_ws_call_endpoint(websocket: WebSocket) -> None:
                 {"id": f"m_{int(time.time()*1000)}_u", "role": "user", "text": transcript, "model": model, "created_at": now_iso},
                 {"id": f"m_{int(time.time()*1000)}_b", "role": "bot", "text": reply_txt, "model": model, "created_at": _utc_iso()},
             ])
+            _record_call_log_turn(ws_call_id, model, transcript, reply_txt, ws_started_ts)
 
         total_ms = round((time.perf_counter() - t_total) * 1000.0, 1)
         ttfa_ms = emitted["ttfa_ms"] or total_ms
@@ -1824,6 +1927,195 @@ async def mobile_ws_call_endpoint(websocket: WebSocket) -> None:
     finally:
         if active_cancel is not None:
             active_cancel.set()
+        _finalize_call_log(ws_call_id, ws_started_ts)
+
+
+class IntercomRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=600)
+
+
+def _play_wav_bytes_on_laptop(wav_bytes: bytes) -> bool:
+    """Plays Piper WAV bytes directly out of the laptop speakers (Windows winsound, zero disk I/O)."""
+    if not wav_bytes or len(wav_bytes) < 128:
+        return False
+    try:
+        import os
+        if os.name == "nt":
+            import winsound
+            winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+@router.websocket("/ws/intercom")
+async def mobile_ws_intercom_endpoint(websocket: WebSocket) -> None:
+    """
+    Real-time live walkie-talkie / Intercom WebSocket:
+    Streams raw 16 kHz mono int16 PCM from the phone mic straight out of the
+    laptop speakers in real time (~100ms latency, your real voice — zero Whisper/Piper).
+    """
+    if not _authenticate_websocket(websocket):
+        await websocket.close(code=4401)
+        return
+
+    await websocket.accept()
+    pa = None
+    stream = None
+    try:
+        import pyaudio
+        pa = pyaudio.PyAudio()
+        stream = pa.open(
+            format=pyaudio.paInt16,
+            channels=1,
+            rate=16000,
+            output=True,
+            frames_per_buffer=1600,
+        )
+    except Exception as exc:
+        try:
+            await websocket.send_text(json.dumps({"type": "error", "detail": f"Laptop speaker unavailable: {exc}"}))
+        except Exception:
+            pass
+        if stream is not None:
+            try: stream.close()
+            except Exception: pass
+        if pa is not None:
+            try: pa.terminate()
+            except Exception: pass
+        await websocket.close(code=1011)
+        return
+
+    print("[MobileIntercomWS] Live intercom started -> laptop speakers")
+    try:
+        await websocket.send_text(json.dumps({"type": "ready", "sample_rate": 16000, "format": "pcm16_mono"}))
+        while True:
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            b_data = msg.get("bytes")
+            if b_data:
+                try:
+                    stream.write(b_data)
+                except Exception:
+                    break
+                continue
+            t_data = msg.get("text")
+            if t_data:
+                try:
+                    ev = json.loads(t_data)
+                    if ev.get("type") == "stop":
+                        break
+                    if ev.get("type") == "ping":
+                        await websocket.send_text(json.dumps({"type": "pong"}))
+                except Exception:
+                    continue
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        print("[MobileIntercomWS] Live intercom stopped")
+        if stream is not None:
+            try:
+                stream.stop_stream()
+                stream.close()
+            except Exception:
+                pass
+        if pa is not None:
+            try:
+                pa.terminate()
+            except Exception:
+                pass
+
+
+@router.post("/intercom", dependencies=[Depends(require_mobile_auth)])
+def mobile_intercom_text_endpoint(req: IntercomRequest) -> Dict[str, Any]:
+    """Speaks text from the phone directly out of the laptop's speakers via pre-warmed Piper."""
+    clean = req.text.strip()
+    if not clean:
+        raise HTTPException(status_code=400, detail="Text is empty.")
+    from backend.core.voice_pilot import synthesize_piper_wav_bytes
+    wav_bytes = synthesize_piper_wav_bytes(clean)
+    if not wav_bytes:
+        raise HTTPException(status_code=503, detail="Piper voice is not available on laptop.")
+    threading.Thread(target=_play_wav_bytes_on_laptop, args=(wav_bytes,), daemon=True, name="MobileIntercomPlay").start()
+    return {"status": "success", "spoken": True, "text": clean}
+
+
+@router.post("/intercom-audio", dependencies=[Depends(require_mobile_auth)])
+async def mobile_intercom_audio_endpoint(audio: UploadFile = File(...)) -> Dict[str, Any]:
+    """Transcribes a quick phone voice clip via Whisper and plays it out of the laptop speakers."""
+    import os
+    import tempfile
+    raw = await audio.read()
+    if not raw:
+        return {"status": "empty", "transcript": ""}
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Audio clip too large.")
+    suffix = Path(audio.filename or "intercom.m4a").suffix.lower() or ".m4a"
+    tmp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tf:
+            tf.write(raw)
+            tmp_path = tf.name
+        transcript = _transcribe_audio_file_local(tmp_path)
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+    if not transcript:
+        return {"status": "empty", "transcript": ""}
+    from backend.core.voice_pilot import synthesize_piper_wav_bytes
+    wav_bytes = synthesize_piper_wav_bytes(transcript)
+    if wav_bytes:
+        threading.Thread(target=_play_wav_bytes_on_laptop, args=(wav_bytes,), daemon=True, name="MobileIntercomPlay").start()
+    return {"status": "success", "spoken": bool(wav_bytes), "transcript": transcript}
+
+
+@router.get("/call-logs", dependencies=[Depends(require_mobile_auth)])
+def get_call_logs_endpoint(limit: int = Query(default=50, ge=1, le=100)) -> Dict[str, Any]:
+    """Returns grouped 1:1 call session transcripts (newest first)."""
+    with _CALL_LOGS_LOCK:
+        logs = _load_call_logs_unlocked()
+    items = []
+    for entry in reversed(logs[-limit:]):
+        msgs = entry.get("messages") or []
+        preview = ""
+        if msgs:
+            preview = str(msgs[0].get("text") or "")[:90]
+        items.append({
+            "id": entry.get("id"),
+            "started_at": entry.get("started_at"),
+            "ended_at": entry.get("ended_at"),
+            "duration_sec": int(entry.get("duration_sec") or 0),
+            "model": entry.get("model") or "",
+            "msg_count": len(msgs),
+            "preview": preview,
+            "messages": msgs,
+        })
+    return {"status": "success", "logs": items}
+
+
+@router.delete("/call-logs/{log_id}", dependencies=[Depends(require_mobile_auth)])
+def delete_call_log_endpoint(log_id: str) -> Dict[str, Any]:
+    with _CALL_LOGS_LOCK:
+        logs = _load_call_logs_unlocked()
+        kept = [x for x in logs if x.get("id") != log_id]
+        if len(kept) == len(logs):
+            raise HTTPException(status_code=404, detail="Call log not found.")
+        _save_call_logs_unlocked(kept)
+    return {"status": "success", "deleted": log_id}
+
+
+@router.delete("/call-logs", dependencies=[Depends(require_mobile_auth)])
+def clear_call_logs_endpoint() -> Dict[str, Any]:
+    with _CALL_LOGS_LOCK:
+        _save_call_logs_unlocked([])
+    return {"status": "success", "cleared": True}
 
 
 class CrashReportRequest(BaseModel):

@@ -198,6 +198,7 @@ def test_mobile_pwa_and_auth() -> None:
                 json={"calls_enabled": True, "call_cooldown_sec": 1800, "quiet_hours_enabled": True, "quiet_start_hour": 23, "quiet_end_hour": 7},
             )
             assert cp.status_code == 200 and cp.json()["quiet_hours_enabled"] is True
+            mr.mark_mobile_call_active(False)
             assert mr.should_escalate_to_call("normal", now_hour=14, pc_idle_sec=600)[0] is False
             assert mr.should_escalate_to_call("critical", now_hour=14, pc_idle_sec=10, now_ts=9999999999.0) == (False, "user_active_on_pc")
             assert mr.should_escalate_to_call("high", now_hour=2, pc_idle_sec=600)[0] is False  # quiet hours blocks high

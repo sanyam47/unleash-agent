@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { nativeCall } from './nativeCall';
 
 const KEY_URL = 'unleash_server_url';
 const KEY_TOKEN = 'unleash_pairing_token';
@@ -54,6 +55,17 @@ export interface ChatHistoryItem {
   text: string;
   model?: string;
   created_at?: string;
+}
+
+export interface CallLogEntry {
+  id: string;
+  started_at: string;
+  ended_at: string;
+  duration_sec: number;
+  model: string;
+  msg_count: number;
+  preview: string;
+  messages: Array<{ role: 'user' | 'bot'; text: string; created_at?: string }>;
 }
 
 export interface ProposalItem {
@@ -131,7 +143,7 @@ export interface VoiceAudioResponse {
   tts_audio_b64?: string | null;
 }
 
-export const APP_VERSION = '2.6.0';
+export const APP_VERSION = '2.9.0';
 
 let cachedDeviceId: string | null = null;
 
@@ -142,6 +154,13 @@ function generateDeviceId(): string {
 
 export async function getOrCreateDeviceId(): Promise<string> {
   if (cachedDeviceId) return cachedDeviceId;
+  // Prefer hardware+signing-key scoped ANDROID_ID so reinstalls/data clears keep the same lock
+  const stableId = await nativeCall.getStableDeviceId();
+  if (stableId && stableId.length >= 8) {
+    try { await SecureStore.setItemAsync(KEY_DEVICE_ID, stableId); } catch { /* ignore */ }
+    cachedDeviceId = stableId;
+    return stableId;
+  }
   const existing = (await SecureStore.getItemAsync(KEY_DEVICE_ID)) || '';
   if (existing.length >= 8) {
     cachedDeviceId = existing;
@@ -213,7 +232,11 @@ async function req<T>(creds: MobileCreds, path: string, init?: RequestInit): Pro
   }
   if (resp.status === 403) {
     const body = await resp.json().catch(() => ({} as { detail?: string }));
-    throw new Error(body?.detail || 'DEVICE_LOCKED');
+    const rawDetail = String(body?.detail || '').trim();
+    if (rawDetail.toLowerCase().includes('another phone') || rawDetail.toLowerCase().includes('device locked')) {
+      throw new Error('This laptop is locked to another phone. Open Unleash Settings on your laptop and click Revoke & Rotate to pair this phone.');
+    }
+    throw new Error(rawDetail || 'DEVICE_LOCKED');
   }
   if (resp.status === 429) {
     throw new Error('RATE_LIMITED');
@@ -254,6 +277,38 @@ export const mobileApi = {
     req<{ status: string; cleared: boolean }>(c, '/api/mobile/chat/history', {
       method: 'DELETE',
     }),
+  callLogs: (c: MobileCreds) =>
+    req<{ status: string; logs: CallLogEntry[] }>(c, '/api/mobile/call-logs?limit=50'),
+  deleteCallLog: (c: MobileCreds, logId: string) =>
+    req<{ status: string; deleted: string }>(c, `/api/mobile/call-logs/${encodeURIComponent(logId)}`, {
+      method: 'DELETE',
+    }),
+  clearCallLogs: (c: MobileCreds) =>
+    req<{ status: string; cleared: boolean }>(c, '/api/mobile/call-logs', {
+      method: 'DELETE',
+    }),
+  sendIntercomText: (c: MobileCreds, text: string) =>
+    req<{ status: string; spoken: boolean; text: string }>(c, '/api/mobile/intercom', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+  sendIntercomAudio: async (c: MobileCreds, fileUri: string): Promise<{ status: string; spoken: boolean; transcript: string }> => {
+    const base = c.serverUrl.trim().replace(/\/+$/, '');
+    const deviceId = await getOrCreateDeviceId();
+    const form = new FormData();
+    form.append('audio', { uri: fileUri, name: 'intercom.m4a', type: 'audio/m4a' } as any);
+    const resp = await fetch(`${base}/api/mobile/intercom-audio`, {
+      method: 'POST',
+      headers: {
+        'X-Unleash-Token': c.token,
+        'X-Unleash-Device-Id': deviceId,
+        'X-Unleash-Device-Name': getDeviceName(),
+      },
+      body: form,
+    });
+    if (!resp.ok) throw new Error(`HTTP_${resp.status}`);
+    return resp.json();
+  },
   ttsClipUrl: (c: MobileCreds, clipId: string, deviceId: string) =>
     `${c.serverUrl.trim().replace(/\/+$/, '')}/api/mobile/tts/${encodeURIComponent(clipId)}?token=${encodeURIComponent(c.token)}&device_id=${encodeURIComponent(deviceId)}`,
   voiceTurn: (c: MobileCreds, message: string) =>

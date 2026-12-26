@@ -542,6 +542,8 @@ class UnleashCallService : Service() {
           "transcript" -> {
             val tid = ev.optInt("turn_id", 0)
             activeTurnId.set(tid)
+            // Always clear stale interrupt flag when a fresh turn transcript arrives
+            interruptRequested = false
             val tr = ev.optString("transcript", "").trim()
             curTranscriptRef.set(tr)
             synchronized(replyAcc) { replyAcc.setLength(0) }
@@ -563,7 +565,7 @@ class UnleashCallService : Service() {
             val b64 = if (!ev.isNull("tts_audio_b64")) ev.optString("tts_audio_b64", "") else ""
             val clipId = if (!ev.isNull("tts_clip_id")) ev.optString("tts_clip_id", "") else ""
             val wavFile = File(cacheDir, "unleash_ws_${tid}_$idx.wav")
-            if (!interruptRequested && writeReplyWav(baseUrl, token, deviceId, b64, clipId, wavFile)) {
+            if (writeReplyWav(baseUrl, token, deviceId, b64, clipId, wavFile)) {
               playQueue.offer(Pair(tid, wavFile))
             }
           }
@@ -717,20 +719,26 @@ class UnleashCallService : Service() {
         val dynamicSilenceCutoff = (500.0 + ((noiseFloor - 280.0).coerceAtLeast(0.0) / 1000.0) * 250.0)
           .coerceIn(500.0, 750.0)
           .toLong()
-        val inEchoGuard = isPlayingAudio.get() || (System.currentTimeMillis() - lastPlaybackEndMs.get()) < 220L
+        val inEchoGuard = isPlayingAudio.get() || awaitReply.get() || (System.currentTimeMillis() - lastPlaybackEndMs.get()) < 220L
 
         if (!speaking) {
           if (inEchoGuard) {
-            // Higher barge-in threshold + 200ms confirmation window while Unleash speaks
-            val bargeThreshold = maxOf(speechThreshold * 1.9, 2200.0)
+            // Speakerphone-safe barge-in: higher threshold + longer confirm window when speaker is on
+            // so Unleash's own voice never cuts itself off mid-sentence.
+            val bargeThreshold = if (speakerOn) {
+              maxOf(speechThreshold * 3.0, 4200.0)
+            } else {
+              maxOf(speechThreshold * 2.0, 2400.0)
+            }
+            val bargeFramesNeeded = if (speakerOn) 4 else 3
             if (rms > bargeThreshold) {
               bargeStreak += 1
               bargeFrames.add(frameCopy)
-              if (bargeStreak >= 2) {
-                // Confirmed barge-in! Cut TTS immediately & start new turn with captured speech
+              if (bargeStreak >= bargeFramesNeeded) {
+                // Confirmed barge-in! Cut current TTS immediately & start new turn (don't leave interruptRequested stuck!)
                 activeTurnId.incrementAndGet()
                 stopPlaybackAndClear()
-                interruptRequested = true
+                interruptRequested = false
                 ws.send("{\"type\":\"interrupt\"}")
                 awaitReply.set(false)
                 ws.send("{\"type\":\"start_turn\"}")
@@ -777,6 +785,7 @@ class UnleashCallService : Service() {
           }
           val turnAge = System.currentTimeMillis() - turnStartMs
           if (silenceMs >= dynamicSilenceCutoff || turnAge >= 20000L) {
+            interruptRequested = false
             ws.send("{\"type\":\"end_turn\"}")
             speaking = false
             awaitReply.set(true)
@@ -1020,17 +1029,37 @@ class UnleashCallService : Service() {
 
   private fun playWavBlocking(wavFile: File) {
     releasePlayerSafe()
+    val am = try { getSystemService(Context.AUDIO_SERVICE) as AudioManager } catch (_: Throwable) { null }
+    val attrs = AudioAttributes.Builder()
+      // Always use USAGE_VOICE_COMMUNICATION so Android's hardware AEC actually cancels our own TTS output!
+      .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+      .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+      .build()
+    val focusReq = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && am != null) {
+      try {
+        android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+          .setAudioAttributes(attrs)
+          .setAcceptsDelayedFocusGain(false)
+          .setOnAudioFocusChangeListener { /* keep call alive */ }
+          .build()
+      } catch (_: Throwable) { null }
+    } else null
     try {
       applySpeaker(this, speakerOn)
+      if (am != null) {
+        try {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusReq != null) {
+            am.requestAudioFocus(focusReq)
+          } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(null, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+          }
+        } catch (_: Throwable) {}
+      }
       val done = Object()
       val finished = java.util.concurrent.atomic.AtomicBoolean(false)
       val mp = MediaPlayer().apply {
-        setAudioAttributes(
-          AudioAttributes.Builder()
-            .setUsage(if (speakerOn) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-        )
+        setAudioAttributes(attrs)
         setDataSource(wavFile.absolutePath)
         setOnCompletionListener {
           synchronized(done) {
@@ -1059,6 +1088,16 @@ class UnleashCallService : Service() {
       // ignore
     } finally {
       releasePlayerSafe()
+      if (am != null) {
+        try {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusReq != null) {
+            am.abandonAudioFocusRequest(focusReq)
+          } else {
+            @Suppress("DEPRECATION")
+            am.abandonAudioFocus(null)
+          }
+        } catch (_: Throwable) {}
+      }
     }
   }
 

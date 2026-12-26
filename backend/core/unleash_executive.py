@@ -731,17 +731,54 @@ def system_control(action: str, value: Optional[str] = None) -> Dict[str, Any]:
         except Exception as e:
             return {"status": "error", "error": f"Failed to lock workstation: {str(e)}"}
 
-    # 6. Sleep / Suspend Workstation
+    # 6. Sleep / Suspend Workstation (Modern Standby S0 safe!)
     if act in ("sleep_workstation", "sleep", "sleep_pc", "suspend", "suspend_pc", "go_to_sleep"):
         try:
             import ctypes
-            ok = bool(ctypes.windll.powrprof.SetSuspendState(False, False, False))
-            if not ok:
-                import subprocess
-                subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])
-            return {"status": "success", "action": "sleep_workstation", "message": "Putting workstation to sleep now."}
+            import subprocess
+            supports_s3 = False
+            try:
+                pcfg = subprocess.run(
+                    ["powercfg", "/a"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                )
+                out_low = (pcfg.stdout or "").lower()
+                # Check S3 is actually listed under *available* states (before "not available")
+                avail_section = out_low.split("not available")[0] if "not available" in out_low else out_low
+                supports_s3 = "standby (s3)" in avail_section
+            except Exception:
+                supports_s3 = False
+
+            if supports_s3:
+                ok = bool(ctypes.windll.powrprof.SetSuspendState(False, False, False))
+                if not ok:
+                    return {"status": "error", "error": "Windows refused sleep request."}
+                return {"status": "success", "action": "sleep_workstation", "message": "Putting workstation to sleep now."}
+
+            # On Modern Standby (S0 Low Power Idle) laptops, SetSuspendState causes a black-screen GPU deadlock!
+            # Lock + power off display cleanly lets Windows enter safe S0 idle and wake on any key/trackpad tap.
+            ctypes.windll.user32.LockWorkStation()
+            # HWND_BROADCAST=0xFFFF, WM_SYSCOMMAND=0x0112, SC_MONITORPOWER=0xF170, POWER_OFF=2
+            ctypes.windll.user32.SendMessageW(0xFFFF, 0x0112, 0xF170, 2)
+            return {
+                "status": "success",
+                "action": "sleep_workstation",
+                "message": "Locked workstation and turned off display safely (Modern Standby S0).",
+            }
         except Exception as e:
             return {"status": "error", "error": f"Failed to sleep workstation: {str(e)}"}
+
+    # 7. Hibernate Workstation (explicit request only)
+    if act in ("hibernate_workstation", "hibernate"):
+        try:
+            import subprocess
+            subprocess.Popen(["shutdown", "/h"])
+            return {"status": "success", "action": "hibernate_workstation", "message": "Hibernating workstation now."}
+        except Exception as e:
+            return {"status": "error", "error": f"Failed to hibernate workstation: {str(e)}"}
 
     return {"status": "error", "error": f"Unknown system control action '{action}'."}
 
@@ -1204,7 +1241,7 @@ _EXECUTIVE_RESPONSE_JSON_SCHEMA: Dict[str, Any] = {
         "action": {
             "type": "string",
             "enum": [
-                "launch_app", "open_url", "ui_interact", "os_loop", "point_to_target", "web_lookup", "recall_memory",
+                "launch_app", "close_app", "open_url", "ui_interact", "os_loop", "point_to_target", "web_lookup", "recall_memory",
                 "brainstorm_start", "brainstorm_end",
                 "system_control", "hardware_telemetry", "desktop_perception",
                 "inspect_screen", "inspect_webcam", "watch_meeting", "summarize_meeting", "create_dashboard", "capture_photo", "manage_reminder", "auxiliary_task", "conversational",
@@ -1225,7 +1262,7 @@ _EXECUTIVE_RESPONSE_JSON_SCHEMA: Dict[str, Any] = {
 }
 
 _FAST_COMMAND_CACHE: Dict[str, Dict[str, Any]] = {}
-_CACHEABLE_FAST_ACTIONS = {"launch_app", "open_url", "system_control", "hardware_telemetry"}
+_CACHEABLE_FAST_ACTIONS = {"launch_app", "close_app", "open_url", "system_control", "hardware_telemetry"}
 _CONTEXT_SENSITIVE_PHRASES = {"yes", "no", "it", "that", "this", "close it", "check it", "inspect it", "terminate it"}
 
 
@@ -1843,7 +1880,11 @@ _COMPACT_SEMANTIC_BACKUP_PROTOS: Dict[str, Any] = {
     "inspect_screen": "Look at my computer screen right now to inspect visible code, a bug, error, or open window",
     "brainstorm_start": "Start continuous live voice brainstorming or pair-programming collaboration without repeating wake word",
     "brainstorm_end": "End continuous voice brainstorming session, stop talking, go back to sleep or standby",
-    "normal_chat": "Friendly casual greeting like good morning, hello, thanks, or polite conversational acknowledgment",
+    "normal_chat": [
+        "Friendly casual greeting like good morning, hello, thanks, or polite conversational acknowledgment",
+        "Personal or meta question about the assistant itself: who created you, what is your name, are you hallucinating, what did you understand, why did you say that",
+        "Correction, frustration, or casual follow-up reply in an ongoing chat like I didn't ask you that, never mind, what do you mean",
+    ],
 }
 
 
@@ -1902,29 +1943,29 @@ def _resolve_compact_backup_intent(prompt: str) -> Optional[str]:
         scored = score_semantic_intents(prompt, _COMPACT_SEMANTIC_BACKUP_PROTOS) or []
         if scored:
             recall_vec_score = dict(scored).get("recall_memory", 0.0)
-        res = match_semantic_intent(prompt, _COMPACT_SEMANTIC_BACKUP_PROTOS, min_score=0.56, min_margin=0.07)
+        res = match_semantic_intent(prompt, _COMPACT_SEMANTIC_BACKUP_PROTOS, min_score=0.62, min_margin=0.07)
         if res:
             if res[0] in ("web_lookup", "open_url", "create_dashboard", "auxiliary_task", "manage_reminder", "recall_memory", "inspect_screen", "brainstorm_start", "brainstorm_end"):
                 decision = res[0]
         elif scored:
-            # Even at tight margins, block DB entity hijack if web_lookup/open_url/create_dashboard/auxiliary_task/manage_reminder leads.
-            if len(scored) >= 2 and scored[0][1] >= 0.50 and (
-                (scored[0][0] in ("web_lookup", "open_url", "create_dashboard", "auxiliary_task", "manage_reminder") and (scored[0][1] - scored[1][1]) >= 0.01)
-                or (scored[0][0] == "recall_memory" and (scored[0][1] - scored[1][1]) >= 0.07)
+            # Only override LLM with high-confidence semantic lead (never 0.50 / 0.01 hijack on normal chat!)
+            if len(scored) >= 2 and scored[0][1] >= 0.62 and (
+                (scored[0][0] in ("web_lookup", "open_url", "create_dashboard", "auxiliary_task", "manage_reminder", "recall_memory") and (scored[0][1] - scored[1][1]) >= 0.07)
             ):
                 decision = scored[0][0]
     except Exception:
         pass
 
-    # Secondary gated memory-box confidence probe (skip generic seeded defaults and low-recall-vector fragments)
-    if decision is None:
+    # Secondary gated memory-box confidence probe (never override when normal_chat is the leading semantic intent!)
+    top_label = scored[0][0] if scored else ""
+    if decision is None and top_label != "normal_chat":
         try:
             from backend.core.memory_pilot import recall_memory
             kg_hits = recall_memory(prompt, top_k=2, allow_cold_import=False) or []
             if kg_hits and float(kg_hits[0].get("score", 0.0)) >= 0.80:
                 top_cnt = str(kg_hits[0].get("content") or "")
                 generic_defaults = ("Brave (", "VS Code (", "RTX 3050 (", "Windows 11 (", "User (person)")
-                if not top_cnt.startswith(generic_defaults) and recall_vec_score >= 0.45:
+                if not top_cnt.startswith(generic_defaults) and recall_vec_score >= 0.55:
                     decision = "recall_memory"
         except Exception:
             pass
@@ -2546,14 +2587,55 @@ def _execute_parsed_executive_action(
     elif action == "desktop_perception":
         from backend.core.desktop_perception import get_ambient_desktop_context
         p_ctx = get_ambient_desktop_context()
-        top_proc = p_ctx.get("top_ram_consumer", {}).get("name", "unknown")
-        clean_top = top_proc.replace("_", " ")
-        default_reply = f"Your active environment includes {', '.join(p_ctx.get('dev_stack', []))}. Top memory consumer is {clean_top}."
+        idle_sec = None
+        try:
+            from backend.api.mobile_router import _get_pc_idle_seconds
+            idle_sec = _get_pc_idle_seconds()
+        except Exception:
+            idle_sec = None
+        live_snap = {
+            "user_active_recently": (idle_sec < 120.0) if idle_sec is not None else None,
+            "seconds_since_last_input": round(idle_sec, 1) if idle_sec is not None else None,
+            "active_window": p_ctx.get("active_window") or {},
+            "dev_stack": p_ctx.get("dev_stack") or [],
+            "top_ram_consumer": p_ctx.get("top_ram_consumer") or {},
+            "narrative": p_ctx.get("narrative") or "",
+        }
+        # Answer the user's ACTUAL question using the selected LLM + live idle/activity telemetry (zero canned template!)
+        synth_msgs = [
+            {
+                "role": "system",
+                "content": (
+                    "You are Unleash, reporting live status from the user's Windows laptop. "
+                    "Answer the user's exact question concisely (1-2 sentences) using ONLY the live telemetry JSON below. "
+                    "If seconds_since_last_input < 120, someone is actively using the mouse/keyboard right now; "
+                    "if higher, the laptop appears idle. Never invent details not in the telemetry."
+                ),
+            },
+            {
+                "role": "user",
+                "content": f"Question: {clean}\nLive telemetry: {json.dumps(live_snap)}",
+            },
+        ]
+        llm_reply = ""
+        try:
+            llm_reply = _call_executive_chat_text(
+                synth_msgs,
+                active_model,
+                ollama_url,
+                num_ctx=2048,
+                temperature=0.1,
+                num_predict=120,
+            )
+        except Exception:
+            llm_reply = ""
+        final_reply = (llm_reply or "").strip() or str(p_ctx.get("narrative") or "").strip() or "No live desktop telemetry available."
         return {
             "status": "success",
-            "reply": default_reply,
+            "reply": final_reply,
             "action": "desktop_perception",
             "perception": p_ctx,
+            "idle_sec": idle_sec,
         }
 
     elif action == "inspect_screen":
@@ -3471,11 +3553,11 @@ _MULTISTEP_LAUNCH_PROTOS: Dict[str, List[str]] = {
 def _is_multistep_os_goal(prompt_text: str) -> bool:
     """Semantically distinguishes a 1-step app launch from a chained multi-step desktop workflow."""
     txt = str(prompt_text or "").strip()
-    if len(txt.split()) < 4:
+    if len(txt.split()) < 6:
         return False
     try:
         from backend.core.tool_rag import match_semantic_intent
-        hit = match_semantic_intent(txt, _MULTISTEP_LAUNCH_PROTOS, min_score=0.52, min_margin=0.04)
+        hit = match_semantic_intent(txt, _MULTISTEP_LAUNCH_PROTOS, min_score=0.64, min_margin=0.04)
         return bool(hit and hit[0] == "multi_step_os_goal")
     except Exception:
         return False

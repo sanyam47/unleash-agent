@@ -13,6 +13,50 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2026-12-26 — `harness_web_lookup` Hijacked Normal Chat into `"I couldn't find verified information on that."`
+- **Symptom:** Normal questions (`"Are you hallucinating?"`, `"What do u understood"`, `"Who created u?"`) returned `"I couldn't find verified information on that."` or unrelated workstation status.
+- **Root Cause:** `_resolve_compact_backup_intent()` in `unleash_executive.py` had a loose `min_score=0.50` / `0.01` margin fallback forcing `web_lookup` over `"conversational"`, and its `normal_chat` prototype only listed greetings.
+- **Fix & Result:** Expanded `normal_chat` semantic prototypes to include assistant identity/meta/follow-up questions and raised override threshold from `0.50/0.01` to `0.62/0.07`. Zero hardcoded reply strings.
+
+### 2026-12-26 — `_is_multistep_os_goal` Falsely Promoted Simple App Launches to `os_loop`
+- **Symptom:** Saying `"Hello Service, Open Camera."` or `"Can you close WhatsApp?"` hung in `Thinking...` and failed with `status: "error"`.
+- **Root Cause:** `router_telemetry.jsonl` showed `_is_multistep_os_goal()` (`min_score=0.52`, `len >= 4 words`) scored `0.5217` on `"Hello Service, Open Camera."` and `0.5366` on `"Can you close WhatsApp?"`, promoting 1-step commands into multi-step `os_loop`.
+- **Fix & Result:** Raised `_is_multistep_os_goal()` to `len >= 6 words` and `min_score=0.64, min_margin=0.04` (blocks simple 4-word launches/closes while preserving real multi-step goals scoring `~0.70`). Also added `awaitReply.get()` to `inEchoGuard` in `UnleashCallService.kt` (`v2.8.2`) so room noise never cancels a slow model mid-thought.
+
+### 2026-12-26 — Flashing Terminal Popups from Background `tailscale.exe` Calls
+- **Symptom:** Black terminal windows flashed open briefly every ~15s while Unleash ran silently in the background.
+- **Root Cause:** Three `subprocess.run([ts_bin, ...])` calls (`ip -4`, `status --json`, `serve status`) in `backend/api/mobile_router.py` were missing `creationflags=subprocess.CREATE_NO_WINDOW`.
+- **Fix & Result:** Added `CREATE_NO_WINDOW` (on Windows) to all three Tailscale CLI calls in `_detect_network_info()`.
+
+### 2026-12-26 — `desktop_perception` Harness Bug & Intercom PA Mode (`v2.8.0`)
+- **Symptom:** Asking *"Is someone using my laptop? If yes what are they doing?"* even with `huihui_ai/qwen3-abliterated:14b` returned the canned line *"Your active environment includes IDE / Code Editor (Antigravity), Python Runtime. Top memory consumer is language server."* Also, long model names pushed `Unpair` off the right edge of the header.
+- **Root Cause:** 100% harness bug — `_execute_parsed_executive_action` for `desktop_perception` threw away the user's question and the LLM, returning a hardcoded f-string template with no idle/activity telemetry.
+- **Fix & Result:** Replaced the hardcoded template with live `GetLastInputInfo` idle seconds + active window + `dev_stack` passed straight to the selected LLM (`_call_executive_chat_text`). Added `POST /api/mobile/intercom` + `/intercom-audio` (laptop speaker PA mode via in-RAM Piper + `winsound.SND_MEMORY`), `copyToClipboard`, chat/transcript timestamps, long-press Copy, `"↓ Latest"` pill, mini live-call bar, and `maxWidth: 112` header overflow fix.
+
+### 2026-12-26 — Missing `close_app` in Executive JSON Schema Enum
+- **Symptom:** Saying `"Close WhatsApp."` / `"Close WhatsApp right now."` returned `"On it"` and never closed WhatsApp (`router_telemetry.jsonl` showed `action: "launch_app"`!).
+- **Root Cause:** The prompt example instructed the model to emit `"action": "close_app"` and `_execute_parsed_executive_action` handled it, **but `"close_app"` was missing from `_EXECUTIVE_RESPONSE_JSON_SCHEMA["properties"]["action"]["enum"]`**. Ollama's constrained JSON decoding literally prevented any model from outputting `"close_app"`.
+- **Fix & Result:** Added `"close_app"` to both `_EXECUTIVE_RESPONSE_JSON_SCHEMA` enum and `_CACHEABLE_FAST_ACTIONS` in `backend/core/unleash_executive.py`.
+
+### 2026-12-26 — Stable `ANDROID_ID` Device Lock (`v2.6.2`)
+- **Symptom:** After reinstalling or clearing app data, the same paired phone (`100.71.196.65`) received `403 device_locked_reject` (`mismatched_device_id`).
+- **Root Cause:** `getOrCreateDeviceId()` generated a random string stored only in `SecureStore`, which wipes on uninstall/clear-data.
+- **Fix & Result:** Added `UnleashCallModule.getStableDeviceId()` reading `Settings.Secure.ANDROID_ID` (scoped per phone + release signing key) as the primary `device_id`, plus a clear UX message pointing to **Revoke & Rotate** on the laptop when switching phones.
+
+### 2026-12-26 — Modern Standby (S0) Black-Screen Sleep Freeze
+- **Symptom:** Telling Unleash to "put PC on sleep" turned the screen black while the power LED stayed on, and neither keyboard nor trackpad woke the laptop (required forced shutdown).
+- **Root Cause:** `powercfg /a` confirmed this laptop only supports **Standby (S0 Low Power Idle)** and **Hibernate** (S3 is disabled in firmware). Calling `powrprof.SetSuspendState(0,0,0)` / `rundll32 powrprof.dll,SetSuspendState 0,1,0` on S0-only NVIDIA laptops triggers a half-sleep black-screen deadlock.
+- **Fix & Result:** `system_control("sleep_workstation")` now inspects `powercfg /a` dynamically; on S3-capable PCs it uses `SetSuspendState(False, False, False)`, and on S0-only laptops it safely calls `LockWorkStation()` + `SC_MONITORPOWER=2` (display off, wakes immediately on any key/trackpad tap). Added explicit `hibernate_workstation` (`shutdown /h`).
+
+### 2026-12-26 — S24 Soak Fix: Voice Cutoff, Stale `interruptRequested`, & Audio Focus (`v2.6.1`)
+- **Symptom:** On real S24 testing (`samsung SM-S921E`), voice occasionally cut out mid-sentence on speakerphone, and sometimes only text appeared with no spoken audio when switching to another app.
+- **Root Cause:** Three compounding issues in `UnleashCallService.kt`:
+  1. Barge-in set `interruptRequested = true` and `onMessage("transcript")` never reset it, so `onMessage("chunk")` silently dropped the next turn's WAV while still emitting text.
+  2. `playWavBlocking` used `USAGE_MEDIA` on speakerphone, bypassing Android's `AcousticEchoCanceler` reference signal, and barge-in threshold (`1.9x / 200ms`) was too sensitive for speakerphone.
+  3. `MediaPlayer` did not request `AudioFocus` (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`), so opening other apps interrupted audio.
+- **Fix & Result:** Reset `interruptRequested = false` on `transcript`/`end_turn`/barge-in and gate chunks strictly by `turn_id`; always use `USAGE_VOICE_COMMUNICATION` so hardware AEC cancels Unleash's own output; raised speakerphone barge-in guard to `max(3.0x, 4200)` sustained `400ms` (earbuds `2.0x / 300ms`); wrapped playback in `AudioFocusRequest` (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`). Verified `ws_auth_ok` with `header_auth` on real S24 before patching.
+- **Prevention:** Added to S24 soak test checklist in `docs/RUNBOOK.md`.
+
 ### 2026-12-26 — Header-Only Auth, Keystore Signing, Local Metrics & Config Plugin (`v2.6.0`)
 - **Symptom:** Release APK still used `debug.keystore` with hardcoded `versionCode = 1`; custom Kotlin files lived only in gitignored `android/`; call timing logs disappeared when the terminal closed; pairing tokens were passed in URL query strings on `/tts/{clip_id}` and `/ws/call`.
 - **Root Cause:** Fast iteration prioritized getting end-to-end calling and FCM working before production packaging and observability.

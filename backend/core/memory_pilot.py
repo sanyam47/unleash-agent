@@ -241,6 +241,25 @@ def _load_local_st_model():
         _LOCAL_ST_LOADING = True
         try:
             from sentence_transformers import SentenceTransformer
+            prefer_onnx = False
+            try:
+                from backend.core.adaptive_tier import resolve_embedding_runtime_profile
+                emb_prof = resolve_embedding_runtime_profile()
+                prefer_onnx = (emb_prof.get("backend") == "onnx_int8")
+            except Exception:
+                prefer_onnx = False
+            if prefer_onnx:
+                try:
+                    _LOCAL_ST_MODEL = SentenceTransformer(
+                        LOCAL_ST_MODEL_NAME,
+                        backend="onnx",
+                        model_kwargs={"file_name": "onnx/model_qint8_avx2.onnx"},
+                        local_files_only=True,
+                    )
+                    print("[Memory Pilot] Loaded low-RAM ONNX INT8 embedder (all-MiniLM-L6-v2).")
+                    return _LOCAL_ST_MODEL
+                except Exception:
+                    pass
             try:
                 _LOCAL_ST_MODEL = SentenceTransformer(LOCAL_ST_MODEL_NAME, local_files_only=True)
             except Exception:

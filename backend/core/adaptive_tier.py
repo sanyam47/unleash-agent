@@ -173,7 +173,47 @@ def probe_active_compute_tier(model_name: Optional[str] = None, user_override: O
         )
     except Exception:
         profile["dashboard_profile"] = {"mode": "structured", "reason": "Default structured fallback"}
+    try:
+        profile["embedding_profile"] = resolve_embedding_runtime_profile()
+    except Exception:
+        profile["embedding_profile"] = {"backend": "pytorch", "reason": "Default full-precision fallback"}
     return profile
+
+
+def resolve_embedding_runtime_profile(total_ram_gb: Optional[float] = None) -> Dict[str, Any]:
+    """Selects lightweight ONNX INT8 embeddings on low-RAM hosts (<=8.5 GB) and full PyTorch otherwise."""
+    import os
+
+    override = str(os.environ.get("UNLEASH_EMBEDDING_BACKEND") or "").strip().lower()
+    if total_ram_gb is None:
+        try:
+            import psutil
+            total_ram_gb = round(psutil.virtual_memory().total / (1024.0 ** 3), 1)
+        except Exception:
+            total_ram_gb = 16.0
+
+    has_ort = False
+    try:
+        import onnxruntime  # noqa: F401
+        has_ort = True
+    except Exception:
+        has_ort = False
+
+    if override == "pytorch":
+        return {"backend": "pytorch", "total_ram_gb": total_ram_gb, "reason": "Forced via UNLEASH_EMBEDDING_BACKEND=pytorch"}
+    if override == "onnx" and has_ort:
+        return {"backend": "onnx_int8", "total_ram_gb": total_ram_gb, "reason": "Forced via UNLEASH_EMBEDDING_BACKEND=onnx"}
+    if total_ram_gb <= 8.5 and has_ort:
+        return {
+            "backend": "onnx_int8",
+            "total_ram_gb": total_ram_gb,
+            "reason": f"Low-RAM host ({total_ram_gb} GB <= 8.5 GB); using lightweight ONNX INT8 runtime",
+        }
+    return {
+        "backend": "pytorch",
+        "total_ram_gb": total_ram_gb,
+        "reason": f"Standard host ({total_ram_gb} GB RAM); using full-precision SentenceTransformer",
+    }
 
 
 def _probe_active_compute_tier_impl(model_name: Optional[str] = None, user_override: Optional[str] = None) -> Dict[str, Any]:

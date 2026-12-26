@@ -3118,13 +3118,11 @@ def dispatch_semantic_executive_action(
             '- "search internet for current bitcoin price" -> {"action":"web_lookup","app":null,"url":null,"query":"current bitcoin price","command":null,"metric":null,"reply":"Checking live results now."}\n'
         )
 
+    # Keep ALL static rules, JSON schema, guidelines, and few-shot examples FIRST as a byte-identical prefix
+    # so local Ollama KV cache and cloud prefix caching hit across every turn (all 3 tiers).
+    # All volatile live fields (clock, ambient state, advisories) are pinned strictly at the END.
     system_instruction = (
         "You are Unleash, an autonomous local AI executive OS pilot operating directly on this Windows workstation. If the user addresses you by a wake word (like 'unleash') or asks about it, they mean YOU—never the fictional Marvel/MCU character.\n"
-        f"Live Real-Time Clock: {now_clock_str}\n"
-        f"{user_habit_context}"
-        f"{live_ambient_narrative}"
-        f"{app_grounding_line}"
-        f"{proactive_advisory_context}"
         "Analyze the user's intent from their natural language. You have executive control over desktop apps, browser URLs, live web lookup, system controls, and diagnostics.\n"
         "Output ONLY a valid JSON object matching this exact schema:\n"
         "{\n"
@@ -3144,7 +3142,7 @@ def dispatch_semantic_executive_action(
         '  "reply": string (A crisp, direct 1-2 sentence response without generic disclaimers)\n'
         "}\n\n"
         "Guidelines:\n"
-        f"- If user asks what time it is, the date, day, or clock, answer immediately using the Live Real-Time Clock ({now_clock_str}) with action='conversational'. Never say '[insert time]' or guess.\n"
+        "- If user asks what time it is, the date, day, or clock, answer immediately using the Live Real-Time Clock in the dynamic context below with action='conversational'. Never say '[insert time]' or guess.\n"
         "- ONLY if user asks for numeric PC system diagnostics (CPU/GPU thermals, RAM usage, battery percentage, top processes), set action='hardware_telemetry'. Never use hardware_telemetry for whether the PC is awake/locked/sleeping, open apps, app configs, network ports, or saved settings, and never put fake numbers in 'reply'.\n"
         f"- If the user asks to open, click, select, search, or type inside an ALREADY-OPEN desktop app or active website (based on recent conversation history or Live Workstation Telemetry, e.g., opening a chat/item by name, searching, or clicking a button), use action='ui_interact' with ui_action='click_target' (or 'type_target' + query + press_enter=true) and target='<label>'. If no matching app/site is open and it's a 1-step website visit, use action='open_url' and 'url'{search_url_hint}. If user simply asks to 'open browser' with no website/search, set action='launch_app' and app='browser'.\n"
         "- ONLY set action='brainstorm_start' when the user explicitly asks to start a continuous/hands-free/pair-programming conversation without repeating your wake word (never for standalone questions like 'how do I ...'). Set action='brainstorm_end' when exiting brainstorming or going to sleep.\n"
@@ -3165,6 +3163,12 @@ def dispatch_semantic_executive_action(
         "- ONLY set action='os_loop' when the user commands a multi-step desktop/app workflow (e.g., 'open Spotify and play X', 'start camera and take a photo'); set query='<full goal>' AND first_step='<first concrete action>'. Never use os_loop for questions like 'is it open?' or 'in sleep mode?'.\n"
         "- NEVER output markdown or text outside the JSON object."
         f"{few_shot_block}"
+        "\n\n=== LIVE DYNAMIC CONTEXT ===\n"
+        f"Live Real-Time Clock: {now_clock_str}\n"
+        f"{user_habit_context}"
+        f"{live_ambient_narrative}"
+        f"{app_grounding_line}"
+        f"{proactive_advisory_context}"
     )
 
     messages = [{"role": "system", "content": system_instruction}]

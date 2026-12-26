@@ -1186,7 +1186,7 @@ def _prewarm_model_async(new_model: str, old_model: str = "") -> None:
                     "messages": [{"role": "user", "content": "hi"}],
                     "stream": False,
                     "think": False,
-                    "keep_alive": "30m",
+                    "keep_alive": "10m",
                     "options": {"num_predict": 1},
                 }).encode("utf-8"),
                 headers={"Content-Type": "application/json"},

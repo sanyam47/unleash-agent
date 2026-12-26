@@ -3107,7 +3107,7 @@ def dispatch_semantic_executive_action(
             "format": _EXECUTIVE_RESPONSE_JSON_SCHEMA,
             "stream": use_stream,
             "think": False,
-            "keep_alive": "30m",
+            "keep_alive": "10m",
             "options": {
                 "temperature": float(scaff.get("executive_temperature", 0.1)),
                 "num_predict": int(scaff.get("executive_num_predict", 220)),

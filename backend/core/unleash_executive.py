@@ -3193,10 +3193,13 @@ def dispatch_semantic_executive_action(
                         parsed["action"] = backup_intent
                         parsed["query"] = clean
                         fallback_override = f"harness_{backup_intent}"
+                    elif parsed.get("app"):
+                        parsed["action"] = "launch_app"
+                        fallback_override = "harness_launch_app"
                     else:
-                        parsed["action"] = "web_lookup"
-                        parsed["query"] = clean
-                        fallback_override = "harness_web_lookup"
+                        # Never blindly force DuckDuckGo web_lookup when backup_intent is None!
+                        parsed["action"] = "conversational"
+                        fallback_override = "harness_brainstorm_demote"
             elif cur_action == "web_lookup" and backup_intent in ("create_dashboard", "recall_memory", "manage_reminder"):
                 parsed["action"] = backup_intent
                 parsed["query"] = clean

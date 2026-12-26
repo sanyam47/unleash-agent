@@ -1377,31 +1377,19 @@ class GesturePilotService:
         glide_thread.start()
 
         try:
-            # Prefer HaGRID-trained MediaPipe GestureRecognizer (classifies Open_Palm vs Pointing_Up)
-            try:
-                g_model_path = ensure_gesture_recognizer_model()
-                g_opts = mp_vision.GestureRecognizerOptions(
-                    base_options=mp_python.BaseOptions(model_asset_path=str(g_model_path)),
-                    running_mode=mp_vision.RunningMode.VIDEO,
-                    num_hands=2,
-                    min_hand_detection_confidence=0.30,
-                    min_hand_presence_confidence=0.25,
-                    min_tracking_confidence=0.25,
-                )
-                detector = mp_vision.GestureRecognizer.create_from_options(g_opts)
-                use_gesture_recognizer = True
-            except Exception:
-                model_path = ensure_hand_landmarker_model()
-                opts = mp_vision.HandLandmarkerOptions(
-                    base_options=mp_python.BaseOptions(model_asset_path=str(model_path)),
-                    running_mode=mp_vision.RunningMode.VIDEO,
-                    num_hands=2,
-                    min_hand_detection_confidence=0.32,
-                    min_hand_presence_confidence=0.26,
-                    min_tracking_confidence=0.26,
-                )
-                detector = mp_vision.HandLandmarker.create_from_options(opts)
-                use_gesture_recognizer = False
+            # Use lightweight HandLandmarker (skips redundant GestureRecognizer CNN; kinivi MLP + geometry classify poses)
+            # num_hands=1 cuts CPU inference in half; 0.50/0.45 confidence eliminates jitter leaking into OneEuroFilter.
+            model_path = ensure_hand_landmarker_model()
+            opts = mp_vision.HandLandmarkerOptions(
+                base_options=mp_python.BaseOptions(model_asset_path=str(model_path)),
+                running_mode=mp_vision.RunningMode.VIDEO,
+                num_hands=1,
+                min_hand_detection_confidence=0.50,
+                min_hand_presence_confidence=0.45,
+                min_tracking_confidence=0.45,
+            )
+            detector = mp_vision.HandLandmarker.create_from_options(opts)
+            use_gesture_recognizer = False
 
             # Preload trained NumPy dataset pose classifier on worker startup
             _get_pose_classifier()
@@ -1547,8 +1535,8 @@ class GesturePilotService:
                 else:
                     grab_state["black_streak"] = 0
 
-                if frame_bgr.shape[1] > 480:
-                    frame_bgr = cv2.resize(frame_bgr, (480, 360), interpolation=cv2.INTER_LINEAR)
+                if frame_bgr.shape[1] > 320:
+                    frame_bgr = cv2.resize(frame_bgr, (320, 240), interpolation=cv2.INTER_LINEAR)
 
                 # Automatic low-light gain + gamma LUT (<2ms) strictly when both scene mean and highlights are dark
                 try:

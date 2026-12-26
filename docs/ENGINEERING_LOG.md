@@ -13,6 +13,16 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2026-12-26 — `brainstorm_start` Demotion Blindly Forced `web_lookup` (`"Start camera"`)
+- **Symptom:** `"Start camera"` returned `"I couldn't find verified information on that."` (`router_telemetry.jsonl`: `action: "web_lookup"`, `fallback_used: "harness_web_lookup"`).
+- **Root Cause:** In `unleash_executive.py` line `3196–3199`, when `jarvis-qlora` emitted `brainstorm_start` and `_resolve_compact_backup_intent()` returned `None`, the `else:` branch blindly rewrote `action` to `web_lookup` (running a DuckDuckGo search for `"Start camera"`!).
+- **Fix & Result:** Replaced the blind `web_lookup` fallback with `launch_app` (if `parsed["app"]` is present) or `conversational` (otherwise).
+
+### 2026-12-26 — Hand Gesture Cursor Mode Smoothness Optimization (`gesture_pilot.py`)
+- **Symptom:** Hand gesture cursor felt heavier and jittier than a bare 30 fps webcam hand-tracking controller.
+- **Root Cause:** Four CPU bottlenecks in `backend/core/gesture_pilot.py`: `num_hands=2` doubled inference cost; `GestureRecognizer` ran a redundant second CNN on top of landmarks alongside the `kinivi` MLP; `480×360` resize did extra BGR→RGB pixel work; low `0.30/0.25` confidence let noisy detections fight the `OneEuroFilter`.
+- **Fix & Result:** Switched to lightweight `HandLandmarker` only, `num_hands=1`, `320×240` resize, and `0.50/0.45/0.45` confidence thresholds (keeping `OneEuroFilter` + 120 Hz cursor glide intact).
+
 ### 2026-12-26 — `harness_web_lookup` Hijacked Normal Chat into `"I couldn't find verified information on that."`
 - **Symptom:** Normal questions (`"Are you hallucinating?"`, `"What do u understood"`, `"Who created u?"`) returned `"I couldn't find verified information on that."` or unrelated workstation status.
 - **Root Cause:** `_resolve_compact_backup_intent()` in `unleash_executive.py` had a loose `min_score=0.50` / `0.01` margin fallback forcing `web_lookup` over `"conversational"`, and its `normal_chat` prototype only listed greetings.

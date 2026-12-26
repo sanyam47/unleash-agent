@@ -131,7 +131,7 @@ export interface VoiceAudioResponse {
   tts_audio_b64?: string | null;
 }
 
-export const APP_VERSION = '2.4.0';
+export const APP_VERSION = '2.6.0';
 
 let cachedDeviceId: string | null = null;
 
@@ -237,6 +237,11 @@ export const mobileApi = {
     req<{ status: string }>(c, '/api/mobile/push-token', {
       method: 'POST',
       body: JSON.stringify(provider === 'fcm' ? { fcm_token: token } : { expo_push_token: token }),
+    }),
+  reportCrash: (c: MobileCreds, payload: { message: string; stack: string; device_model?: string; android_sdk?: number }) =>
+    req<{ status: string }>(c, '/api/mobile/crash-report', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, app_version: APP_VERSION }),
     }),
   chat: (c: MobileCreds, message: string) =>
     req<ChatResponse>(c, '/api/mobile/chat', {

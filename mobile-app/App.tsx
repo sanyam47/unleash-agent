@@ -364,6 +364,25 @@ function RootApp() {
     const unsubFcm = nativeCall.subscribeFcmToken((tok) => {
       mobileApi.registerPushToken(creds, tok, 'fcm').catch(() => { /* ignore */ });
     });
+    // Upload any local uncaught native crash report privately to the laptop (zero third-party cloud)
+    nativeCall.consumePendingCrash().then((crash) => {
+      if (crash && crash.message) {
+        mobileApi.reportCrash(creds, crash).catch(() => { /* ignore */ });
+      }
+    });
+    // Check Samsung/Android battery exemption so background calls stay alive
+    nativeCall.isIgnoringBatteryOptimizations().then((ignoring) => {
+      if (!ignoring && Platform.OS === 'android') {
+        Alert.alert(
+          'Keep Calls Alive in Background',
+          'Samsung/Android may pause background calls to save battery. Allow "Unrestricted" battery use for Unleash?',
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'Allow', onPress: () => nativeCall.requestIgnoreBatteryOptimizations() },
+          ],
+        );
+      }
+    });
     const ovId = setInterval(() => refreshOverview(creds), 20000);
     const evId = setInterval(() => refreshEvents(creds), 5000);
     return () => {

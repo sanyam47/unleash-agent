@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/mobile", tags=["Unleash Mobile"])
@@ -44,6 +44,11 @@ MOBILE_AUTH_PATH = _DATA_DIR / "mobile_auth.json"
 MOBILE_EVENTS_PATH = _DATA_DIR / "mobile_events.json"
 MOBILE_CHAT_HISTORY_PATH = _DATA_DIR / "mobile_chat_history.json"
 FIREBASE_SA_PATH = _DATA_DIR / "firebase_service_account.json"
+CALL_METRICS_PATH = _DATA_DIR / "call_metrics.jsonl"
+SECURITY_AUDIT_PATH = _DATA_DIR / "security_audit.jsonl"
+CRASH_REPORTS_PATH = _DATA_DIR / "mobile_crash_reports.jsonl"
+
+_LOG_LOCK = threading.RLock()
 
 _FCM_LOCK = threading.RLock()
 _FCM_CRED_CACHE: Dict[str, Any] = {"creds": None, "project_id": None, "mtime": 0.0}
@@ -209,6 +214,82 @@ def _record_auth_failure(ip_str: str) -> None:
             _AUTH_FAILS.pop(ip_str, None)
 
 
+def _append_bounded_jsonl(path: Path, entry: Dict[str, Any], max_lines: int = 500) -> None:
+    """Thread-safe local JSONL append with automatic tail-trimming (zero third-party telemetry)."""
+    try:
+        line = json.dumps(entry, separators=(",", ":"))
+        with _LOG_LOCK:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+            if path.stat().st_size > max_lines * 1024:
+                lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-max_lines:]
+                path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _read_recent_jsonl(path: Path, limit: int = 50) -> List[Dict[str, Any]]:
+    if not path.exists():
+        return []
+    try:
+        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-max(1, min(limit, 500)):]
+        out: List[Dict[str, Any]] = []
+        for ln in lines:
+            try:
+                obj = json.loads(ln)
+                if isinstance(obj, dict):
+                    out.append(obj)
+            except Exception:
+                continue
+        return out
+    except Exception:
+        return []
+
+
+def _log_security_event(event_type: str, ip_str: str = "", detail: str = "") -> None:
+    """Logs auth/pairing/revoke events locally (NEVER stores secret tokens)."""
+    _append_bounded_jsonl(
+        SECURITY_AUDIT_PATH,
+        {
+            "ts": _utc_iso(),
+            "event": str(event_type)[:40],
+            "ip": str(ip_str or "")[:64],
+            "detail": str(detail or "")[:160],
+        },
+        max_lines=500,
+    )
+
+
+def _log_call_metric(
+    transport: str,
+    model: str,
+    stt_ms: float,
+    llm_ms: float,
+    tts_ms: float,
+    ttfa_ms: float,
+    total_ms: float,
+    chunks: int = 1,
+    status: str = "success",
+) -> None:
+    _append_bounded_jsonl(
+        CALL_METRICS_PATH,
+        {
+            "ts": _utc_iso(),
+            "transport": transport,
+            "model": str(model or "")[:80],
+            "stt_ms": round(float(stt_ms), 1),
+            "llm_ms": round(float(llm_ms), 1),
+            "tts_ms": round(float(tts_ms), 1),
+            "ttfa_ms": round(float(ttfa_ms), 1),
+            "total_ms": round(float(total_ms), 1),
+            "chunks": int(chunks),
+            "status": str(status or "success")[:32],
+        },
+        max_lines=500,
+    )
+
+
 def _clear_auth_failures(ip_str: str) -> None:
     with _RATE_LOCK:
         _AUTH_FAILS.pop(ip_str, None)
@@ -255,6 +336,7 @@ def require_mobile_auth(
     provided = _extract_request_token(request, token)
     if not provided or not hmac.compare_digest(provided, expected):
         _record_auth_failure(ip_str)
+        _log_security_event("auth_failed", ip_str, "invalid_or_missing_token")
         raise HTTPException(status_code=401, detail="Unauthorized: invalid or missing pairing token.")
 
     # 4. Strict 1-device lock
@@ -266,6 +348,7 @@ def require_mobile_auth(
         if bound_id:
             if not req_dev_id or not hmac.compare_digest(req_dev_id, bound_id):
                 _record_auth_failure(ip_str)
+                _log_security_event("device_locked_reject", ip_str, "mismatched_device_id")
                 raise HTTPException(
                     status_code=403,
                     detail="Device locked: another phone is already paired to this laptop.",
@@ -275,6 +358,7 @@ def require_mobile_auth(
             current["bound_device_name"] = _extract_device_name(request)
             current["bound_at"] = _utc_iso()
             _save_auth_data(current)
+            _log_security_event("pair_success", ip_str, current["bound_device_name"])
 
     _clear_auth_failures(ip_str)
     return provided
@@ -745,6 +829,7 @@ def rotate_pair_token_endpoint(request: Request) -> Dict[str, Any]:
     _require_localhost(request)
     info = _load_or_create_token(rotate=True)
     reset_rate_limits()
+    _log_security_event("token_rotated", _client_ip_str(request), "full_revoke")
     return {
         "status": "success",
         "token": info["token"],
@@ -765,6 +850,7 @@ def unbind_pair_device_endpoint(request: Request) -> Dict[str, Any]:
         info["bound_at"] = None
         _save_auth_data(info)
     reset_rate_limits()
+    _log_security_event("device_unpaired", _client_ip_str(request), "unbind_device")
     return {"status": "success", "bound_device_id": None}
 
 
@@ -1211,6 +1297,7 @@ async def mobile_voice_audio_endpoint(audio: UploadFile = File(...)) -> Dict[str
         tts_ms = round((time.perf_counter() - t_tts) * 1000.0, 1)
     total_ms = round((time.perf_counter() - t_total) * 1000.0, 1)
     out["timings"] = {"stt_ms": stt_ms, "llm_ms": llm_ms, "tts_ms": tts_ms, "total_ms": total_ms}
+    _log_call_metric("http", str(out.get("model") or ""), stt_ms, llm_ms, tts_ms, total_ms, total_ms, chunks=1, status=str(out.get("status") or "success"))
     print(f"[MobileCall] stt={stt_ms}ms llm={llm_ms}ms tts={tts_ms}ms total={total_ms}ms | '{transcript[:60]}'")
     return out
 
@@ -1383,6 +1470,7 @@ async def mobile_voice_audio_stream_endpoint(audio: UploadFile = File(...)):
         ttfa_ms = holder.get("ttfa_ms") or total_ms
         llm_ms = float(holder.get("llm_ms") or 0.0)
         tts_ms = round(float(holder.get("tts_total_ms") or 0.0), 1)
+        _log_call_metric("stream", model, stt_ms, llm_ms, tts_ms, ttfa_ms, total_ms, chunks=int(holder["emitted_count"]), status=str(res.get("status", "success") if isinstance(res, dict) else "error"))
         print(f"[MobileCallStream] stt={stt_ms}ms llm={llm_ms}ms tts={tts_ms}ms ttfa={ttfa_ms}ms total={total_ms}ms chunks={holder['emitted_count']} | '{transcript[:60]}'")
         yield json.dumps({
             "type": "done",
@@ -1400,6 +1488,401 @@ async def mobile_voice_audio_stream_endpoint(audio: UploadFile = File(...)):
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+def _transcribe_pcm16_local(pcm_bytes: bytes) -> str:
+    """
+    Transcribes raw 16 kHz, 16-bit mono signed PCM bytes directly in RAM via
+    faster-whisper (zero temp disk file, zero ffmpeg .m4a decode).
+    """
+    import numpy as np
+    from backend.core.wake_word_listener import _get_local_whisper_model, is_whisper_hallucination
+
+    if not pcm_bytes or len(pcm_bytes) < 3200:
+        return ""
+    model = _get_local_whisper_model()
+    if model is None:
+        raise RuntimeError("Local Whisper STT model is not loaded on laptop.")
+    # Ensure even byte count for int16 view
+    usable = pcm_bytes[: len(pcm_bytes) - (len(pcm_bytes) % 2)]
+    audio_f32 = np.frombuffer(usable, dtype=np.int16).astype(np.float32) / 32768.0
+    segments, _ = model.transcribe(
+        audio_f32,
+        language="en",
+        beam_size=1,
+        best_of=1,
+        temperature=0.0,
+        vad_filter=False,
+        condition_on_previous_text=False,
+    )
+    text = " ".join(
+        seg.text.strip()
+        for seg in segments
+        if seg.text and getattr(seg, "no_speech_prob", 0.0) < 0.6
+    ).strip()
+    if text and is_whisper_hallucination(text):
+        return ""
+    return text
+
+
+def _authenticate_websocket(websocket: WebSocket) -> bool:
+    """Enforces the exact same 4-layer security checks on WebSocket call connections."""
+    try:
+        ip_str = _client_ip_str(websocket)  # type: ignore[arg-type]
+        auth_data = _load_or_create_token(rotate=False)
+        _enforce_network_policy(websocket, auth_data)  # type: ignore[arg-type]
+        _check_rate_limit(ip_str)
+        expected = str(auth_data.get("token") or "")
+        provided = (
+            websocket.headers.get("X-Unleash-Token")
+            or websocket.query_params.get("token")
+            or ""
+        ).strip()
+        if not provided or not hmac.compare_digest(provided, expected):
+            _record_auth_failure(ip_str)
+            _log_security_event("ws_auth_failed", ip_str, "invalid_token")
+            return False
+        req_dev_id = (
+            websocket.headers.get("X-Unleash-Device-Id")
+            or websocket.query_params.get("device_id")
+            or ""
+        ).strip()[:128]
+        with _AUTH_LOCK:
+            current = _load_or_create_token(rotate=False)
+            bound_id = (current.get("bound_device_id") or "").strip() or None
+            if bound_id:
+                if not req_dev_id or not hmac.compare_digest(req_dev_id, bound_id):
+                    _record_auth_failure(ip_str)
+                    _log_security_event("ws_auth_failed", ip_str, "mismatched_device_id")
+                    return False
+            elif req_dev_id and len(req_dev_id) >= 8:
+                dev_name = (
+                    websocket.headers.get("X-Unleash-Device-Name")
+                    or websocket.query_params.get("device_name")
+                    or "Paired Phone"
+                ).strip()[:80]
+                current["bound_device_id"] = req_dev_id
+                current["bound_device_name"] = dev_name
+                current["bound_at"] = _utc_iso()
+                _save_auth_data(current)
+                _log_security_event("pair_success", ip_str, dev_name)
+        _clear_auth_failures(ip_str)
+        _log_security_event("ws_auth_ok", ip_str, "header_auth" if websocket.headers.get("X-Unleash-Token") else "query_auth")
+        return True
+    except Exception:
+        return False
+
+
+@router.websocket("/ws/call")
+async def mobile_ws_call_endpoint(websocket: WebSocket) -> None:
+    """
+    Full-duplex raw-PCM WebSocket call endpoint with instant barge-in support.
+    Phone streams 16 kHz mono int16 PCM binary frames live while speaking;
+    laptop runs Whisper directly from RAM (no .m4a decode / no disk I/O),
+    streams sentence-level in-RAM Piper WAV chunks, and aborts immediately
+    when the phone sends {"type": "interrupt"}.
+    """
+    import asyncio
+
+    if not _authenticate_websocket(websocket):
+        await websocket.close(code=4401)
+        return
+
+    await websocket.accept()
+    loop = asyncio.get_running_loop()
+    pcm_buf = bytearray()
+    turn_counter = 0
+    active_cancel: Optional[threading.Event] = None
+    max_pcm_bytes = 16000 * 2 * 25  # 25 seconds max per turn (~800 KB)
+
+    async def _send_json_safe(payload: Dict[str, Any]) -> None:
+        try:
+            await websocket.send_text(json.dumps(payload))
+        except Exception:
+            pass
+
+    def _run_turn_thread(audio_bytes: bytes, turn_id: int, cancel_ev: threading.Event) -> None:
+        t_total = time.perf_counter()
+        mark_mobile_call_active(active=True, lease_sec=20.0)
+        try:
+            t_stt = time.perf_counter()
+            transcript = _transcribe_pcm16_local(audio_bytes)
+            stt_ms = round((time.perf_counter() - t_stt) * 1000.0, 1)
+        except Exception as exc:
+            asyncio.run_coroutine_threadsafe(
+                _send_json_safe({"type": "error", "turn_id": turn_id, "detail": f"STT failed: {exc}"}),
+                loop,
+            )
+            return
+
+        if cancel_ev.is_set():
+            asyncio.run_coroutine_threadsafe(
+                _send_json_safe({"type": "interrupted", "turn_id": turn_id}),
+                loop,
+            )
+            return
+
+        if not transcript:
+            asyncio.run_coroutine_threadsafe(
+                _send_json_safe({"type": "done", "status": "empty", "turn_id": turn_id, "transcript": "", "reply": ""}),
+                loop,
+            )
+            return
+
+        asyncio.run_coroutine_threadsafe(
+            _send_json_safe({"type": "transcript", "turn_id": turn_id, "transcript": transcript, "stt_ms": stt_ms}),
+            loop,
+        )
+
+        from backend.core.wake_word_listener import _get_active_voice_model
+        model = _get_active_voice_model()
+        now_iso = _utc_iso()
+
+        # Tier-0 instant fast path (clock / date / sleep / live project)
+        try:
+            from backend.core.fast_path_router import try_fast_path_os_dispatch
+            fast_res = try_fast_path_os_dispatch(transcript)
+        except Exception:
+            fast_res = None
+
+        if isinstance(fast_res, dict) and fast_res.get("reply"):
+            if cancel_ev.is_set():
+                return
+            reply_txt = str(fast_res.get("reply") or "").strip()
+            t_tts = time.perf_counter()
+            clip_id, b64 = _synthesize_tts_clip_and_b64(reply_txt)
+            tts_ms = round((time.perf_counter() - t_tts) * 1000.0, 1)
+            ttfa_ms = round((time.perf_counter() - t_total) * 1000.0, 1)
+            if not cancel_ev.is_set():
+                asyncio.run_coroutine_threadsafe(
+                    _send_json_safe({
+                        "type": "chunk",
+                        "turn_id": turn_id,
+                        "index": 0,
+                        "text": reply_txt,
+                        "tts_clip_id": clip_id,
+                        "tts_audio_b64": b64,
+                        "tts_ms": tts_ms,
+                        "ttfa_ms": ttfa_ms,
+                    }),
+                    loop,
+                )
+            _append_chat_messages([
+                {"id": f"m_{int(time.time()*1000)}_u", "role": "user", "text": transcript, "model": model, "created_at": now_iso},
+                {"id": f"m_{int(time.time()*1000)}_b", "role": "bot", "text": reply_txt, "model": model, "created_at": _utc_iso()},
+            ])
+            total_ms = round((time.perf_counter() - t_total) * 1000.0, 1)
+            print(f"[MobileCallWS] FAST stt={stt_ms}ms tts={tts_ms}ms ttfa={ttfa_ms}ms total={total_ms}ms | '{transcript[:60]}'")
+            asyncio.run_coroutine_threadsafe(
+                _send_json_safe({
+                    "type": "done",
+                    "turn_id": turn_id,
+                    "status": fast_res.get("status", "success"),
+                    "action": fast_res.get("action", "fast_path"),
+                    "transcript": transcript,
+                    "reply": reply_txt,
+                    "model": model,
+                    "timings": {"stt_ms": stt_ms, "tts_ms": tts_ms, "ttfa_ms": ttfa_ms, "total_ms": total_ms},
+                }),
+                loop,
+            )
+            return
+
+        # Dynamic streaming executive dispatch using user's EXACT selected model
+        emitted = {"count": 0, "tts_total_ms": 0.0, "ttfa_ms": None}
+
+        def _on_sentence(sent: str) -> None:
+            if cancel_ev.is_set():
+                return
+            clean_s = str(sent or "").strip()
+            if not clean_s:
+                return
+            t_tts = time.perf_counter()
+            clip_id, b64 = _synthesize_tts_clip_and_b64(clean_s)
+            dt_tts = round((time.perf_counter() - t_tts) * 1000.0, 1)
+            if cancel_ev.is_set():
+                return
+            emitted["tts_total_ms"] += dt_tts
+            idx = emitted["count"]
+            emitted["count"] = idx + 1
+            ttfa = round((time.perf_counter() - t_total) * 1000.0, 1)
+            if emitted["ttfa_ms"] is None:
+                emitted["ttfa_ms"] = ttfa
+            asyncio.run_coroutine_threadsafe(
+                _send_json_safe({
+                    "type": "chunk",
+                    "turn_id": turn_id,
+                    "index": idx,
+                    "text": clean_s,
+                    "tts_clip_id": clip_id,
+                    "tts_audio_b64": b64,
+                    "tts_ms": dt_tts,
+                    "ttfa_ms": ttfa,
+                }),
+                loop,
+            )
+
+        t_llm = time.perf_counter()
+        res = None
+        try:
+            from backend.core.unleash_executive import dispatch_unleash_executive_action
+            res = dispatch_unleash_executive_action(
+                transcript,
+                model=model,
+                on_reply_sentence=_on_sentence,
+            )
+        except Exception:
+            res = None
+        llm_ms = round((time.perf_counter() - t_llm) * 1000.0, 1)
+
+        if cancel_ev.is_set():
+            asyncio.run_coroutine_threadsafe(
+                _send_json_safe({"type": "interrupted", "turn_id": turn_id}),
+                loop,
+            )
+            return
+
+        reply_txt = str(res.get("reply") or "").strip() if isinstance(res, dict) else ""
+        if emitted["count"] == 0 and reply_txt:
+            _on_sentence(reply_txt)
+
+        if reply_txt:
+            _append_chat_messages([
+                {"id": f"m_{int(time.time()*1000)}_u", "role": "user", "text": transcript, "model": model, "created_at": now_iso},
+                {"id": f"m_{int(time.time()*1000)}_b", "role": "bot", "text": reply_txt, "model": model, "created_at": _utc_iso()},
+            ])
+
+        total_ms = round((time.perf_counter() - t_total) * 1000.0, 1)
+        ttfa_ms = emitted["ttfa_ms"] or total_ms
+        tts_ms = round(float(emitted["tts_total_ms"]), 1)
+        _log_call_metric("ws", model, stt_ms, llm_ms, tts_ms, ttfa_ms, total_ms, chunks=int(emitted["count"]), status=str(res.get("status", "success") if isinstance(res, dict) else "error"))
+        print(f"[MobileCallWS] stt={stt_ms}ms llm={llm_ms}ms tts={tts_ms}ms ttfa={ttfa_ms}ms total={total_ms}ms chunks={emitted['count']} | '{transcript[:60]}'")
+        asyncio.run_coroutine_threadsafe(
+            _send_json_safe({
+                "type": "done",
+                "turn_id": turn_id,
+                "status": (res.get("status", "success") if isinstance(res, dict) else "error"),
+                "action": (res.get("action", "conversational") if isinstance(res, dict) else "none"),
+                "transcript": transcript,
+                "reply": reply_txt,
+                "model": model,
+                "chunks": emitted["count"],
+                "timings": {"stt_ms": stt_ms, "llm_ms": llm_ms, "tts_ms": tts_ms, "ttfa_ms": ttfa_ms, "total_ms": total_ms},
+            }),
+            loop,
+        )
+
+    await _send_json_safe({"type": "ready", "sample_rate": 16000, "format": "pcm16_mono"})
+    try:
+        while True:
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            b_data = msg.get("bytes")
+            if b_data is not None:
+                if len(pcm_buf) + len(b_data) <= max_pcm_bytes:
+                    pcm_buf.extend(b_data)
+                continue
+            t_data = msg.get("text")
+            if not t_data:
+                continue
+            try:
+                ev = json.loads(t_data)
+            except Exception:
+                continue
+            mtype = str(ev.get("type") or "")
+            if mtype == "ping":
+                await _send_json_safe({"type": "pong"})
+            elif mtype == "start_turn":
+                pcm_buf.clear()
+                mark_mobile_call_active(active=True, lease_sec=20.0)
+            elif mtype == "interrupt":
+                if active_cancel is not None:
+                    active_cancel.set()
+                await _send_json_safe({"type": "interrupted", "turn_id": turn_counter})
+            elif mtype == "end_turn":
+                if active_cancel is not None:
+                    active_cancel.set()
+                audio_snap = bytes(pcm_buf)
+                pcm_buf.clear()
+                if len(audio_snap) < 3200:
+                    await _send_json_safe({"type": "done", "status": "empty", "turn_id": turn_counter, "transcript": "", "reply": ""})
+                    continue
+                turn_counter += 1
+                cancel_ev = threading.Event()
+                active_cancel = cancel_ev
+                threading.Thread(
+                    target=_run_turn_thread,
+                    args=(audio_snap, turn_counter, cancel_ev),
+                    daemon=True,
+                    name=f"MobileWsTurn-{turn_counter}",
+                ).start()
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        if active_cancel is not None:
+            active_cancel.set()
+
+
+class CrashReportRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=1000)
+    stack: str = Field(default="", max_length=8000)
+    app_version: str = Field(default="", max_length=32)
+    device_model: str = Field(default="", max_length=80)
+    android_sdk: Optional[int] = None
+
+
+@router.post("/crash-report", dependencies=[Depends(require_mobile_auth)])
+def mobile_crash_report_endpoint(req: CrashReportRequest) -> Dict[str, Any]:
+    """Local-only crash inbox for Android uncaught exceptions (zero third-party cloud)."""
+    _append_bounded_jsonl(
+        CRASH_REPORTS_PATH,
+        {
+            "ts": _utc_iso(),
+            "app_version": req.app_version,
+            "device_model": req.device_model,
+            "android_sdk": req.android_sdk,
+            "message": req.message,
+            "stack": req.stack,
+        },
+        max_lines=100,
+    )
+    return {"status": "success", "stored": True}
+
+
+@router.get("/metrics")
+def mobile_metrics_endpoint(request: Request, limit: int = Query(default=50, ge=1, le=200)) -> Dict[str, Any]:
+    """Localhost-only real-world call latency summary & recent turns."""
+    _require_localhost(request)
+    rows = _read_recent_jsonl(CALL_METRICS_PATH, limit=limit)
+    def _avg(key: str) -> float:
+        vals = [float(r.get(key) or 0.0) for r in rows if r.get(key) is not None]
+        return round(sum(vals) / len(vals), 1) if vals else 0.0
+    return {
+        "status": "success",
+        "turns_count": len(rows),
+        "averages": {
+            "stt_ms": _avg("stt_ms"),
+            "llm_ms": _avg("llm_ms"),
+            "tts_ms": _avg("tts_ms"),
+            "ttfa_ms": _avg("ttfa_ms"),
+            "total_ms": _avg("total_ms"),
+        },
+        "recent": rows[-20:],
+    }
+
+
+@router.get("/audit-log")
+def mobile_audit_log_endpoint(request: Request, limit: int = Query(default=50, ge=1, le=200)) -> Dict[str, Any]:
+    """Localhost-only security audit log (pairing, failures, revokes, WS auth)."""
+    _require_localhost(request)
+    return {
+        "status": "success",
+        "events": _read_recent_jsonl(SECURITY_AUDIT_PATH, limit=limit),
+        "crash_reports": _read_recent_jsonl(CRASH_REPORTS_PATH, limit=20),
+    }
 
 
 @router.get("/lab", dependencies=[Depends(require_mobile_auth)])

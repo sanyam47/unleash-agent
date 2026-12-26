@@ -106,4 +106,23 @@ export const nativeCall = {
     });
     return () => sub.remove();
   },
+  consumePendingCrash: async (): Promise<{ message: string; stack: string; device_model: string; android_sdk: number } | null> => {
+    if (!nativeMod?.consumePendingCrash) return null;
+    try {
+      return (await nativeMod.consumePendingCrash()) || null;
+    } catch {
+      return null;
+    }
+  },
+  isIgnoringBatteryOptimizations: async (): Promise<boolean> => {
+    if (!nativeMod?.isIgnoringBatteryOptimizations) return true;
+    try {
+      return !!(await nativeMod.isIgnoringBatteryOptimizations());
+    } catch {
+      return false;
+    }
+  },
+  requestIgnoreBatteryOptimizations: (): void => {
+    try { nativeMod?.requestIgnoreBatteryOptimizations?.(); } catch { /* ignore */ }
+  },
 };

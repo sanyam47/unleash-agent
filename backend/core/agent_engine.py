@@ -1165,6 +1165,46 @@ def check_and_handle_repair_escalation(
 
 
 
+def can_run_tool_batch_parallel(norm_calls: List[Dict[str, Any]], read_only_tools: set) -> bool:
+    """
+    Industry-standard collision-free parallel tool batch guard:
+    - Allows parallel read-only tools freely.
+    - Allows parallel file edits/writes ONLY when every mutated file path is distinct
+      and does not collide with any read or other edit in the same batch.
+    - Forces sequential execution whenever any shell/stateful/unknown tool or path collision appears.
+    """
+    if len(norm_calls) <= 1:
+        return False
+    edit_tools = {"edit_file", "edit_project_file", "write_file", "create_project_file"}
+    mutated_paths: set = set()
+    read_paths: set = set()
+
+    def _norm_path(args: Dict[str, Any]) -> str:
+        raw = str(args.get("file_path") or args.get("path") or args.get("filename") or "").strip()
+        if not raw:
+            return ""
+        return raw.replace("\\", "/").strip().lower()
+
+    for c in norm_calls:
+        name = str(c.get("name") or "")
+        args = c.get("arguments") if isinstance(c.get("arguments"), dict) else {}
+        if name in read_only_tools:
+            rp = _norm_path(args)
+            if rp:
+                read_paths.add(rp)
+        elif name in edit_tools:
+            mp = _norm_path(args)
+            if not mp or mp in mutated_paths:
+                return False
+            mutated_paths.add(mp)
+        else:
+            return False
+
+    if mutated_paths & read_paths:
+        return False
+    return True
+
+
 def compact_frontier_messages(
     messages: List[Dict[str, Any]],
     context_window: int,

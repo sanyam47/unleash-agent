@@ -27,6 +27,7 @@ BALANCED_CORE_HOT_TOOLS: Tuple[str, ...] = (
     "list_dir",
     "read_file",
     "edit_file",
+    "manage_background_task",
     "write_file",
     "search_files",
     "run_command",
@@ -327,8 +328,8 @@ def run_balanced_harness(
     total_time_sec = 0.0
     final_reply = ""
     edited_since_last_cmd: List[str] = list(restored_edited)
-    keep_recent_turns = 8
-    obs_char_cap = 4500 if context_window <= 6144 else 7500
+    keep_recent_turns = max(6, min(24, int(context_window // 2048) * 2))
+    obs_char_cap = max(4500, min(24000, int(context_window * 0.45)))
     hard_step_ceiling = budget_steps if token_saver else min(36, budget_steps + 16)
     verification_prompts_sent = 0
     plan_gate_prompts_sent = 0
@@ -634,16 +635,22 @@ def run_balanced_harness(
                         allow_parallel_reads
                         and len(norm_calls) > 1
                         and len(norm_calls) <= 4
-                        and all(c["name"] in _BALANCED_READ_ONLY_TOOLS for c in norm_calls)
+                        and engine.can_run_tool_batch_parallel(norm_calls, _BALANCED_READ_ONLY_TOOLS)
                     )
                     if can_parallel:
                         with ThreadPoolExecutor(max_workers=min(4, len(norm_calls))) as pool:
                             par_res = list(pool.map(lambda c: (c, tracer.dispatch_traced_tool(dispatch_tool, step_num, c["name"], c["arguments"], context, proj_dir=proj_dir)), norm_calls))
                         b_obs = []
                         b_ok = False
+                        b_has_edit = False
                         for c_item, r_item in par_res:
                             if isinstance(r_item, dict) and r_item.get("status") != "error":
                                 b_ok = True
+                                if c_item["name"] in ("edit_file", "edit_project_file", "write_file", "create_project_file"):
+                                    b_has_edit = True
+                                    fp = str(c_item["arguments"].get("file_path") or c_item["arguments"].get("path") or c_item["arguments"].get("filename") or "").strip()
+                                    if fp and fp not in edited_since_last_cmd:
+                                        edited_since_last_cmd.append(fp)
                             messages.append({
                                 "role": "tool",
                                 "tool_call_id": c_item["id"],
@@ -658,7 +665,7 @@ def run_balanced_harness(
                         steps.append({
                             "step": step_num,
                             "thought": thought_str,
-                            "action": "batch_read",
+                            "action": "batch_parallel" if b_has_edit else "batch_read",
                             "args": {"actions": [{"action": c["name"], "args": c["arguments"]} for c in norm_calls]},
                             "observation": b_obs,
                             "status": "success" if b_ok else "error",

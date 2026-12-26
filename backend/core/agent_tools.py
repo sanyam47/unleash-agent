@@ -2404,6 +2404,7 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         if LocalPermissionController.is_strict_sandbox_active():
             host_bypass_tools = (
                 "run_host_cli", "host_cli", "run_host_command", "execute_host_command",
+                "manage_background_task",
                 "gui_computer_use", "computer_use",
                 "desktop_click", "mouse_click", "click_desktop",
                 "desktop_type", "keyboard_type", "type_desktop",
@@ -2419,6 +2420,27 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
                 }
     except Exception:
         pass
+
+    if tool_name == "manage_background_task":
+        from backend.core.background_jobs import (
+            start_background_job,
+            get_background_job_status,
+            list_background_jobs,
+            send_background_job_input,
+            kill_background_job,
+        )
+        act = str(args.get("action") or "list").strip().lower()
+        if act == "start":
+            return start_background_job(str(args.get("command") or ""), cwd=args.get("cwd"))
+        if act == "status":
+            return get_background_job_status(str(args.get("job_id") or ""), tail_lines=int(args.get("tail_lines") or 40))
+        if act == "send_input":
+            return send_background_job_input(str(args.get("job_id") or ""), str(args.get("input") or ""))
+        if act == "kill":
+            return kill_background_job(str(args.get("job_id") or ""))
+        if act == "list":
+            return list_background_jobs()
+        return {"status": "error", "error": f"Unknown manage_background_task action: {act}"}
 
     if tool_name in ("write_project_file", "write_file", "create_file", "overwrite_file"):
         path = args.get("file_path") or args.get("path") or args.get("filename")
@@ -3537,6 +3559,18 @@ FRONTIER_TOOLS_SCHEMA = [
         "parameters": {
             "query": "Text or regex pattern to search for",
             "dir_path": "Optional directory path (default '.')"
+        }
+    },
+    {
+        "name": "manage_background_task",
+        "description": "Start, inspect, list, send input to, or kill non-blocking background shell jobs (long builds, tests, dev servers) without blocking the turn.",
+        "parameters": {
+            "action": "'start', 'status', 'list', 'send_input', or 'kill'",
+            "command": "Shell command to run (required for action='start')",
+            "cwd": "Optional working directory for action='start'",
+            "job_id": "Background job ID (required for 'status', 'send_input', 'kill')",
+            "input": "Text to send to stdin (for action='send_input')",
+            "tail_lines": "Optional output tail line count (default 40)"
         }
     },
     {

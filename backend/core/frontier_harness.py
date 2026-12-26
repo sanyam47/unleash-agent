@@ -331,7 +331,8 @@ def run_frontier_harness(
     total_time_sec = 0.0
     final_reply = ""
     edited_since_last_cmd: List[str] = list(restored_edited)
-    keep_recent_turns = 16
+    keep_recent_turns = max(12, min(48, int(context_window // 4096) * 2))
+    obs_char_cap = max(12000, min(60000, int(context_window * 0.40)))
     hard_step_ceiling = budget_steps if token_saver else min(64, budget_steps + 16)
     verification_prompts_sent = 0
     plan_gate_prompts_sent = 0
@@ -664,7 +665,7 @@ def run_frontier_harness(
                         allow_parallel_reads
                         and len(norm_calls) > 1
                         and len(norm_calls) <= 6
-                        and all(c["name"] in _FRONTIER_READ_ONLY_TOOLS for c in norm_calls)
+                        and engine.can_run_tool_batch_parallel(norm_calls, _FRONTIER_READ_ONLY_TOOLS)
                     )
 
                     assistant_msg = {
@@ -683,10 +684,16 @@ def run_frontier_harness(
 
                         batch_obs = []
                         batch_ok = False
+                        batch_has_edit = False
                         for c_item, b_res in par_results:
                             if isinstance(b_res, dict) and b_res.get("status") != "error":
                                 batch_ok = True
-                            obs_txt = cap_tool_observation(json.dumps(b_res, indent=2))
+                                if c_item["name"] in ("edit_file", "edit_project_file", "write_file", "create_project_file"):
+                                    batch_has_edit = True
+                                    fp = str(c_item["arguments"].get("file_path") or c_item["arguments"].get("path") or c_item["arguments"].get("filename") or "").strip()
+                                    if fp and fp not in edited_since_last_cmd:
+                                        edited_since_last_cmd.append(fp)
+                            obs_txt = cap_tool_observation(json.dumps(b_res, indent=2), max_chars=obs_char_cap)
                             messages.append({
                                 "role": "tool",
                                 "tool_call_id": c_item["id"],
@@ -703,7 +710,7 @@ def run_frontier_harness(
                         steps.append({
                             "step": step_num,
                             "thought": thought_str,
-                            "action": "batch_read",
+                            "action": "batch_parallel" if batch_has_edit else "batch_read",
                             "args": {"actions": [{"action": c["name"], "args": c["arguments"]} for c in norm_calls]},
                             "observation": batch_obs,
                             "status": "success" if batch_ok else "error",
@@ -719,7 +726,7 @@ def run_frontier_harness(
                                 return _finish(early_exit)
 
                             is_err_step = tool_res.get("status") == "error" or (isinstance(tool_res.get("exit_code"), int) and tool_res.get("exit_code") != 0)
-                            obs_txt = cap_tool_observation(json.dumps(tool_res, indent=2))
+                            obs_txt = cap_tool_observation(json.dumps(tool_res, indent=2), max_chars=obs_char_cap)
                             from backend.core.agent_tools import build_loop_guard_nudge
                             loop_nudge, _, loop_detail = build_loop_guard_nudge(c_item["name"], c_item["arguments"], tool_res, recent_action_sigs)
                             if loop_nudge:

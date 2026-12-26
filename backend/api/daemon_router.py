@@ -935,3 +935,33 @@ def dismiss_pointer_endpoint() -> Dict[str, Any]:
     """Dismisses any currently visible Screen Pointer Overlay immediately."""
     from backend.core.pointer_overlay import dismiss_screen_pointer
     return dismiss_screen_pointer()
+
+
+# ---------------------------------------------------------------------------
+# Async Background Job Manager Endpoints
+# ---------------------------------------------------------------------------
+@router.get("/background-jobs")
+def list_background_jobs_endpoint() -> Dict[str, Any]:
+    """Lists active and recent async background jobs started by Unleash agents."""
+    from backend.core.background_jobs import list_background_jobs
+    return list_background_jobs()
+
+
+@router.get("/background-jobs/{job_id}")
+def get_background_job_endpoint(job_id: str, tail_lines: int = 40) -> Dict[str, Any]:
+    """Returns live status and rolling output tail for one background job."""
+    from backend.core.background_jobs import get_background_job_status
+    res = get_background_job_status(job_id, tail_lines=tail_lines)
+    if res.get("status") == "error":
+        raise HTTPException(status_code=404, detail=res.get("error", "Job not found."))
+    return res
+
+
+@router.post("/background-jobs/{job_id}/kill")
+def kill_background_job_endpoint(job_id: str) -> Dict[str, Any]:
+    """Terminates a running async background job cleanly."""
+    from backend.core.background_jobs import kill_background_job
+    res = kill_background_job(job_id)
+    if res.get("status") == "error":
+        raise HTTPException(status_code=404, detail=res.get("error", "Job not found."))
+    return res

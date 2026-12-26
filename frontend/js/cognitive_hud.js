@@ -606,3 +606,65 @@ async function sendMobileTestEvent(kind) {
         _setMobileToast('Could not queue alert.', true);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Live Background Job Wakeup Stream (SSE -> inline Chat Arena card)
+// ---------------------------------------------------------------------------
+function _appendBackgroundJobCard(ev) {
+    var thread = document.getElementById('chatMessagesThread');
+    if (!thread || !ev || !ev.job_id) return;
+    var ok = ev.status === 'completed';
+    var card = document.createElement('div');
+    card.style.cssText = 'margin:10px 0; padding:10px 12px; border-radius:8px; background:var(--bg-surface-elevated); border:1px solid ' + (ok ? 'rgba(16,185,129,0.35)' : 'rgba(248,113,113,0.35)') + '; font-size:0.78rem;';
+
+    var header = document.createElement('div');
+    header.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px;';
+
+    var title = document.createElement('div');
+    title.style.cssText = 'font-weight:600; color:' + (ok ? '#34d399' : '#f87171') + ';';
+    title.textContent = 'Background job ' + String(ev.status || 'done') + ' (exit ' + String(ev.exit_code ?? '?') + ', ' + String(ev.duration_sec ?? 0) + 's)';
+
+    var toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'btn-quiet';
+    toggleBtn.style.cssText = 'padding:2px 8px; font-size:0.7rem;';
+    toggleBtn.textContent = 'View Output';
+
+    header.appendChild(title);
+    header.appendChild(toggleBtn);
+
+    var cmdLine = document.createElement('div');
+    cmdLine.style.cssText = 'margin-top:4px; font-family:var(--font-mono); font-size:0.72rem; color:var(--text-secondary); word-break:break-all;';
+    cmdLine.textContent = String(ev.command || '');
+
+    var outPre = document.createElement('pre');
+    outPre.style.cssText = 'display:none; margin-top:8px; padding:8px; border-radius:6px; background:var(--bg-surface); color:var(--text-primary); font-family:var(--font-mono); font-size:0.7rem; max-height:180px; overflow:auto; white-space:pre-wrap;';
+    outPre.textContent = String(ev.output_tail || '(no output)');
+
+    toggleBtn.onclick = function () {
+        var showing = outPre.style.display !== 'none';
+        outPre.style.display = showing ? 'none' : 'block';
+        toggleBtn.textContent = showing ? 'View Output' : 'Hide Output';
+    };
+
+    card.appendChild(header);
+    card.appendChild(cmdLine);
+    card.appendChild(outPre);
+    thread.appendChild(card);
+    thread.scrollTop = thread.scrollHeight;
+}
+
+(function initBackgroundJobStream() {
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined') return;
+    if (window._unleashBgJobEs) return;
+    try {
+        var es = new EventSource('/api/daemon/background-jobs/stream');
+        window._unleashBgJobEs = es;
+        es.onmessage = function (msg) {
+            try {
+                var ev = JSON.parse(msg.data);
+                _appendBackgroundJobCard(ev);
+            } catch (_) {}
+        };
+    } catch (_) {}
+})();

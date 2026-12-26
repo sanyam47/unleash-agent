@@ -965,3 +965,39 @@ def kill_background_job_endpoint(job_id: str) -> Dict[str, Any]:
     if res.get("status") == "error":
         raise HTTPException(status_code=404, detail=res.get("error", "Job not found."))
     return res
+
+
+@router.get("/background-jobs/stream")
+async def stream_background_jobs_endpoint():
+    """Server-Sent Events stream pushing live background-job completion notifications to Chat Arena."""
+    import asyncio
+    import json
+    import queue as _q
+    from fastapi.responses import StreamingResponse
+    from backend.core.background_jobs import subscribe_job_events, unsubscribe_job_events
+
+    sub_q = subscribe_job_events()
+
+    async def _gen():
+        try:
+            yield ": connected\n\n"
+            while True:
+                try:
+                    ev = await asyncio.to_thread(sub_q.get, True, 15.0)
+                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                except _q.Empty:
+                    yield ": keepalive\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            unsubscribe_job_events(sub_q)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

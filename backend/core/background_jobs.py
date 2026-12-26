@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import collections
 import os
+import queue
 import secrets
 import subprocess
 import threading
@@ -69,9 +70,11 @@ class _BackgroundJob:
                 self.finished_ts = time.time()
                 if self.status == "running":
                     self.status = "completed" if rc == 0 else "failed"
+            snap = self.snapshot(tail_lines=20)
+            _publish_job_event(snap)
             if self._on_complete is not None:
                 try:
-                    self._on_complete(self.snapshot(tail_lines=20))
+                    self._on_complete(snap)
                 except Exception:
                     pass
 
@@ -96,6 +99,36 @@ class _BackgroundJob:
 _JOBS_LOCK = threading.RLock()
 _JOBS: Dict[str, _BackgroundJob] = {}
 _JOB_ORDER: List[str] = []
+_SUBS_LOCK = threading.Lock()
+_EVENT_SUBS: List["queue.Queue[Dict[str, Any]]"] = []
+
+
+def subscribe_job_events() -> "queue.Queue[Dict[str, Any]]":
+    """Subscribes a consumer queue to background-job completion events."""
+    q: "queue.Queue[Dict[str, Any]]" = queue.Queue(maxsize=64)
+    with _SUBS_LOCK:
+        _EVENT_SUBS.append(q)
+    return q
+
+
+def unsubscribe_job_events(q: "queue.Queue[Dict[str, Any]]") -> None:
+    """Removes a subscriber queue cleanly."""
+    with _SUBS_LOCK:
+        try:
+            _EVENT_SUBS.remove(q)
+        except ValueError:
+            pass
+
+
+def _publish_job_event(event: Dict[str, Any]) -> None:
+    """Broadcasts a job completion snapshot to all connected SSE listeners."""
+    with _SUBS_LOCK:
+        subs = list(_EVENT_SUBS)
+    for q in subs:
+        try:
+            q.put_nowait(event)
+        except queue.Full:
+            pass
 
 
 def _prune_old_jobs_unlocked() -> None:

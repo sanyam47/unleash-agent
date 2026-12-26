@@ -165,6 +165,7 @@ class HandFeatures:
     pointer_anchor: Tuple[float, float]  # Pure knuckle-relative finger vector (ignores whole-hand motion)
     pinch_mid: Tuple[float, float]
     index_dip_metric: float  # Positive impulse indicates downward/forward index tap/flick
+    two_finger_scroll_val: float = 0.0  # Tilt-invariant palm-axis projection of index+middle fingertips relative to knuckles
     pose_label: str = "OPEN"  # Dataset MLP prediction: OPEN | FIST | POINT | PINCH | PEACE | THREE
     pose_conf: float = 0.0
     pose_probs: Dict[str, float] = field(default_factory=dict)
@@ -205,6 +206,16 @@ def extract_hand_features(landmarks: List[Tuple[float, float, float]]) -> HandFe
     tip_to_mcp = _dist2d(index_tip, index_mcp) / palm_size
     index_dip_metric = dy_tip_mcp - 0.85 * tip_to_mcp
 
+    # Tilt-invariant 2-finger scroll metric along the hand's own palm axis (wrist -> middle_mcp).
+    # Works at any tilt angle and isolates finger motion from whole-arm movement.
+    px = middle_mcp[0] - wrist[0]
+    py = middle_mcp[1] - wrist[1]
+    plen = max(1e-4, math.hypot(px, py))
+    ux, uy = px / plen, py / plen
+    idx_proj = ((index_tip[0] - index_mcp[0]) * ux + (index_tip[1] - index_mcp[1]) * uy) / palm_size
+    mid_proj = ((middle_tip[0] - middle_mcp[0]) * ux + (middle_tip[1] - middle_mcp[1]) * uy) / palm_size
+    two_finger_scroll_val = 0.5 * (idx_proj + mid_proj)
+
     # Pure knuckle-relative index-finger vector: moving whole hand cancels out cleanly
     aim_x = (index_tip[0] - index_mcp[0]) / palm_size
     aim_y = (index_tip[1] - index_mcp[1]) / palm_size
@@ -239,6 +250,7 @@ def extract_hand_features(landmarks: List[Tuple[float, float, float]]) -> HandFe
         pointer_anchor=(aim_x, aim_y),
         pinch_mid=((thumb_tip[0] + index_tip[0]) * 0.5, (thumb_tip[1] + index_tip[1]) * 0.5),
         index_dip_metric=index_dip_metric,
+        two_finger_scroll_val=two_finger_scroll_val,
         pose_label=pose_label,
         pose_conf=pose_conf,
         pose_probs=pose_probs,
@@ -346,6 +358,9 @@ class GestureStateEngine:
 
         # Scroll / single-hand & two-hand zoom / 3-finger Windows swipe & right-click trackers
         self._scroll_prev_y: Optional[float] = None
+        self._scroll_neutral_f: Optional[float] = None
+        self._scroll_prev_f: Optional[float] = None
+        self._scroll_prev_t: Optional[float] = None
         self._scroll_accum: float = 0.0
         self._scroll_dir: int = 0
         self._scroll_rev_accum: float = 0.0
@@ -353,6 +368,11 @@ class GestureStateEngine:
         self._mid_zoom_prev_span: Optional[float] = None
         self._mid_zoom_accum: float = 0.0
         self._mid_zoom_arm_frames: int = 0
+        self._mid_tap_start_t: Optional[float] = None
+        self._mid_tap_start_span: Optional[float] = None
+        self._mid_tap_cursor: Optional[Tuple[int, int]] = None
+        self._mid_tap_zoomed: bool = False
+        self._mid_tap_last_click_t: float = -10.0
         self._zoom_prev_span: Optional[float] = None
         self._zoom_accum: float = 0.0
         self._zoom_arm_frames: int = 0
@@ -379,11 +399,18 @@ class GestureStateEngine:
         self._mid_zoom_prev_span = None
         self._mid_zoom_accum = 0.0
         self._mid_zoom_arm_frames = 0
+        self._mid_tap_start_t = None
+        self._mid_tap_start_span = None
+        self._mid_tap_cursor = None
+        self._mid_tap_zoomed = False
 
     def _reset_tap_and_scroll(self) -> None:
         self._dip_active = False
         self._dip_prev = None
         self._scroll_prev_y = None
+        self._scroll_neutral_f = None
+        self._scroll_prev_f = None
+        self._scroll_prev_t = None
         self._scroll_accum = 0.0
         self._scroll_dir = 0
         self._scroll_rev_accum = 0.0
@@ -454,21 +481,10 @@ class GestureStateEngine:
         if is_strong_fist and not (self._pinching and feat.pinch_ratio < 0.22) and not self._mid_zooming:
             return ("FIST", max(ext_score, mlp_conf, 0.72))
 
-        # High-confidence deliberate POINT (trusted across forward/side camera tilt unless tight pinch or HaGRID Open_Palm)
-        if (
-            (ext_cls == "Pointing_Up" and ext_score >= 0.48 and not (feat.middle_up and feat.ring_up))
-            or (
-                mlp_cls == "POINT"
-                and mlp_conf >= 0.65
-                and ext_cls not in ("Open_Palm", "Closed_Fist", "Victory")
-                and not (feat.pinch_ratio < 0.16 and not feat.index_up)
-            )
-        ):
-            if not (self._pinching and feat.pinch_ratio < pinch_thresh):
-                return ("POINT", max(ext_score, mlp_conf, 0.75))
-
-        # Single-hand Thumb + Middle Pinch In / Pinch Out -> Zoom (guarded away from Point, Drag, Fist, Open)
         strict_single_index = feat.index_up and (not feat.middle_up) and (not feat.ring_up) and (not feat.pinky_up)
+        # Single-hand Thumb + Middle Pinch (checked BEFORE POINT so pinching never hijacks into cursor move!):
+        # - Quick 1x / 2x tap -> Left Click / Double Click at locked cursor (Option B)
+        # - Hold & pull apart/together -> Smooth Zoom In / Zoom Out (Ctrl + Wheel)
         mid_span_ok = (
             self._mid_zooming
             and feat.mid_pinch_ratio < self.MID_ZOOM_OFF_RATIO
@@ -482,12 +498,23 @@ class GestureStateEngine:
         )
         if (
             mid_span_ok
-            and (self._mid_zooming or feat.middle_up)
             and (self._mid_zooming or not feat.ring_up)
             and (not feat.pinky_up)
-            and (not strict_single_index)
         ):
-            return ("MID_ZOOM", 0.90)
+            return ("MID_ZOOM", 0.92)
+
+        # High-confidence deliberate POINT (trusted across forward/side camera tilt unless tight pinch or HaGRID Open_Palm)
+        if (
+            (ext_cls == "Pointing_Up" and ext_score >= 0.48 and not (feat.middle_up and feat.ring_up))
+            or (
+                mlp_cls == "POINT"
+                and mlp_conf >= 0.65
+                and ext_cls not in ("Open_Palm", "Closed_Fist", "Victory")
+                and not (feat.pinch_ratio < 0.16 and not feat.index_up)
+            )
+        ):
+            if not (self._pinching and feat.pinch_ratio < pinch_thresh):
+                return ("POINT", max(ext_score, mlp_conf, 0.75))
 
         # Pinch / Drag check (OK pose OR explicit thumb-index contact; guard away from FIST curl noise)
         fist_blocking_pinch = (
@@ -666,7 +693,9 @@ class GestureStateEngine:
             self._smooth_palm = 0.85 * self._smooth_palm + 0.15 * feat.palm_size
         palm = max(0.035, self._smooth_palm)
 
-        # 1b. Single-Hand Thumb + Middle Pinch In / Pinch Out -> Zoom (Ctrl + Wheel)
+        # 1b. Single-Hand Thumb + Middle Pinch (Option B):
+        # - Quick 1x / 2x tap (<0.28s, no spread) -> CLICK / DBL_CLICK at locked cursor (zero cursor jump)
+        # - Hold (>=0.28s) or pull apart/together -> Smooth Zoom In / Zoom Out (Ctrl + Wheel)
         if pose_cls == "MID_ZOOM":
             if self._dragging:
                 act.left_up = True
@@ -675,16 +704,31 @@ class GestureStateEngine:
                 self._prev_drag_pos = None
             self._reset_point_tracking()
             self._reset_tap_and_scroll()
-            self._mid_zooming = True
-            self._mid_zoom_arm_frames += 1
             span = feat.mid_pinch_ratio
-            if self._mid_zoom_prev_span is None or self._mid_zoom_arm_frames < 2:
+            if not self._mid_zooming:
+                self._mid_zooming = True
+                self._mid_zoom_arm_frames = 1
                 self._mid_zoom_prev_span = span
                 self._mid_zoom_accum = 0.0
+                self._mid_tap_start_t = now
+                self._mid_tap_start_span = span
+                self._mid_tap_cursor = self._cursor
+                self._mid_tap_zoomed = False
                 act.state = "ZOOM"
                 self.current_state = "ZOOM"
                 return act
-            delta_span = span - self._mid_zoom_prev_span
+
+            self._mid_zoom_arm_frames += 1
+            hold_sec = now - (self._mid_tap_start_t if self._mid_tap_start_t is not None else now)
+            spread_from_start = abs(span - (self._mid_tap_start_span if self._mid_tap_start_span is not None else span))
+            if not self._mid_tap_zoomed and hold_sec < 0.28 and spread_from_start < 0.14:
+                self._mid_zoom_prev_span = span
+                act.state = "ZOOM"
+                self.current_state = "ZOOM"
+                return act
+
+            self._mid_tap_zoomed = True
+            delta_span = span - (self._mid_zoom_prev_span if self._mid_zoom_prev_span is not None else span)
             self._mid_zoom_prev_span = span
             if abs(delta_span) < 0.025:
                 delta_span = 0.0
@@ -698,7 +742,29 @@ class GestureStateEngine:
                 act.state = "ZOOM"
             self.current_state = act.state
             return act
-        self._reset_mid_zoom()
+
+        # Transitioning out of Thumb + Middle pinch: if it was a quick tap (no zoom), fire CLICK / DBL_CLICK!
+        if self._mid_zooming:
+            was_quick_tap = (
+                (not self._mid_tap_zoomed)
+                and self._mid_tap_start_t is not None
+                and (now - self._mid_tap_start_t) <= 0.34
+            )
+            tap_pt = self._mid_tap_cursor or self._cursor
+            self._reset_mid_zoom()
+            if was_quick_tap:
+                is_double = (now - self._mid_tap_last_click_t) <= self.DOUBLE_TAP_WINDOW
+                if is_double:
+                    self._mid_tap_last_click_t = -10.0
+                    act.state = "DBL_CLICK"
+                else:
+                    self._mid_tap_last_click_t = now
+                    act.state = "CLICK"
+                act.click = tap_pt
+                self.current_state = act.state
+                return act
+        else:
+            self._reset_mid_zoom()
 
         # Pre-compute index tap velocity so fast downward clicks don't accidentally hijack into PINCH
         dip_vel_preview = 0.0
@@ -867,27 +933,52 @@ class GestureStateEngine:
             return act
         self._fist_start_t = None
 
-        # 5. Two Fingers Up (Peace / Victory) -> Smooth Scroll (with reversal hysteresis; OPEN/FIST clutch resets)
+        # 5. Two Fingers Up (Peace / Victory) -> Tilt-Invariant Finger Flick + Hold Auto-Scroll
+        # - Move/cycle 2 fingers up & down (no need to wave whole arm) -> immediate proportional scroll
+        # - Hold 2 fingers curled down past neutral -> smooth continuous auto-scroll down; return to neutral -> stops instantly
+        # - Still accepts gentle whole-hand vertical motion when fingers stay neutral
         if pose_cls == "PEACE":
             self._reset_point_tracking()
             self._three_start_t = None
             self._three_anchor = None
             self._three_swiped = False
+            cur_f = float(feat.two_finger_scroll_val)
             cur_y = feat.palm_center[1] / palm
-            if self._scroll_prev_y is None:
+            if self._scroll_neutral_f is None or self._scroll_prev_f is None or self._scroll_prev_t is None:
+                self._scroll_neutral_f = cur_f
+                self._scroll_prev_f = cur_f
                 self._scroll_prev_y = cur_y
+                self._scroll_prev_t = now
                 self._scroll_accum = 0.0
                 self._scroll_dir = 0
                 self._scroll_rev_accum = 0.0
             else:
-                dy = cur_y - self._scroll_prev_y
+                dt_s = max(0.0, min(0.15, now - self._scroll_prev_t))
+                self._scroll_prev_t = now
+                # Slowly track higher extended peak as neutral so any tilt angle settles naturally
+                if cur_f > self._scroll_neutral_f:
+                    self._scroll_neutral_f = 0.85 * self._scroll_neutral_f + 0.15 * cur_f
+                df = cur_f - self._scroll_prev_f
+                self._scroll_prev_f = cur_f
+                dy = cur_y - (self._scroll_prev_y if self._scroll_prev_y is not None else cur_y)
                 self._scroll_prev_y = cur_y
-                raw_scroll = (-dy) * 7.5
-                if self._scroll_dir != 0 and (raw_scroll * self._scroll_dir) < 0:
-                    # Absorb minor bounce / reset drift until user deliberately swipes >= 2.2 notches opposite
+
+                offset_from_neutral = cur_f - self._scroll_neutral_f  # negative = bent/curled down
+                raw_scroll = 0.0
+                if offset_from_neutral <= -0.18:
+                    # Held down -> smooth continuous auto-scroll down (stops immediately when raised back to neutral)
+                    strength = min(1.0, (abs(offset_from_neutral) - 0.18) / 0.30)
+                    raw_scroll = -(5.0 + 7.0 * strength) * dt_s
+                else:
+                    # Finger flick/cycle + optional palm vertical fallback
+                    finger_scroll = df * 12.0 if abs(df) >= 0.015 else 0.0
+                    palm_scroll = (-dy) * 7.5 if abs(dy) >= 0.01 else 0.0
+                    raw_scroll = finger_scroll if abs(finger_scroll) >= abs(palm_scroll) else palm_scroll
+
+                if self._scroll_dir != 0 and (raw_scroll * self._scroll_dir) < 0 and offset_from_neutral > -0.18:
                     self._scroll_rev_accum += raw_scroll
-                    if abs(self._scroll_rev_accum) >= 2.2:
-                        excess = self._scroll_rev_accum - (2.2 if self._scroll_rev_accum > 0 else -2.2)
+                    if abs(self._scroll_rev_accum) >= 2.0:
+                        excess = self._scroll_rev_accum - (2.0 if self._scroll_rev_accum > 0 else -2.0)
                         self._scroll_dir = 0
                         self._scroll_rev_accum = 0.0
                         self._scroll_accum = excess
@@ -904,6 +995,9 @@ class GestureStateEngine:
             self.current_state = "SCROLL"
             return act
         self._scroll_prev_y = None
+        self._scroll_neutral_f = None
+        self._scroll_prev_f = None
+        self._scroll_prev_t = None
         self._scroll_accum = 0.0
         self._scroll_dir = 0
         self._scroll_rev_accum = 0.0
@@ -1228,7 +1322,7 @@ class GesturePilotService:
         if evt_ref is not None:
             evt_ref.set()
         if t_ref and t_ref.is_alive():
-            t_ref.join(timeout=0.8)
+            t_ref.join(timeout=2.5)
         if self._engine is not None:
             rel = self._engine.release_drag_if_held()
             if rel:

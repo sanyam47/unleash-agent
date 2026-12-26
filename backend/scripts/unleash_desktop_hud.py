@@ -560,6 +560,14 @@ class BackendBridge:
             self._visual_state.gesture_state = "READY" if new_state else "OFF"
 
         def _worker():
+            if not new_state:
+                # Always stop any orphaned local standalone gesture worker in this HUD process too.
+                try:
+                    if "backend.core.gesture_pilot" in sys.modules:
+                        from backend.core.gesture_pilot import stop_gesture_mode
+                        stop_gesture_mode()
+                except Exception:
+                    pass
             server_reachable = False
             try:
                 res = self._http_json("/api/daemon/gesture/toggle", method="POST", payload={"active": new_state}, timeout=6.0)

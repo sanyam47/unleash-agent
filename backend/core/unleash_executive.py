@@ -1260,6 +1260,16 @@ def _validate_tool_action_args(parsed: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _assistant_name() -> str:
+    """Returns the active assistant name from voice_config.json (single source of truth)."""
+    try:
+        from backend.core.voice_pilot import get_assistant_name
+        name = str(get_assistant_name() or "").strip()
+        return name or "Unleash"
+    except Exception:
+        return "Unleash"
+
+
 def _narrate_tool_outcome_with_llm(
     active_model: str,
     ollama_url: str,
@@ -1274,7 +1284,7 @@ def _narrate_tool_outcome_with_llm(
         {
             "role": "system",
             "content": (
-                "You are Unleash. Report the exact outcome of the tool run below in ONE brief, direct, honest sentence. "
+                f"You are {_assistant_name()}. Report the exact outcome of the tool run below in ONE brief, direct, honest sentence. "
                 "Never claim success if steps_executed is 0 or status is 'aborted'/'error'. Output plain text only."
             ),
         },
@@ -2596,7 +2606,7 @@ def _execute_parsed_executive_action(
                     body = json.dumps({
                         "model": active_model,
                         "messages": [
-                            {"role": "system", "content": "You are Unleash, the user's local AI assistant. Reply naturally in 1 short spoken sentence."},
+                            {"role": "system", "content": f"You are {_assistant_name()}, the user's local AI assistant. Reply naturally in 1 short spoken sentence."},
                             {"role": "user", "content": clean},
                         ],
                         "stream": False,
@@ -2690,7 +2700,7 @@ def _execute_parsed_executive_action(
             {
                 "role": "system",
                 "content": (
-                    "You are Unleash, reporting live status from the user's Windows laptop. "
+                    f"You are {_assistant_name()}, reporting live status from the user's Windows laptop. "
                     "Answer the user's exact question concisely (1-2 sentences) using ONLY the live telemetry JSON below. "
                     "If seconds_since_last_input < 120, someone is actively using the mouse/keyboard right now; "
                     "if higher, the laptop appears idle. Never invent details not in the telemetry."
@@ -3121,8 +3131,9 @@ def dispatch_semantic_executive_action(
     # Keep ALL static rules, JSON schema, guidelines, and few-shot examples FIRST as a byte-identical prefix
     # so local Ollama KV cache and cloud prefix caching hit across every turn (all 3 tiers).
     # All volatile live fields (clock, ambient state, advisories) are pinned strictly at the END.
+    assistant_name = _assistant_name()
     system_instruction = (
-        "You are Unleash, an autonomous local AI executive OS pilot operating directly on this Windows workstation. If the user addresses you by a wake word (like 'unleash') or asks about it, they mean YOU—never the fictional Marvel/MCU character.\n"
+        f"You are {assistant_name}, an autonomous local AI executive OS pilot operating directly on this Windows workstation. If the user addresses you by a wake word (like '{assistant_name.lower()}') or asks about it, they mean YOU—never the fictional Marvel/MCU character.\n"
         "Analyze the user's intent from their natural language. You have executive control over desktop apps, browser URLs, live web lookup, system controls, and diagnostics.\n"
         "Output ONLY a valid JSON object matching this exact schema:\n"
         "{\n"
@@ -3540,7 +3551,7 @@ def dispatch_brainstorm_turn(
                     return exec_res
 
         sys_prompt = (
-            "You are Unleash-Agent in live spoken brainstorming mode with the user. "
+            f"You are {_assistant_name()} in live spoken brainstorming mode with the user. "
             "Be a crisp, sharp engineering thought partner (2-4 natural spoken sentences, zero markdown). "
             "If you don't know a specific factual detail or past event, say you don't have verified info instead of guessing.\n"
             f"{screen_context}"
@@ -3557,7 +3568,7 @@ def dispatch_brainstorm_turn(
     # 3. Balanced / Frontier (7B+ or Cloud): Pure LLM Pull + deep collaborative partner mode
     now_clock_str = time.strftime("%I:%M %p on %A, %B %d, %Y")
     pure_pull_prompt = (
-        "You are Unleash-Agent, an authentic senior engineering partner in a live continuous voice brainstorming session. "
+        f"You are {_assistant_name()}, an authentic senior engineering partner in a live continuous voice brainstorming session. "
         f"Live Real-Time Clock: {now_clock_str}\n"
         "Think critically, diagnose bugs clearly, suggest concrete alternatives, and ask smart follow-up questions in natural spoken language (no markdown bullets or code walls unless brief).\n"
         "DYNAMIC TOOL HOOKS (emit ONLY a single line starting with the hook when needed):\n"
@@ -3587,7 +3598,7 @@ def dispatch_brainstorm_turn(
             {
                 "role": "system",
                 "content": (
-                    "You are Unleash-Agent diagnosing an issue visible on the user's screen during a live spoken collaboration. "
+                    f"You are {_assistant_name()} diagnosing an issue visible on the user's screen during a live spoken collaboration. "
                     "Use ONLY the live screen and active environment observations below to answer crisply in 2-4 spoken sentences.\n"
                     f"{screen_ctx}"
                 ),

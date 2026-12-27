@@ -298,6 +298,27 @@ def get_voice_config() -> Dict[str, Any]:
     return load_voice_config()
 
 
+def get_assistant_name() -> str:
+    """Single source of truth for the assistant's display/persona name.
+
+    Resolution order:
+    1. Explicit ``assistant_name`` in voice_config.json (when non-empty).
+    2. First non-empty entry in ``wake_words`` (capitalized, e.g. ``"Jarvis"``).
+    3. ``"Unleash"`` default.
+    """
+    cfg = load_voice_config()
+    explicit = str(cfg.get("assistant_name") or "").strip()
+    if explicit:
+        return explicit
+    wake_words = cfg.get("wake_words")
+    if isinstance(wake_words, list):
+        for w in wake_words:
+            cleaned = str(w or "").strip()
+            if cleaned:
+                return cleaned.capitalize()
+    return "Unleash"
+
+
 def save_voice_config(config: Dict[str, Any]):
     """Saves voice configuration to disk."""
     try:

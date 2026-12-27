@@ -13,6 +13,12 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2026-12-27 — Single-Source-of-Truth Assistant Name (`get_assistant_name()`)
+- **Symptom:** The executive prompt hardcoded `"You are Unleash"` / `"You are Unleash-Agent"` (and even referenced `'unleash'` as the example wake word), clashing with users' configured wake words (`wake_words: ["jarvis"]`) and baked Modelfile personas (e.g. `jarvis-qlora:latest`).
+- **Root Cause:** No shared helper resolved the active assistant name from `voice_config.json`.
+- **Fix & Result:** Added `get_assistant_name()` in `backend/core/voice_pilot.py` (resolution: `assistant_name` → first capitalized `wake_words` entry → `"Unleash"`) and `_assistant_name()` in `backend/core/unleash_executive.py`, replacing all 7 hardcoded `"You are Unleash"` / `"You are Unleash-Agent"` system prompts while keeping the static prefix cache-stable across turns.
+- **Prevention:** Unit-tested all 3 resolution branches (`assistant_name` override, `wake_words` fallback, `"Unleash"` default) plus `verify_os_pilot_hardening.py` and `verify_wake_word_and_study_routing.py`.
+
 ### 2026-12-27 — Live `repo_bench` Battle-Test: `-39%` Steps, `-32%` Time, `-35%` Tokens & `store_relation()` `NoneType` Fix
 - **Benchmark (`cloud:gemini:gemini-3.5-flash-lite`, `repo_bench` vs Dec 3 baseline):**
   - `pass@1`: **`4/5` (`80.0%`)** → **`4/5` (`80.0%`)** (0 regressions; task 5 `repo_ts_invoice_ledger` hit a 25s Gemini HTTP 429 backoff and timed out at `120s`)

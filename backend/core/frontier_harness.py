@@ -157,6 +157,7 @@ def run_frontier_harness(
     chat_history: Optional[List[Dict[str, Any]]] = None,
     resume_checkpoint: Optional[Dict[str, Any]] = None,
     token_saver: bool = False,
+    depth: int = 0,
     _subagent_depth: int = 0,
 ) -> Dict[str, Any]:
     """
@@ -322,6 +323,7 @@ def run_frontier_harness(
             )
 
     context = {
+        "depth": int(depth or 0),
         "project_name": clean_proj,
         "model": model,
         "_subagent_depth": int(_subagent_depth),

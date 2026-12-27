@@ -612,7 +612,46 @@ async function sendMobileTestEvent(kind) {
 // ---------------------------------------------------------------------------
 function _appendBackgroundJobCard(ev) {
     var thread = document.getElementById('chatMessagesThread');
-    if (!thread || !ev || !ev.job_id) return;
+    if (!thread || !ev) return;
+    if (ev.event_type === 'subagent' && ev.subagent_id) {
+        var subOk = ev.status === 'completed';
+        var sCard = document.createElement('div');
+        sCard.style.cssText = 'margin:10px 0; padding:10px 12px; border-radius:8px; background:var(--bg-surface-elevated); border:1px solid ' + (subOk ? 'rgba(96,165,250,0.4)' : 'rgba(248,113,113,0.35)') + '; font-size:0.78rem;';
+
+        var sHead = document.createElement('div');
+        sHead.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px;';
+
+        var sTitle = document.createElement('div');
+        sTitle.style.cssText = 'font-weight:600; color:' + (subOk ? '#93c5fd' : '#f87171') + ';';
+        sTitle.textContent = 'Subagent "' + String(ev.role || 'Helper') + '" ' + String(ev.status || 'done') + ' (' + String(ev.steps_taken ?? 0) + ' steps, ' + String(ev.duration_sec ?? 0) + 's)';
+
+        var sBtn = document.createElement('button');
+        sBtn.type = 'button';
+        sBtn.className = 'btn-quiet';
+        sBtn.style.cssText = 'padding:2px 8px; font-size:0.7rem;';
+        sBtn.textContent = 'View Summary';
+
+        sHead.appendChild(sTitle);
+        sHead.appendChild(sBtn);
+
+        var sBody = document.createElement('pre');
+        sBody.style.cssText = 'display:none; margin-top:8px; padding:8px; border-radius:6px; background:var(--bg-surface); color:var(--text-primary); font-family:var(--font-mono); font-size:0.71rem; max-height:200px; overflow:auto; white-space:pre-wrap;';
+        var filesLine = (Array.isArray(ev.created_files) && ev.created_files.length) ? ('\nFiles: ' + ev.created_files.join(', ')) : '';
+        sBody.textContent = String(ev.summary || ev.error || '(no summary)') + filesLine;
+
+        sBtn.onclick = function () {
+            var showing = sBody.style.display !== 'none';
+            sBody.style.display = showing ? 'none' : 'block';
+            sBtn.textContent = showing ? 'View Summary' : 'Hide Summary';
+        };
+
+        sCard.appendChild(sHead);
+        sCard.appendChild(sBody);
+        thread.appendChild(sCard);
+        thread.scrollTop = thread.scrollHeight;
+        return;
+    }
+    if (!ev.job_id) return;
     var ok = ev.status === 'completed';
     var card = document.createElement('div');
     card.style.cssText = 'margin:10px 0; padding:10px 12px; border-radius:8px; background:var(--bg-surface-elevated); border:1px solid ' + (ok ? 'rgba(16,185,129,0.35)' : 'rgba(248,113,113,0.35)') + '; font-size:0.78rem;';

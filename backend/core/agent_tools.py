@@ -2421,6 +2421,30 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
     except Exception:
         pass
 
+    if tool_name == "manage_subagent":
+        from backend.core.subagent_runner import (
+            spawn_subagent,
+            list_subagents,
+            get_subagent_status,
+            kill_subagent,
+        )
+        act = str(args.get("action") or "list").strip().lower()
+        if act == "spawn":
+            return spawn_subagent(
+                role=str(args.get("role") or "Helper Agent"),
+                prompt=str(args.get("prompt") or ""),
+                model=str(args.get("model") or model_scope),
+                project_name=project_name,
+                depth=int(context.get("depth") or 0),
+            )
+        if act == "status":
+            return get_subagent_status(str(args.get("subagent_id") or ""))
+        if act == "kill":
+            return kill_subagent(str(args.get("subagent_id") or ""))
+        if act == "list":
+            return list_subagents()
+        return {"status": "error", "error": f"Unknown manage_subagent action: {act}"}
+
     if tool_name == "manage_background_task":
         from backend.core.background_jobs import (
             start_background_job,
@@ -3559,6 +3583,16 @@ FRONTIER_TOOLS_SCHEMA = [
         "parameters": {
             "query": "Text or regex pattern to search for",
             "dir_path": "Optional directory path (default '.')"
+        }
+    },
+    {
+        "name": "manage_subagent",
+        "description": "Spawn, inspect, list, or kill async helper subagents governed by the 2-axis Model x Hardware policy (blocked on compact tier; sequential relay on edge GPU; parallel on Cloud/pro GPU; max depth 1).",
+        "parameters": {
+            "action": "'spawn', 'status', 'list', or 'kill'",
+            "role": "Short role name for action='spawn' (e.g. 'Codebase Researcher', 'Test Verifier')",
+            "prompt": "Clear task prompt for action='spawn'",
+            "subagent_id": "Subagent ID for 'status' or 'kill'"
         }
     },
     {

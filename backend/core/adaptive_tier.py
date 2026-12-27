@@ -177,7 +177,66 @@ def probe_active_compute_tier(model_name: Optional[str] = None, user_override: O
         profile["embedding_profile"] = resolve_embedding_runtime_profile()
     except Exception:
         profile["embedding_profile"] = {"backend": "pytorch", "reason": "Default full-precision fallback"}
+    try:
+        profile["subagent_policy"] = resolve_subagent_policy(model_name=model_name, tier_profile=profile)
+    except Exception:
+        profile["subagent_policy"] = {"can_spawn": False, "max_concurrent": 1, "max_depth": 1, "hw_tier": "edge_gpu", "model_tier": "compact"}
     return profile
+
+
+def resolve_subagent_policy(
+    model_name: Optional[str] = None,
+    ollama_url: Optional[str] = None,
+    tier_profile: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Practical 2-Axis Subagent Guardrail Policy:
+      - Axis 1 (Model Tier): controls intelligence rules (whether spawning is allowed & step cap).
+      - Axis 2 (Hardware Tier): controls safe concurrency (1 sequential relay on CPU/edge GPU,
+        3 on 20GB+ pro GPUs, 5 truly parallel on Cloud APIs).
+    """
+    prof = tier_profile or {}
+    param_prof = prof.get("param_profile") or get_model_parameter_profile(model_name, ollama_url=ollama_url)
+    model_tier = str(param_prof.get("param_tier") or "balanced").lower()
+    is_cloud = bool(param_prof.get("is_cloud", False))
+
+    if is_cloud:
+        hw_tier = "cloud"
+        max_concurrent = 5
+    else:
+        vram_gb = float(prof.get("vram_total_gb") or prof.get("vram_gb") or 0.0)
+        has_gpu = bool(prof.get("has_gpu", False) or (prof.get("tier") == ExecutionTier.LITE_EDGE))
+        if not has_gpu:
+            try:
+                gpu_info = get_realtime_gpu_headroom_mb()
+                has_gpu = bool(gpu_info.get("has_gpu", False))
+                vram_gb = max(vram_gb, float(gpu_info.get("vram_total_gb") or gpu_info.get("vram_gb") or 0.0))
+            except Exception:
+                pass
+        if has_gpu and vram_gb >= 20.0:
+            hw_tier = "pro_gpu"
+            max_concurrent = 3
+        elif has_gpu:
+            hw_tier = "edge_gpu"
+            max_concurrent = 1
+        else:
+            hw_tier = "cpu_low"
+            max_concurrent = 1
+
+    can_spawn = model_tier in ("balanced", "frontier")
+    child_max_steps = 20 if model_tier == "frontier" else (12 if model_tier == "balanced" else 0)
+    return {
+        "can_spawn": can_spawn,
+        "model_tier": model_tier,
+        "hw_tier": hw_tier,
+        "max_concurrent": max_concurrent,
+        "max_depth": 1,
+        "child_max_steps": child_max_steps,
+        "reason": (
+            f"model={model_tier}, hw={hw_tier} -> "
+            + (f"up to {max_concurrent} concurrent subagent(s)" if can_spawn else "subagents disabled on compact tier")
+        ),
+    }
 
 
 def resolve_embedding_runtime_profile(total_ram_gb: Optional[float] = None) -> Dict[str, Any]:

@@ -1001,3 +1001,33 @@ async def stream_background_jobs_endpoint():
             "X-Accel-Buffering": "no",
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# Async Subagent Orchestration Endpoints (2-Axis Policy)
+# ---------------------------------------------------------------------------
+@router.get("/subagents")
+def list_subagents_endpoint() -> Dict[str, Any]:
+    """Lists active and recent async subagents."""
+    from backend.core.subagent_runner import list_subagents
+    return list_subagents()
+
+
+@router.get("/subagents/{subagent_id}")
+def get_subagent_endpoint(subagent_id: str) -> Dict[str, Any]:
+    """Returns live status and summary for one subagent."""
+    from backend.core.subagent_runner import get_subagent_status
+    res = get_subagent_status(subagent_id)
+    if res.get("status") == "error":
+        raise HTTPException(status_code=404, detail=res.get("error", "Subagent not found."))
+    return res
+
+
+@router.post("/subagents/{subagent_id}/kill")
+def kill_subagent_endpoint(subagent_id: str) -> Dict[str, Any]:
+    """Stops a queued or running async subagent cleanly."""
+    from backend.core.subagent_runner import kill_subagent
+    res = kill_subagent(subagent_id)
+    if res.get("status") == "error":
+        raise HTTPException(status_code=404, detail=res.get("error", "Subagent not found."))
+    return res

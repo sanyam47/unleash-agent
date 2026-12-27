@@ -121,7 +121,7 @@ def unsubscribe_job_events(q: "queue.Queue[Dict[str, Any]]") -> None:
 
 
 def _publish_job_event(event: Dict[str, Any]) -> None:
-    """Broadcasts a job completion snapshot to all connected SSE listeners."""
+    """Broadcasts a job or subagent completion snapshot to all connected SSE listeners."""
     with _SUBS_LOCK:
         subs = list(_EVENT_SUBS)
     for q in subs:
@@ -131,14 +131,23 @@ def _publish_job_event(event: Dict[str, Any]) -> None:
             pass
 
 
+def publish_background_event(event: Dict[str, Any]) -> None:
+    """Public helper allowing subagent completion cards to share the live SSE wakeup stream."""
+    _publish_job_event(event)
+
+
 def _prune_old_jobs_unlocked() -> None:
-    while len(_JOB_ORDER) > _MAX_RETAINED_JOBS:
-        oldest_id = _JOB_ORDER[0]
-        j = _JOBS.get(oldest_id)
+    if len(_JOB_ORDER) <= _MAX_RETAINED_JOBS:
+        return
+    idx = 0
+    while len(_JOB_ORDER) > _MAX_RETAINED_JOBS and idx < len(_JOB_ORDER):
+        jid = _JOB_ORDER[idx]
+        j = _JOBS.get(jid)
         if j is not None and j.status == "running":
-            break
-        _JOB_ORDER.pop(0)
-        _JOBS.pop(oldest_id, None)
+            idx += 1
+            continue
+        _JOB_ORDER.pop(idx)
+        _JOBS.pop(jid, None)
 
 
 def start_background_job(

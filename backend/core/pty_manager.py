@@ -575,6 +575,18 @@ class PersistentShellSession:
             if observed_cwd and os.path.isdir(observed_cwd):
                 self.cwd = str(Path(observed_cwd).resolve())
 
+            if self.isolation_engine == "windows_appcontainer_pty":
+                cmd_low = cmd_clean.lower()
+                err_low = clean_stderr.lower()
+                is_node_cmd = any(tok in cmd_low for tok in ("node ", "node.exe", "npm ", "npx ", "tsc ")) or cmd_low.strip() in ("node", "npm", "npx", "tsc")
+                if is_node_cmd and (exit_code in (9009, -1073741502) or "access is denied" in err_low):
+                    clean_stderr = (
+                        clean_stderr.rstrip()
+                        + "\n[Sandbox Note]: Node.js cannot initialize inside a zero-capability Windows AppContainer "
+                        "(ACL Access Denied / 0xC0000142). Do NOT search for node.exe in a loop; either turn on Docker Desktop "
+                        "(for air-gapped Node.js execution) or report that Node.js runtime verification requires Docker.\n"
+                    ).lstrip("\n")
+
             return {
                 "status": "success" if exit_code == 0 else "error",
                 "command": cmd_clean,

@@ -13,6 +13,16 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2026-12-27 — Live `repo_bench` Battle-Test: `-39%` Steps, `-32%` Time, `-35%` Tokens & `store_relation()` `NoneType` Fix
+- **Benchmark (`cloud:gemini:gemini-3.5-flash-lite`, `repo_bench` vs Dec 3 baseline):**
+  - `pass@1`: **`4/5` (`80.0%`)** → **`4/5` (`80.0%`)** (0 regressions; task 5 `repo_ts_invoice_ledger` hit a 25s Gemini HTTP 429 backoff and timed out at `120s`)
+  - Avg steps: `17.4` → **`10.6`** (**`-39.1%`**)
+  - Avg elapsed time: `111.72s` → **`75.49s`** (**`-32.4%`**)
+  - Total tokens: `7,860` → **`5,100`** (**`-35.1%`**)
+- **Bug Caught:** `[RunTracer] Non-fatal exception at stage=async_memory_sync: 'NoneType' object is not subscriptable` fired on all 4 passing tasks.
+- **Root Cause:** `memory_pilot.store_relation()` (`line 677–678`) subscripted `s_row[0]` / `t_row[0]` after `store_entity()` intentionally skipped ephemeral test project names (`eval_*`).
+- **Fix & Result:** Added `if not s_row or not t_row: skipped = True; return` and returned `{"status": "skipped", ...}`.
+
 ### 2026-12-27 — Frontier Harness Parity Pass: 1M Context, Dynamic Compaction, Parallel Edits, Prefix Caching, SSE Background Jobs & 2-Axis Subagents (`9985781` → `c0e71fc`)
 - **Symptom:** Even with strong cloud models, `chat_router.py` capped `context_window` at `64K` and sliced history to `prior_history[-6:]`; `balanced_harness.py` / `frontier_harness.py` used fixed `keep_recent_turns` (`8 / 16`) and `obs_char_cap` (`4500 / 7500`); `unleash_executive.py` put `Live Real-Time Clock` and ambient telemetry at line 2 (invalidating KV/prefix caches every turn); parallel batching skipped non-overlapping edits; no async background job or subagent SSE wakeups existed.
 - **Fix & Result:**

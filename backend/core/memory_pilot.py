@@ -663,7 +663,10 @@ def store_relation(source_name: str, relation: str, target_name: str, confidence
     t_name = str(target_name).strip()
     rel = str(relation).strip().lower().replace(" ", "_")
 
+    skipped = False
+
     def _do_rel(c: sqlite3.Connection):
+        nonlocal skipped
         s_row = c.execute("SELECT id FROM entities WHERE name = ? COLLATE NOCASE", (s_name,)).fetchone()
         if not s_row:
             store_entity(s_name, "general", conn=c)
@@ -673,6 +676,11 @@ def store_relation(source_name: str, relation: str, target_name: str, confidence
         if not t_row:
             store_entity(t_name, "general", conn=c)
             t_row = c.execute("SELECT id FROM entities WHERE name = ? COLLATE NOCASE", (t_name,)).fetchone()
+
+        # Ephemeral test entities are intentionally skipped by store_entity() — don't crash subscripting None.
+        if not s_row or not t_row:
+            skipped = True
+            return
 
         s_id = s_row[0]
         t_id = t_row[0]
@@ -693,7 +701,7 @@ def store_relation(source_name: str, relation: str, target_name: str, confidence
             c.commit()
 
     return {
-        "status": "success",
+        "status": "skipped" if skipped else "success",
         "source": s_name,
         "relation": rel,
         "target": t_name

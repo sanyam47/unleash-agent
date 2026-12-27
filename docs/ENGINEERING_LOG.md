@@ -13,6 +13,22 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2026-12-27 — Frontier Harness Parity Pass: 1M Context, Dynamic Compaction, Parallel Edits, Prefix Caching, SSE Background Jobs & 2-Axis Subagents (`9985781` → `c0e71fc`)
+- **Symptom:** Even with strong cloud models, `chat_router.py` capped `context_window` at `64K` and sliced history to `prior_history[-6:]`; `balanced_harness.py` / `frontier_harness.py` used fixed `keep_recent_turns` (`8 / 16`) and `obs_char_cap` (`4500 / 7500`); `unleash_executive.py` put `Live Real-Time Clock` and ambient telemetry at line 2 (invalidating KV/prefix caches every turn); parallel batching skipped non-overlapping edits; no async background job or subagent SSE wakeups existed.
+- **Fix & Result:**
+  - Lifted `ChatRequest.context_window` cap to `1048576` (`1M`) and added `_pack_history_by_token_budget()` (`~40%` of live budget across all 3 tiers; verified `22/40` compact vs `40/40` frontier).
+  - Scaled `keep_recent_turns` (`6–24` / `12–48`) and `obs_char_cap` (`4.5K–60K`) dynamically from `context_window`.
+  - Added shared `can_run_tool_batch_parallel()` so distinct-path `edit_file`/`write_file` calls execute in parallel while collisions/shell calls stay sequential (preserving Post-Edit Verification Gate tracking).
+  - Pinned static system prefixes before volatile live context in `unleash_executive.py`, `balanced_harness.py`, and `frontier_harness.py`.
+  - Built `background_jobs.py` (`CREATE_NO_WINDOW`, rolling 400-line buffer, stdin forwarding, strict-sandbox guard) + `GET /api/daemon/background-jobs/stream` SSE + live Chat Arena completion cards.
+  - Built `subagent_runner.py` + `resolve_subagent_policy()` (2-axis rule: Model Tier gates spawning & retries; Hardware Tier caps concurrency at `1` on CPU/edge GPU, `3` on `20 GB+`, `5` on Cloud; `max_depth=1`) sharing the SSE wakeup stream.
+- **Bug Caught in Stress Test:** Fixed `_prune_old_unlocked()` in both `subagent_runner.py` and `background_jobs.py` where `break` at index `0` let finished entries accumulate behind a long-running oldest job. Fixed to skip active entries and evict oldest finished ones (`7/7` brutal edge tests passed).
+
+### 2026-12-27 — Gesture Mode Orphaned Worker Fix, Tilt-Invariant Scroll & Option B Click/Zoom (`266de7b`)
+- **Symptom:** Turning gesture mode OFF sometimes failed to stop cursor tracking; `PEACE` scroll required waving the whole hand and broke when tilted; pinching thumb+middle to zoom moved the cursor instead.
+- **Root Cause:** If the backend was briefly unreachable when turning gesture ON, `unleash_desktop_hud.py` started an in-process standalone worker (`pythonw.exe`), so later HTTP `OFF` calls to `python.exe` left it running. `PEACE` scroll tracked raw palm screen-Y instead of fingers. In `_classify_pose()`, `POINT` returned before `MID_ZOOM` was checked.
+- **Fix & Result:** Always stop any local HUD gesture worker on `OFF` + raised `stop()` join timeout to `2.5s`; added palm-axis-projected tilt-invariant `two_finger_scroll_val` with held auto-scroll down; moved `MID_ZOOM` above `POINT` and added quick-tap (`<0.28s`) **1× Click / 2× Double-Click** vs hold **Zoom**. Verified `verify_gesture_pilot.py`: `12/12 OK`.
+
 ### 2026-12-26 — 3-Tier Dynamic Tool Harness, Fake `"Goal completed."` & Identity Clash (`v3.1.0` / `ff4003a`)
 - **Symptom:** On `jarvis-qlora:latest` (1.5B), questions like `"This is open or it's in sleep mode."` triggered `os_loop` with `query: "open"` and returned `"Goal completed."`; `"Start camera and click photo"` returned `"Stopped OS loop."`; assistant alternated between `"Unleash"` and `"Jarvis"`.
 - **Root Cause:** No argument validation before launching `os_loop`, legacy canned fallback strings when `os_loop` exited with 0 steps executed and empty `reply`, overlapping `hardware_telemetry` / `desktop_perception` / `os_loop` prompt rules, and `jarvis-qlora`'s Modelfile baked `"You are Jarvis..."` colliding with the harness's `"You are Unleash..."`.

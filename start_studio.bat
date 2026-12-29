@@ -18,19 +18,11 @@ echo.
 cd /d "%~dp0"
 set "PYTHONPATH=%~dp0"
 
-:: 2. Pre-flight Python Check (prefer full Python 3.12 with voice/QR/volume deps)
+:: 2. Pre-flight Python Check (prefer local venv first, then system Python 3.12, then PATH)
 echo [*] Checking Python runtime environment...
 set "PY_BIN=python"
 set "PYW_BIN=pythonw"
-if exist "C:\Program Files\Python312\python.exe" (
-    set "PY_BIN=C:\Program Files\Python312\python.exe"
-    if exist "C:\Program Files\Python312\pythonw.exe" (
-        set "PYW_BIN=C:\Program Files\Python312\pythonw.exe"
-    ) else (
-        set "PYW_BIN=C:\Program Files\Python312\python.exe"
-    )
-    echo [OK] Using system Python 3.12: %PY_BIN%
-) else if exist "%~dp0venv\Scripts\python.exe" (
+if exist "%~dp0venv\Scripts\python.exe" (
     set "PY_BIN=%~dp0venv\Scripts\python.exe"
     if exist "%~dp0venv\Scripts\pythonw.exe" (
         set "PYW_BIN=%~dp0venv\Scripts\pythonw.exe"
@@ -38,6 +30,14 @@ if exist "C:\Program Files\Python312\python.exe" (
         set "PYW_BIN=%~dp0venv\Scripts\python.exe"
     )
     echo [OK] Using local virtual environment: %PY_BIN%
+) else if exist "C:\Program Files\Python312\python.exe" (
+    set "PY_BIN=C:\Program Files\Python312\python.exe"
+    if exist "C:\Program Files\Python312\pythonw.exe" (
+        set "PYW_BIN=C:\Program Files\Python312\pythonw.exe"
+    ) else (
+        set "PYW_BIN=C:\Program Files\Python312\python.exe"
+    )
+    echo [OK] Using system Python 3.12: %PY_BIN%
 )
 "%PY_BIN%" --version >nul 2>&1
 if %errorlevel% neq 0 (
@@ -49,13 +49,18 @@ if %errorlevel% neq 0 (
 
 :: 3. Pre-flight Ollama Engine Check
 echo [*] Auditing local Ollama LLM runtime...
-tasklist /FI "IMAGENAME eq ollama.exe" 2>NUL | find /I /N "ollama.exe">NUL
-if "%ERRORLEVEL%"=="0" (
-    echo [OK] Ollama background daemon is active.
+where ollama >nul 2>&1
+if %errorlevel% neq 0 (
+    echo [WARN] Ollama is not installed yet. Run setup_windows.bat or install from https://ollama.com/
 ) else (
-    echo [*] Launching Ollama daemon in background...
-    start /B "" ollama serve >nul 2>&1
-    timeout /t 2 /nobreak >nul
+    tasklist /FI "IMAGENAME eq ollama.exe" 2>NUL | find /I /N "ollama.exe">NUL
+    if "%ERRORLEVEL%"=="0" (
+        echo [OK] Ollama background daemon is active.
+    ) else (
+        echo [*] Launching Ollama daemon in background...
+        start /B "" ollama serve >nul 2>&1
+        timeout /t 2 /nobreak >nul
+    )
 )
 
 :: 4. Clean Stale Port 8001

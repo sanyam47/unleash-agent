@@ -1758,6 +1758,16 @@ AGENT_TOOLS_SCHEMA = [
         }
     },
     {
+        "name": "generate_image",
+        "description": "Generate or edit an image using the user's configured image engine (local ComfyUI/A1111 or cloud Gemini/OpenAI). Pass reference_images only when editing or remixing an existing image.",
+        "parameters": {
+            "prompt": "Detailed visual description of the image to generate or edit",
+            "aspect_ratio": "Optional: '1:1', '16:9', '9:16', '4:3', or '3:4' (default '1:1')",
+            "reference_images": "Optional list of existing image paths/filenames to edit or remix (leave empty for fresh images)",
+            "provider": "Optional override: 'auto', 'gemini', 'openai', 'comfyui', or 'a1111'"
+        }
+    },
+    {
         "name": "media_edit",
         "description": "Edit, trim, speed-adjust, crop to 9:16 vertical Reels, mute, convert, or probe video/audio files deterministically using bundled ffmpeg.",
         "parameters": {
@@ -2871,6 +2881,21 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
         lim = int(args.get("limit") or 35)
         return list_ui_elements(window_title=str(wt) if wt else None, limit=lim)
 
+    elif tool_name in ("generate_image", "create_image", "draw_image"):
+        from backend.core.image_gen import generate_image as _gen_img
+        refs = args.get("reference_images")
+        if isinstance(refs, str) and refs.strip():
+            refs = [refs.strip()]
+        elif not isinstance(refs, list):
+            refs = None
+        return _gen_img(
+            prompt=str(args.get("prompt") or ""),
+            aspect_ratio=str(args.get("aspect_ratio") or "1:1"),
+            reference_images=refs,
+            provider=args.get("provider"),
+            model_name=model_scope if model_scope != "global" else None,
+        )
+
     elif tool_name in ("media_edit", "edit_video", "ffmpeg_edit"):
         from backend.core.media_tools import edit_media
         op = str(args.get("operation") or "probe").strip().lower()
@@ -3593,6 +3618,15 @@ FRONTIER_TOOLS_SCHEMA = [
             "role": "Short role name for action='spawn' (e.g. 'Codebase Researcher', 'Test Verifier')",
             "prompt": "Clear task prompt for action='spawn'",
             "subagent_id": "Subagent ID for 'status' or 'kill'"
+        }
+    },
+    {
+        "name": "generate_image",
+        "description": "Generate or edit an image using the user's configured image engine (local ComfyUI/A1111 or cloud Gemini/OpenAI). Pass reference_images only when editing or remixing an existing image.",
+        "parameters": {
+            "prompt": "Detailed visual description of the image to generate or edit",
+            "aspect_ratio": "Optional: '1:1', '16:9', '9:16', '4:3', or '3:4' (default '1:1')",
+            "reference_images": "Optional list of existing image paths/filenames to edit or remix (leave empty for fresh images)"
         }
     },
     {

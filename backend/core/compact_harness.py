@@ -33,6 +33,7 @@ COMPACT_CORE_HOT_TOOLS: Tuple[str, ...] = (
     "launch_application",
     "system_control",
     "update_plan",
+    "generate_image",
 )
 
 _CODE_FILE_EXTS = (".py", ".js", ".ts", ".jsx", ".tsx", ".json", ".bat", ".sh", ".html", ".css", ".sql")
@@ -259,6 +260,12 @@ def run_compact_harness(
         s_name = str(sch.get("name") or "")
         if s_name and s_name not in merged_map:
             merged_map[s_name] = sch
+    # Tier-adaptive schema: compact models strictly get the minimal 2-field generate_image schema
+    try:
+        from backend.core.image_gen import get_generate_image_schema
+        merged_map["generate_image"] = get_generate_image_schema(model_name=model)
+    except Exception:
+        pass
     all_candidates = list(merged_map.values())
 
     rag_res = retrieve_tools_two_tier(

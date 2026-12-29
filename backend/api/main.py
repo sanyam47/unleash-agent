@@ -2,7 +2,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from backend.api import llm_studio_router, chat_router, skills_router, voice_router, memory_router, daemon_router, traces_router, mobile_router
+from backend.api import llm_studio_router, chat_router, skills_router, voice_router, memory_router, daemon_router, traces_router, mobile_router, images_router
 from backend.core.paths import FRONTEND_DIR
 import os
 
@@ -44,6 +44,7 @@ app.include_router(daemon_router.router)
 app.include_router(daemon_router.dashboard_router)
 app.include_router(traces_router.router)
 app.include_router(mobile_router.router)
+app.include_router(images_router.router)
 
 
 @app.get("/mobile")

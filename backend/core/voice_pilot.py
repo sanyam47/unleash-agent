@@ -516,7 +516,30 @@ def _synthesize_edge_tts_sync(text: str, voice: str, pitch: str = "+0Hz", rate: 
             comm = edge_tts.Communicate(text, voice, pitch=pitch, rate=rate)
             await asyncio.wait_for(comm.save(output_file), timeout=timeout_sec)
 
-        asyncio.run(_run())
+        try:
+            asyncio.get_running_loop()
+            loop_running = True
+        except RuntimeError:
+            loop_running = False
+
+        if loop_running:
+            err_box: List[BaseException] = []
+
+            def _thread_runner() -> None:
+                try:
+                    asyncio.run(_run())
+                except BaseException as exc:
+                    err_box.append(exc)
+
+            t = threading.Thread(target=_thread_runner, daemon=True)
+            t.start()
+            t.join(timeout=timeout_sec + 1.5)
+            if t.is_alive():
+                raise TimeoutError(f"edge-tts thread timed out after {timeout_sec + 1.5}s")
+            if err_box:
+                raise err_box[0]
+        else:
+            asyncio.run(_run())
         return os.path.exists(output_file) and os.path.getsize(output_file) > 100
     except Exception as e:
         print(f"[Voice Pilot] edge-tts error (or timeout): {e}")

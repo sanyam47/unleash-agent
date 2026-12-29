@@ -104,3 +104,9 @@ PyMuPDF>=1.24.0
 opencv-python>=4.9.0
 huggingface-hub>=0.23.0
 kaggle>=1.6.0
+segno>=1.6.0
+imageio-ffmpeg>=0.5.1
+mediapipe>=0.10.14
+onnxruntime>=1.18.0
+pycaw>=20240210; sys_platform == "win32"
+comtypes>=1.4.0; sys_platform == "win32"

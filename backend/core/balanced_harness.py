@@ -44,6 +44,7 @@ BALANCED_CORE_HOT_TOOLS: Tuple[str, ...] = (
     "analyze_screen_vision",
     "read_scrollable_screen",
     "gui_computer_use",
+    "generate_image",
 )
 
 _CODE_FILE_EXTS = (".py", ".js", ".ts", ".jsx", ".tsx", ".json", ".bat", ".sh", ".html", ".css", ".sql")

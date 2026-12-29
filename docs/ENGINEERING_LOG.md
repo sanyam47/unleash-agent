@@ -13,6 +13,35 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2026-12-29 — VRAM-Aware Local Image Gen Installer & First Live RTX 3050 6 GB Render
+- **Goal:** Let fresh GitHub users set up offline image generation with zero Python conflicts and clear hardware/VRAM warnings (`< 4 GB` / CPU → Cloud API key; `4–11 GB` → `sd15` `DreamShaper 8`; `12 GB+` → `sdxl-turbo`).
+- **Files:** Added `scripts/setup_local_image_gen.ps1` (auto-detects GPU/VRAM via `nvidia-smi`, downloads official `ComfyUI_windows_portable_nvidia_cu126.7z` + checkpoint), wired optional prompt into `setup_windows.bat`, and documented the VRAM table in `README.md`.
+- **Live Verification (`RTX 3050 6 GB Laptop GPU`):**
+  - Installed `ComfyUI v0.50.0` (CUDA 12.6) + `DreamShaper_8_pruned.safetensors` (`1.99 GB`) at `C:\ComfyUI_windows_portable`.
+  - Unassisted `image_gen.generate_image(...)` auto-detected ComfyUI on `127.0.0.1:8188` and rendered a crisp `1024×1024` PNG (`1.35 MB`) in **`38.16s` cold** (`0` cloud APIs, `\$0/mo`), visually inspected and verified.
+
+### 2026-12-29 — Fresh-Clone Onboarding Audit: Missing Deps, `venv` Priority & One-Click `setup_windows.bat`
+- **Root Causes Found (fresh GitHub clone):**
+  1. `requirements.txt` was missing 6 runtime packages imported lazily across features: `segno` (mobile QR pairing SVG), `imageio-ffmpeg` (`media_edit`), `mediapipe` (gesture cursor), `onnxruntime` (low-RAM `<= 8.5 GB` embeddings), `pycaw` + `comtypes` (CoreAudio volume control on Windows).
+  2. `start_studio.bat` checked `C:\Program Files\Python312\python.exe` **before** `venv\Scripts\python.exe`, ignoring a user's virtual environment when system Python 3.12 was present, and ran `ollama serve` without verifying Ollama was installed.
+  3. No single one-click installer existed to create `venv`, install requirements + Playwright Chromium, copy `.env.example` → `.env`, and check/install Ollama.
+- **Fix & Result:** Added the 6 missing packages (with `sys_platform == "win32"` markers for `pycaw`/`comtypes`), switched `start_studio.bat` to prefer `venv` first + friendly Ollama warning, and added idempotent `setup_windows.bat`.
+
+### 2026-12-29 — `edge-tts` Running Event-Loop Crash (`voice_pilot.py`)
+- **Symptom:** `verify_mobile_pwa.py` failed with `edge-tts error: asyncio.run() cannot be called from a running event loop`, causing fallback TTS to take `15.5–17.3s` and expire the `15.0s` mobile call lease.
+- **Root Cause:** `_synthesize_edge_tts_sync()` called `asyncio.run(_run())` directly even when invoked inside an active FastAPI/WebSocket event loop.
+- **Fix & Result:** Check `asyncio.get_running_loop()`; when a loop is already running on the current thread, execute `asyncio.run(_run())` inside a short bounded worker thread (`timeout_sec + 1.5s`).
+
+### 2026-12-29 — Decoupled Multi-Provider Image Generation Subsystem (`generate_image`)
+- **Goal:** Give every Unleash agent tier (local or cloud, offline or API-key) production-grade image generation & iterative editing without hardcoding a single vendor or forcing any model.
+- **Design & Files:**
+  - `backend/core/image_gen.py`: Unified `generate_image()` engine + `image_gen_config.json` + sidecar asset metadata store (`backend/data/generated_images/`).
+    - **Axis 1 (Model Tier):** `compact` receives a minimal 2-field schema (`prompt`, `aspect_ratio`); `balanced`/`frontier` receive the full schema including optional `reference_images` (linking `parent_id` for iterative edits).
+    - **Axis 2 (Provider Router):** Explicit user choice always wins. On `auto`, probes local `comfyui` → local `a1111` → matching active cloud key (`gemini` / `openai`) → fallback cloud key → honest `not_configured`. Local GPU renders default to async background threads emitting live SSE completion events via `background_jobs._publish_job_event`.
+  - `backend/api/images_router.py` (mounted in `backend/api/main.py`): `/api/images/config`, `/api/images/generate`, `/api/images/jobs/{job_id}`, `/api/images/`, `/api/images/{filename}`, `DELETE /api/images/{filename}` — strict filename traversal protection, localhost-only config/delete (blocks reverse-proxied headers), paired-mobile auth for reads/generation, zero raw API key exposure.
+  - Wired into `agent_tools.py` (`AGENT_TOOLS_SCHEMA`, `FRONTIER_TOOLS_SCHEMA`, `dispatch_tool`), `balanced_harness.py`, and `compact_harness.py` (tier-adaptive 2-field schema override).
+- **Verification:** `backend/tests/verify_image_gen.py` (11 tests covering config, 2-axis routing, all 4 providers mocked, async local job + SSE hook, path traversal, auth, API key secrecy, tool dispatch & FastAPI endpoints).
+
 ### 2026-12-27 — Single-Source-of-Truth Assistant Name (`get_assistant_name()`)
 - **Symptom:** The executive prompt hardcoded `"You are Unleash"` / `"You are Unleash-Agent"` (and even referenced `'unleash'` as the example wake word), clashing with users' configured wake words (`wake_words: ["jarvis"]`) and baked Modelfile personas (e.g. `jarvis-qlora:latest`).
 - **Root Cause:** No shared helper resolved the active assistant name from `voice_config.json`.

@@ -136,11 +136,18 @@ Pair your Android phone once with a QR scan over private **Tailscale HTTPS** (ze
 * [Ollama](https://ollama.com/) (for local models)
 * [Docker Desktop](https://www.docker.com/) *(optional, for isolated `--network none` sandboxes)*
 
-### 1. Clone & Install
+### 1. One-Click Setup (Windows — Recommended)
 ```bash
 git clone https://github.com/sanyam47/unleash-agent.git
 cd unleash-agent
+setup_windows.bat
+```
+`setup_windows.bat` automatically creates `venv\`, installs all Python dependencies + Playwright Chromium, copies `.env.example` → `.env`, checks/offers to install Ollama via `winget`, and offers to create the Desktop shortcut.
 
+<details>
+<summary><b>Manual / macOS / Linux Setup</b></summary>
+
+```bash
 python -m venv venv
 # Windows:
 venv\Scripts\activate
@@ -150,6 +157,7 @@ source venv/bin/activate
 pip install -r requirements.txt
 playwright install chromium
 ```
+</details>
 
 ### 2. Launch Silently on Windows (Recommended)
 Double-click **`install_windows_shortcut.bat`** once (no admin required).
@@ -157,7 +165,23 @@ Double-click **`install_windows_shortcut.bat`** once (no admin required).
 * Boots cleanly on `http://127.0.0.1:8001` with the floating 3D Gyro Sphere HUD.
 * Remove cleanly anytime with **`uninstall_windows_shortcut.bat`**.
 
-### 3. Alternative Launchers
+### 3. Optional: Image Generation (VRAM-Aware Guide)
+Unleash exposes one unified **`generate_image`** tool across every model tier (compact gets a minimal 2-field schema; balanced/frontier get full schema with optional `reference_images` for iterative editing). You choose the engine — Unleash never silently overrides it.
+
+| Your Hardware | Recommended Setup | Speed & Cost |
+| :--- | :--- | :--- |
+| **No GPU / `< 4 GB` VRAM** | **Cloud API** — add a **Gemini** (Imagen) or **OpenAI** (`gpt-image-1`) key in Settings | **~2–5s/image**, 0 GB disk, BYOK |
+| **4–8 GB VRAM** *(e.g. RTX 3050 6 GB)* | **ComfyUI Portable + `SD 1.5` (`DreamShaper 8`, ~2 GB)** | **~3–6s/image**, offline, \$0/mo |
+| **12 GB+ VRAM** | **ComfyUI Portable + `SDXL-Turbo` (~6.9 GB)** or `FLUX` | Sharp 1–4 step renders, offline, \$0/mo |
+
+> **Warning for low-end laptops:** Do **not** install local diffusion on CPU-only or `< 4 GB` VRAM machines — renders will take minutes or OOM. Use a Gemini/OpenAI API key instead.
+
+One-command Windows installer (auto-detects your VRAM & warns before downloading):
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup_local_image_gen.ps1
+```
+
+### 4. Alternative Launchers
 * **1-Click Script:** `start_studio.bat` (Windows) or `./start_studio.sh` (macOS/Linux).
 * **Manual Terminal:**
   ```bash

@@ -299,7 +299,6 @@ def execute_unleash_executive(req: ExecutiveRequest):
     Executes in <50ms without touching LLM inference or blocking on main chat threads.
     """
     import re
-    import threading
     from backend.core.intent_gate import classify_user_action_intent, normalize_voice_phonetics
     from backend.core.unleash_executive import (
         dispatch_unleash_executive_action,
@@ -584,7 +583,6 @@ def send_chat_message(req: ChatRequest):
 
         if allow_speech:
             try:
-                import threading
                 from backend.core.voice_pilot import load_voice_config, speak_aloud
                 v_cfg = load_voice_config()
                 if v_cfg.get("auto_speak_replies", True):
@@ -612,7 +610,6 @@ def send_chat_message(req: ChatRequest):
             fast_reply = fast_res.get("reply", "Action completed.")
             if allow_speech:
                 try:
-                    import threading
                     from backend.core.voice_pilot import load_voice_config, speak_aloud
                     v_cfg = load_voice_config()
                     if v_cfg.get("auto_speak_replies", True):
@@ -680,7 +677,6 @@ def send_chat_message(req: ChatRequest):
             ]
             if allow_speech and ans_text:
                 try:
-                    import threading
                     from backend.core.voice_pilot import load_voice_config, speak_aloud
                     v_cfg = load_voice_config()
                     if v_cfg.get("auto_speak_replies", True):
@@ -1098,7 +1094,6 @@ def send_chat_message(req: ChatRequest):
             if intent_type == "build_task":
                 if allow_speech:
                     try:
-                        import threading
                         from backend.core.voice_pilot import speak_aloud, get_voice_config
                         v_cfg = get_voice_config()
                         if v_cfg.get("auto_speak_replies", True):
@@ -1198,7 +1193,6 @@ def send_chat_message(req: ChatRequest):
 
             # Phase 6: Autonomous Reflection on Turn
             try:
-                import threading
                 from backend.core.memory_pilot import extract_memories_from_turn
                 threading.Thread(
                     target=extract_memories_from_turn,
@@ -1282,7 +1276,6 @@ def send_chat_message(req: ChatRequest):
                 reply_content += f"\n\n[KNOWLEDGE_ACQUIRE_PROPOSAL:{knowledge_proposal['domain_key']}:{knowledge_proposal['database_name']}:{knowledge_proposal['description']}:{knowledge_proposal['source_url']}]"
 
             try:
-                import threading
                 from backend.core.memory_pilot import extract_memories_from_turn
                 threading.Thread(
                     target=extract_memories_from_turn,
@@ -1495,7 +1488,6 @@ def send_chat_message(req: ChatRequest):
 
         # Phase 6: Autonomous Reflection on Conversational Chat Turn
         try:
-            import threading
             from backend.core.memory_pilot import extract_memories_from_turn
             threading.Thread(
                 target=extract_memories_from_turn,

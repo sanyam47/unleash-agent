@@ -13,6 +13,23 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2026-12-30 — Decluttered Settings Modal (`frontend/index.html`)
+- **Removed 4 noisy/dead checkboxes** from `Standard Settings & Assistant Preferences`:
+  1. `Wake-Up Sci-Fi Chime` (`wake_sound` was never read by `wake_word_listener.py`).
+  2. `Auto-Send After Command` (defaults ON automatically).
+  3. `Speak Replies Aloud (Text Chat)` (typed chat stays silent).
+  4. Duplicate `Hand Gesture Control` row (still accessible in the toolbar `Voice` menu).
+- **Kept:** `Always-Listening Wake Word`, `Launch Gyro Sphere at Windows Startup`, and `Background Awareness`.
+
+### 2026-12-30 — Removed Sticky Auto-Speak on Typed Chat (`voice_hud.js`)
+- **Symptom:** Typed chat replies randomly spoke out loud after page reloads because `localStorage.unleash_chat_speech_enabled` persisted `true` indefinitely.
+- **Fix & Result:** `initChatSpeechToggle()` now clears the stale `localStorage` flag and always starts with typed chat silent (`false`). `toggleChatSpeech()` is session-only; mic / wake-word / phone-call prompts still speak back normally.
+
+### 2026-12-30 — `UnboundLocalError: threading` on Multi-Turn Chat (`chat_router.py`)
+- **Symptom:** Sending a follow-up message in Agent Studio returned `Local Engine Error: cannot access local variable 'threading' where it is not associated with a value`.
+- **Root Cause:** `threading` was imported at module level (`L9`), but 8 redundant inner `import threading` statements inside conditional branches (`L302, L587, L615, L683, L1101, L1201, L1285, L1498`) made `threading` a local variable for the entire endpoint, breaking `threading.Thread(...)` at `L557` whenever `len(req.messages) >= 3`.
+- **Fix & Result:** Removed all 8 redundant local `import threading` statements and verified `py_compile`.
+
 ### 2026-12-29 — VRAM-Aware Local Image Gen Installer & First Live RTX 3050 6 GB Render
 - **Goal:** Let fresh GitHub users set up offline image generation with zero Python conflicts and clear hardware/VRAM warnings (`< 4 GB` / CPU → Cloud API key; `4–11 GB` → `sd15` `DreamShaper 8`; `12 GB+` → `sdxl-turbo`).
 - **Files:** Added `scripts/setup_local_image_gen.ps1` (auto-detects GPU/VRAM via `nvidia-smi`, downloads official `ComfyUI_windows_portable_nvidia_cu126.7z` + checkpoint), wired optional prompt into `setup_windows.bat`, and documented the VRAM table in `README.md`.

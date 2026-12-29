@@ -2832,39 +2832,6 @@
 
                     <div style="height: 1px; background: var(--border-subtle);"></div>
 
-                    <!-- Audio Chime Toggle -->
-                    <div style="display: flex; justify-content: space-between; align-items: center;">
-                        <div>
-                            <div style="font-size: 0.82rem; font-weight: 600; color: var(--text-primary);">Wake-Up Sci-Fi Chime</div>
-                            <div style="font-size: 0.71rem; color: var(--text-muted);">Play audio tone when the wake word is heard</div>
-                        </div>
-                        <input type="checkbox" id="chatWakeSoundToggle" checked onchange="saveVoiceSettings()" style="width: 16px; height: 16px; cursor: pointer;">
-                    </div>
-
-                    <div style="height: 1px; background: var(--border-subtle);"></div>
-
-                    <!-- Auto-Submit Command Toggle -->
-                    <div style="display: flex; justify-content: space-between; align-items: center;">
-                        <div>
-                            <div style="font-size: 0.82rem; font-weight: 600; color: var(--text-primary);">Auto-Send After Command</div>
-                            <div style="font-size: 0.71rem; color: var(--text-muted);">Automatically send prompt to Unleash when you finish speaking</div>
-                        </div>
-                        <input type="checkbox" id="chatAutoSubmitSpeechToggle" checked onchange="saveVoiceSettings()" style="width: 16px; height: 16px; cursor: pointer;">
-                    </div>
-
-                    <div style="height: 1px; background: var(--border-subtle);"></div>
-
-                    <!-- Speak Replies Aloud Toggle -->
-                    <div style="display: flex; justify-content: space-between; align-items: center;">
-                        <div>
-                            <div style="font-size: 0.82rem; font-weight: 600; color: var(--text-primary);">Speak Replies Aloud (Text Chat)</div>
-                            <div style="font-size: 0.71rem; color: var(--text-muted);">When enabled, Unleash reads typed chat answers aloud. Wake-to-speak always speaks aloud.</div>
-                        </div>
-                        <input type="checkbox" id="chatSpeakRepliesToggle" onchange="toggleChatSpeech(this.checked)" style="width: 16px; height: 16px; cursor: pointer;">
-                    </div>
-
-                    <div style="height: 1px; background: var(--border-subtle);"></div>
-
                     <!-- Windows Startup Auto-Arm Toggle for Floating Gyro Sphere -->
                     <div style="display: flex; justify-content: space-between; align-items: center;">
                         <div>
@@ -2893,17 +2860,6 @@
                             </select>
                             <input type="checkbox" id="settingsAwarenessToggle" checked onchange="saveCognitiveSettingsUI()" style="width: 16px; height: 16px; cursor: pointer;">
                         </div>
-                    </div>
-
-                    <div style="height: 1px; background: var(--border-subtle);"></div>
-
-                    <!-- Hand Gesture Control (moved from cluttered chat toolbar) -->
-                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
-                        <div>
-                            <div style="font-size: 0.82rem; font-weight: 600; color: var(--text-primary);">Hand Gesture Control</div>
-                            <div style="font-size: 0.71rem; color: var(--text-muted);">Control cursor, click, drag, and zoom using your webcam.</div>
-                        </div>
-                        <input type="checkbox" id="settingsGestureToggle" onchange="toggleGestureControlMode(this.checked)" style="width: 16px; height: 16px; cursor: pointer;">
                     </div>
                 </div>
             </div>

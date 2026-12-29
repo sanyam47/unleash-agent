@@ -168,15 +168,14 @@ function updateChatSpeechUI(enabled) {
 }
 
 function initChatSpeechToggle() {
-    let saved = null;
+    // Always start silent on page load so typed chat never auto-speaks from a stale localStorage flag.
+    // Users who speak via mic / wake word / phone call still get spoken replies automatically.
     try {
-        saved = localStorage.getItem('unleash_chat_speech_enabled');
+        localStorage.removeItem('unleash_chat_speech_enabled');
     } catch(e) {}
-    // Default to false so typing is completely silent unless user explicitly turns it on
-    const isEnabled = saved === 'true';
-    window.unleashChatSpeechEnabled = isEnabled;
-    window.unleashSpeakReplies = isEnabled;
-    updateChatSpeechUI(isEnabled);
+    window.unleashChatSpeechEnabled = false;
+    window.unleashSpeakReplies = false;
+    updateChatSpeechUI(false);
 }
 
 window.toggleChatSpeech = function(forcedState) {
@@ -184,9 +183,7 @@ window.toggleChatSpeech = function(forcedState) {
     const newState = (typeof forcedState === 'boolean') ? forcedState : !currentState;
     window.unleashChatSpeechEnabled = newState;
     window.unleashSpeakReplies = newState;
-    try {
-        localStorage.setItem('unleash_chat_speech_enabled', newState ? 'true' : 'false');
-    } catch(e) {}
+    // Session-only toggle (no sticky localStorage persistence)
     updateChatSpeechUI(newState);
 };
 

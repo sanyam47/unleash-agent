@@ -1,0 +1,407 @@
+/* ============================================================================
+   UNLEASH STUDIO — CALM MONOCHROME THEME (Antigravity-Grade Restraint)
+   Borderless surface hierarchy • 95% monochrome • 1 crisp blue primary accent
+   Loaded after style_v2.css; preserves 100% of DOM IDs, JS hooks & features.
+   ============================================================================ */
+
+:root,
+[data-theme="dark"] {
+    --bg-base: #070709;
+    --bg-surface: #0b0b0e;
+    --bg-surface-elevated: #141418;
+    --bg-input: #111115;
+    --chat-sidebar-bg: #101014;
+    --bg-hover: rgba(255, 255, 255, 0.045);
+    --bg-active: rgba(255, 255, 255, 0.08);
+
+    --border-subtle: rgba(255, 255, 255, 0.06);
+    --border-medium: rgba(255, 255, 255, 0.11);
+    --border-strong: rgba(255, 255, 255, 0.18);
+
+    --calm-accent: #3b82f6;
+    --calm-accent-hover: #2563eb;
+    --text-primary: #f4f4f5;
+    --text-secondary: #a1a1aa;
+    --text-muted: #71717a;
+
+    --chat-bubble-user: #1b1b20;
+    --chat-bubble-user-border: transparent;
+    --chat-bubble-bot: transparent;
+    --chat-bubble-bot-border: transparent;
+}
+
+/* ── Top Navbar: Razor-thin, calm, borderless segmented tabs ── */
+[data-theme="dark"] .app-navbar {
+    background: #0d0d11 !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
+    padding: 6px 16px !important;
+    min-height: 42px;
+    box-shadow: none !important;
+}
+
+[data-theme="dark"] .tabs-segmented {
+    background: transparent !important;
+    border: none !important;
+    padding: 0 !important;
+    gap: 4px !important;
+}
+
+[data-theme="dark"] .tab-btn {
+    border: none !important;
+    background: transparent !important;
+    color: var(--text-muted) !important;
+    padding: 5px 11px !important;
+    font-size: 0.8rem !important;
+    border-radius: 7px !important;
+}
+
+[data-theme="dark"] .tab-btn:hover {
+    color: var(--text-primary) !important;
+    background: rgba(255, 255, 255, 0.05) !important;
+}
+
+[data-theme="dark"] .tab-btn.active {
+    color: var(--text-primary) !important;
+    background: rgba(255, 255, 255, 0.09) !important;
+    box-shadow: none !important;
+}
+
+/* Quiet top-right utility buttons */
+[data-theme="dark"] .app-navbar .btn-quiet,
+[data-theme="dark"] .app-navbar .nav-status button {
+    border-color: transparent !important;
+    background: transparent !important;
+    color: var(--text-secondary) !important;
+}
+
+[data-theme="dark"] .app-navbar .btn-quiet:hover {
+    background: rgba(255, 255, 255, 0.06) !important;
+    color: var(--text-primary) !important;
+}
+
+/* ── Sidebar: Flat, borderless single-line conversation list ── */
+[data-theme="dark"] .chat-sidebar {
+    width: 248px;
+    min-width: 224px;
+    background: var(--chat-sidebar-bg) !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+}
+
+[data-theme="dark"] .chat-sidebar > div {
+    background: transparent !important;
+    border-color: rgba(255, 255, 255, 0.05) !important;
+}
+
+/* Calm "New chat" ghost action instead of blinding white block */
+[data-theme="dark"] .chat-sidebar .btn-primary-quiet {
+    background: rgba(255, 255, 255, 0.06) !important;
+    color: var(--text-primary) !important;
+    border: none !important;
+    border-radius: 8px !important;
+    justify-content: flex-start !important;
+    padding: 8px 10px !important;
+    font-weight: 500 !important;
+}
+
+[data-theme="dark"] .chat-sidebar .btn-primary-quiet:hover {
+    background: rgba(255, 255, 255, 0.10) !important;
+}
+
+[data-theme="dark"] .chat-sidebar-search {
+    background: rgba(255, 255, 255, 0.04) !important;
+    border: 1px solid transparent !important;
+    border-radius: 7px !important;
+}
+
+[data-theme="dark"] .chat-sidebar-search:focus {
+    border-color: rgba(255, 255, 255, 0.14) !important;
+    background: rgba(255, 255, 255, 0.06) !important;
+}
+
+[data-theme="dark"] #chatSessionsList {
+    padding: 6px 8px !important;
+    gap: 2px !important;
+}
+
+[data-theme="dark"] .chat-session-item {
+    padding: 7px 10px !important;
+    border: none !important;
+    border-left: none !important;
+    border-radius: 8px !important;
+    background: transparent !important;
+    gap: 1px !important;
+}
+
+[data-theme="dark"] .chat-session-item:hover {
+    background: rgba(255, 255, 255, 0.045) !important;
+}
+
+[data-theme="dark"] .chat-session-item.active {
+    background: rgba(255, 255, 255, 0.085) !important;
+    border: none !important;
+    border-left: none !important;
+}
+
+[data-theme="dark"] .chat-session-title {
+    font-size: 0.8rem !important;
+    font-weight: 400 !important;
+    color: var(--text-secondary) !important;
+}
+
+[data-theme="dark"] .chat-session-item.active .chat-session-title,
+[data-theme="dark"] .chat-session-item:hover .chat-session-title {
+    color: var(--text-primary) !important;
+    font-weight: 500 !important;
+}
+
+[data-theme="dark"] .chat-session-meta-row {
+    font-size: 0.67rem !important;
+    color: var(--text-muted) !important;
+}
+
+/* Kill loud gold per-chat model badges */
+.chat-session-badge {
+    font-size: 0.64rem;
+    color: var(--text-muted);
+    background: transparent;
+    border: none;
+    padding: 0;
+    opacity: 0.72;
+}
+
+/* ── Main Chat Canvas & Razor-Thin Sub-Header ── */
+[data-theme="dark"] .chat-main {
+    background: var(--bg-base) !important;
+}
+
+[data-theme="dark"] .chat-main > div:first-child {
+    background: var(--bg-base) !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
+    padding: 7px 16px !important;
+}
+
+[data-theme="dark"] .chat-main > div:first-child .btn-quiet {
+    border-color: transparent !important;
+    background: transparent !important;
+    color: var(--text-secondary) !important;
+}
+
+[data-theme="dark"] .chat-main > div:first-child .btn-quiet:hover {
+    background: rgba(255, 255, 255, 0.06) !important;
+    color: var(--text-primary) !important;
+}
+
+/* Center conversation prose cleanly like Antigravity */
+[data-theme="dark"] .chat-thread {
+    background: var(--bg-base) !important;
+    padding: 20px clamp(16px, 5vw, 56px) 16px !important;
+    gap: 18px !important;
+}
+
+[data-theme="dark"] .chat-thread > * {
+    max-width: 820px;
+    width: 100%;
+    margin-left: auto;
+    margin-right: auto;
+}
+
+/* Flatten assistant bubbles so prose breathes straight on the canvas */
+[data-theme="dark"] .chat-msg-bot .chat-bubble,
+[data-theme="dark"] .chat-message.bot .chat-bubble,
+[data-theme="dark"] .chat-message.assistant .chat-bubble {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 2px 0 !important;
+    color: #e4e4e7 !important;
+}
+
+/* Calm rounded user bubble without hard border */
+[data-theme="dark"] .chat-msg-user .chat-bubble,
+[data-theme="dark"] .chat-message.user .chat-bubble {
+    background: #1b1b21 !important;
+    border: none !important;
+    border-radius: 16px !important;
+    padding: 9px 14px !important;
+    color: #f4f4f5 !important;
+}
+
+/* Hide noisy assistant avatar frame for cleaner prose */
+[data-theme="dark"] .chat-msg-bot .chat-avatar,
+[data-theme="dark"] .chat-message.bot .chat-avatar,
+[data-theme="dark"] .chat-message.assistant .chat-avatar {
+    display: none !important;
+}
+
+/* Calm inline code chips (replaces glowing blue chips) */
+[data-theme="dark"] .chat-thread code:not(pre code) {
+    background: rgba(255, 255, 255, 0.08) !important;
+    color: #e4e4e7 !important;
+    border: none !important;
+    border-radius: 5px !important;
+    padding: 1px 6px !important;
+    font-size: 0.84em !important;
+}
+
+/* Clean understated telemetry line under replies */
+.chat-telemetry-inline {
+    margin-top: 8px;
+    font-size: 0.69rem;
+    font-family: var(--font-mono);
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    opacity: 0.78;
+}
+
+/* ── Minimal Antigravity-Style Composer ── */
+[data-theme="dark"] .chat-main > div:last-child {
+    background: var(--bg-base) !important;
+    border-top: none !important;
+    padding: 6px clamp(16px, 5vw, 56px) 14px !important;
+}
+
+[data-theme="dark"] #chatComposerBox {
+    max-width: 820px;
+    width: 100%;
+    margin: 0 auto;
+    background: #141418 !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    border-radius: 18px !important;
+    padding: 8px 12px !important;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35) !important;
+}
+
+[data-theme="dark"] #chatComposerBox:focus-within {
+    border-color: rgba(255, 255, 255, 0.18) !important;
+}
+
+[data-theme="dark"] #chatInputMessage {
+    color: #f4f4f5 !important;
+    font-size: 0.9rem !important;
+}
+
+[data-theme="dark"] #chatInputMessage::placeholder {
+    color: var(--text-muted) !important;
+}
+
+/* Single primary blue accent for Send button */
+[data-theme="dark"] #btnSendChat {
+    background: var(--calm-accent) !important;
+    color: #ffffff !important;
+    border-radius: 10px !important;
+    padding: 7px 14px !important;
+    font-weight: 500 !important;
+    transition: background 0.15s ease;
+}
+
+[data-theme="dark"] #btnSendChat:hover {
+    background: var(--calm-accent-hover) !important;
+}
+
+/* Quiet monochrome composer bar controls */
+[data-theme="dark"] #chatComposerBox .btn-quiet {
+    background: transparent !important;
+    border-color: transparent !important;
+    color: var(--text-secondary) !important;
+    border-radius: 7px !important;
+}
+
+[data-theme="dark"] #chatComposerBox .btn-quiet:hover {
+    background: rgba(255, 255, 255, 0.06) !important;
+    color: var(--text-primary) !important;
+}
+
+[data-theme="dark"] #chatComposerBox > div:last-child {
+    border-top: none !important;
+    padding-top: 4px !important;
+}
+
+/* Floating "Controls" popover tray inside composer */
+#composerMorePopover {
+    display: none;
+    position: absolute;
+    bottom: calc(100% + 10px);
+    left: 0;
+    min-width: 340px;
+    max-width: min(460px, 90vw);
+    background: #141418;
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 12px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.78);
+    padding: 12px;
+    z-index: 1045;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+#composerMorePopover.open {
+    display: flex;
+}
+
+/* Pin model specs text cleanly to the right edge of the composer bar */
+[data-theme="dark"] #chatComposerBox > div:nth-child(2) > div:last-child {
+    margin-left: auto;
+    padding-right: 4px;
+    opacity: 0.72;
+}
+
+/* Keep controls clearly styled inside the floating popover */
+[data-theme="dark"] #chatComposerBox #composerMorePopover .btn-quiet {
+    background: rgba(255, 255, 255, 0.045) !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    border-radius: 7px !important;
+    padding: 5px 10px !important;
+}
+
+[data-theme="dark"] #chatComposerBox #composerMorePopover .btn-quiet:hover {
+    background: rgba(255, 255, 255, 0.09) !important;
+    color: var(--text-primary) !important;
+}
+
+/* Subtle centered footer caption below composer */
+[data-theme="dark"] .chat-main > div:last-child > div:last-child {
+    max-width: 820px;
+    width: 100%;
+    margin: 6px auto 0 !important;
+    padding: 0 8px !important;
+    opacity: 0.55;
+    font-size: 0.66rem !important;
+}
+
+/* Calm monochrome bottom row inside composer */
+[data-theme="dark"] #chatComposerBox > div:nth-child(2) {
+    border-top: none !important;
+    padding-top: 4px !important;
+    gap: 10px;
+}
+
+#composerMorePopover .btn-quiet {
+    background: rgba(255, 255, 255, 0.04) !important;
+    border: 1px solid rgba(255, 255, 255, 0.08) !important;
+    border-radius: 7px !important;
+    padding: 5px 10px !important;
+}
+
+/* Neutralize loud status dot colors in chrome */
+[data-theme="dark"] #computeTierBadgePill,
+[data-theme="dark"] #tokenSaverStatusLabel {
+    color: var(--text-secondary) !important;
+}
+
+[data-theme="dark"] #computeTierDot {
+    background: #71717a !important;
+}
+
+/* Keep light theme crisp when user selects Light mode */
+[data-theme="light"] .chat-session-badge {
+    color: var(--text-muted);
+}
+[data-theme="light"] #composerMorePopover {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    box-shadow: 0 16px 36px rgba(15, 23, 42, 0.14);
+}

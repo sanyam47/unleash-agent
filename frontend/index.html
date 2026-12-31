@@ -7,6 +7,7 @@
     <link rel="icon" type="image/svg+xml" href="/static/assets/logo.svg">
     <link rel="alternate icon" href="/static/assets/favicon.ico">
     <link rel="stylesheet" href="/static/style_v2.css?v=1795683000">
+    <link rel="stylesheet" href="/static/calm_theme.css?v=2">
     <link rel="stylesheet" href="/static/vendor/xterm.css">
     <script src="/static/vendor/xterm.js"></script>
     <script src="/static/vendor/addon-fit.js"></script>
@@ -1448,8 +1449,8 @@
                                 <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                                     <!-- Antigravity-Style Model Selector Pill -->
                                     <div style="position: relative;">
-                                        <button type="button" id="btnModelPickerPill" onclick="toggleModelPickerPopover()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,0.03); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: 6px;" title="Switch model for the next prompt">
-                                            <span style="width: 5px; height: 5px; border-radius: 50%; background: #10b981; opacity: 0.85;"></span>
+                                    <button type="button" id="btnModelPickerPill" onclick="toggleModelPickerPopover()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,0.03); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: 6px;" title="Switch model for the next prompt">
+                                        <span style="width: 5px; height: 5px; border-radius: 50%; background: var(--calm-accent, #3b82f6); opacity: 0.9;"></span>
                                             <span id="promptActiveModelName">dolphin3:latest</span>
                                             <span id="promptModelBakeDot" title="New QLoRA telemetry lessons ready to bake" style="display: none; width: 6px; height: 6px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 6px rgba(239, 68, 68, 0.75); flex-shrink: 0;"></span>
                                             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
@@ -1467,8 +1468,20 @@
                                         </div>
                                     </div>
 
-                                    <!-- Compact Context Menu (Skills + Knowledge) -->
-                                    <div style="position: relative; display: inline-block;">
+                                    <!-- Agentic Mode Toggle (primary visible control) -->
+                                    <button type="button" id="btnAgenticModeToggle" onclick="toggleAgenticMode()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; color: var(--text-primary); border-color: var(--border-medium); background: var(--bg-surface-elevated);" title="Autonomous Multi-Step Tool Calling">
+                                        <span>Agentic: <strong id="agenticStatusLabel" style="color: var(--text-primary);">ON</strong></span>
+                                    </button>
+
+                                    <!-- Calm Popover Wrapper for Secondary Composer Controls (zero deleted features) -->
+                                    <div style="position: relative; display: inline-flex; align-items: center;">
+                                        <button type="button" id="btnComposerMore" onclick="toggleComposerMorePopover()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; color: var(--text-secondary);" title="More controls: Context, Memory, Token Saver, Mount Repo, Permissions, Sandbox, Compute Tier">
+                                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="8" cy="18" r="2" fill="currentColor"/></svg>
+                                            <span>Controls</span>
+                                        </button>
+                                        <div id="composerMorePopover">
+                                            <!-- Compact Context Menu (Skills + Knowledge) -->
+                                            <div style="position: relative; display: inline-block;">
                                         <button type="button" id="btnContextMenuPill" onclick="toggleContextMenuPopover()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; color: var(--text-secondary);" title="Skills &amp; Knowledge Base">
                                             <span>Context (<span id="chatActiveSkillsCountPill">1</span>)</span>
                                             <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m18 15-6-6-6 6"/></svg>
@@ -1492,10 +1505,7 @@
                                         </div>
                                     </div>
 
-                                    <!-- Agentic Mode Toggle -->
-                                    <button type="button" id="btnAgenticModeToggle" onclick="toggleAgenticMode()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; color: var(--text-primary); border-color: var(--border-medium); background: var(--bg-surface-elevated);" title="Autonomous Multi-Step Tool Calling">
-                                        <span>Agentic: <strong id="agenticStatusLabel" style="color: var(--text-primary);">ON</strong></span>
-                                    </button>
+                                    <!-- Agentic Mode Toggle lives outside popover as a primary visible control -->
 
                                     <!-- Token Saver Toggle Pill -->
                                     <button type="button" id="btnTokenSaverToggle" onclick="toggleTokenSaverMode()" class="btn-quiet" style="padding: 3px 9px; font-size: 0.73rem; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; color: var(--text-secondary); border-color: var(--border-subtle); background: var(--bg-surface-elevated);" title="OFF (Deep Harness): parallel reads, progress-aware step extension &amp; post-edit verification gate. ON (Token Saver): lean single-step loop to minimize Cloud tokens.">
@@ -1752,12 +1762,14 @@
                                             </div>
                                         </div>
                                     </div>
+                                    <!-- End Composer Controls Popover -->
                                 </div>
 
                                 <div style="color: var(--text-muted); font-size: 0.68rem; font-family: var(--font-mono); white-space: nowrap; flex-shrink: 0;">
                                     <span id="promptModelSpecsPill">8.0B • Q4_K_M</span>
                                 </div>
                             </div>
+                        </div>
                         </div>
 
                         <script>
@@ -4374,5 +4386,22 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 </script>
 
+    <script>
+        window.toggleComposerMorePopover = function(forceState) {
+            var pop = document.getElementById('composerMorePopover');
+            if (!pop) return;
+            var next = (typeof forceState === 'boolean') ? forceState : !pop.classList.contains('open');
+            pop.classList.toggle('open', next);
+        };
+        document.addEventListener('click', function(ev) {
+            var pop = document.getElementById('composerMorePopover');
+            var btn = document.getElementById('btnComposerMore');
+            if (!pop || !pop.classList.contains('open')) return;
+            if (pop.contains(ev.target) || (btn && btn.contains(ev.target))) return;
+            // Don't close while clicking inside nested popovers
+            if (ev.target && ev.target.closest && ev.target.closest('#contextMenuPopover, #vectorKvPopover, #permissionsPopover, #computePolicyPopover')) return;
+            pop.classList.remove('open');
+        });
+    </script>
 </body>
 </html>

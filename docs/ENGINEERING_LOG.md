@@ -13,6 +13,11 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2026-12-30 — Calm Monochrome UI Redesign (`frontend/calm_theme.css`)
+- **Problem:** Compared to modern flagship coding UIs, Unleash Studio suffered from border/pill spam across the top navbar, sidebar rows (nested gold model badges), prose chips, telemetry pills, and a crowded 2-row 10-control composer.
+- **Fix & Result:** Added `frontend/calm_theme.css` (borderless obsidian surface hierarchy, 95% monochrome grayscale, single `#3b82f6` primary Send accent, centered prose canvas, quiet inline code & telemetry), replaced gold sidebar badge/telemetry inline styles in `script_v2.js` with clean classes, and tucked the 7 secondary composer controls (`Context`, `Token Saver`, `Memory`, `Mount Repo`, `Permissions`, `Sandbox`, `Compute Tier`) inside a sleek floating `Controls` popover (`#composerMorePopover`) while keeping 100% of DOM IDs, JS hooks, and features intact.
+- **Verification:** `node --check` passed on `script_v2.js` & `voice_hud.js`; static audit confirmed zero duplicate IDs and zero missing IDs; Playwright live test confirmed `Controls` popover opens/closes cleanly with all 7 controls visible, zero JS page errors, and crisp visual screenshots.
+
 ### 2026-12-30 — Decluttered Settings Modal (`frontend/index.html`)
 - **Removed 4 noisy/dead checkboxes** from `Standard Settings & Assistant Preferences`:
   1. `Wake-Up Sci-Fi Chime` (`wake_sound` was never read by `wake_word_listener.py`).

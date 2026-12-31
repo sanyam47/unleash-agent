@@ -2565,12 +2565,8 @@ function renderChatSessionsSidebar() {
         const badgeSpan = document.createElement('span');
         const msgCount = (s.messages && s.messages.length) || 0;
         const modelName = (s.model || 'dolphin3').split(':')[0];
-        badgeSpan.textContent = `${msgCount} msgs • ${modelName}`;
-        badgeSpan.style.background = 'rgba(185, 157, 115, 0.12)';
-        badgeSpan.style.color = '#B99D73';
-        badgeSpan.style.border = '1px solid rgba(185, 157, 115, 0.25)';
-        badgeSpan.style.padding = '1px 5px';
-        badgeSpan.style.borderRadius = '3px';
+        badgeSpan.className = 'chat-session-badge';
+        badgeSpan.textContent = `${msgCount} · ${modelName}`;
 
         metaRow.appendChild(timeSpan);
         metaRow.appendChild(badgeSpan);
@@ -4827,17 +4823,8 @@ function appendMessageElement(role, content, telemetry = null, autoScroll = true
 
     if (!isUser && telemetry && telemetry.tokens_per_second) {
         const telBadge = document.createElement('div');
-        telBadge.style.marginTop = '10px';
-        telBadge.style.fontSize = '0.72rem';
-        telBadge.style.color = 'var(--accent-text)';
-        telBadge.style.display = 'inline-flex';
-        telBadge.style.alignItems = 'center';
-        telBadge.style.gap = '6px';
-        telBadge.style.padding = '3px 8px';
-        telBadge.style.borderRadius = '10px';
-        telBadge.style.background = 'var(--accent-subtle)';
-        telBadge.style.border = '1px solid var(--border-subtle)';
-        telBadge.innerHTML = `<span>${telemetry.tokens_per_second} tok/s</span> • <span>${telemetry.eval_tokens} tokens</span> • <span>${telemetry.eval_duration_sec}s</span>`;
+        telBadge.className = 'chat-telemetry-inline';
+        telBadge.innerHTML = `<span>${telemetry.tokens_per_second} tok/s</span> · <span>${telemetry.eval_tokens} tokens</span> · <span>${telemetry.eval_duration_sec}s</span>`;
         bubble.appendChild(telBadge);
     }
 

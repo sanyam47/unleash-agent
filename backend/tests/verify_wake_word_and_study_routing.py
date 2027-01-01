@@ -47,6 +47,10 @@ class _FakeOllamaResp:
 
 
 class TestWakeWordAndStudyRouting(unittest.TestCase):
+    @unittest.skipUnless(
+        __import__("importlib.util").util.find_spec("sentence_transformers") is not None,
+        "Requires optional sentence-transformers embedding model (skipped in minimal CI)",
+    )
     def test_compact_backup_intent_prefers_create_dashboard_for_study_dashboards(self):
         self.assertEqual(
             je._resolve_compact_backup_intent("help me study transformer self attention with a dashboard"),

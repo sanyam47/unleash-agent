@@ -13,6 +13,10 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2027-01-01 — Guarded Embedding-Only CI Test (`verify_wake_word_and_study_routing.py`)
+- **Symptom:** Run `#176` had only **1** failure left (`FAILED (failures=1)`): `test_compact_backup_intent_prefers_create_dashboard_for_study_dashboards` returned `None` in minimal CI without `sentence-transformers`.
+- **Fix & Result:** Added `@unittest.skipUnless(find_spec("sentence_transformers") is not None, ...)` so it still runs for real locally and skips cleanly in minimal CI.
+
 ### 2027-01-01 — Fixed Last CI Failure (`verify_wake_word_and_study_routing.py` without `sentence-transformers`)
 - **Symptom:** After the Python 3.11 fix (`0aa2ac8`), CI jumped from `6/13` to **`12/13`**; only `test_semantic_dispatcher_rescues_study_dashboard_from_misrouted_actions` failed (`'web_lookup' != 'create_dashboard'`) because CI does not install `sentence-transformers`.
 - **Fix & Result:** Mocked `je._resolve_compact_backup_intent` to return `"create_dashboard"` inside that unit test so it deterministically tests the dispatcher's rescue logic without requiring local embedding model downloads in CI.

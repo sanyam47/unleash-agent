@@ -1275,7 +1275,8 @@ def test_13_balanced_harness_7b_to_29b_and_toolrag_diet():
             project_name="bal_14b_ws",
         )
         assert res_14b["status"] == "completed" and res_14b.get("harness_tier") == "balanced"
-        assert b14_calls[0]["tools"] and len(b14_calls[0]["tools"]) <= 24
+        # 22 BALANCED_CORE_HOT_TOOLS (incl. generate_image) + top_k=5 ToolRAG = 27 max
+        assert b14_calls[0]["tools"] and len(b14_calls[0]["tools"]) <= 27
 
     # 13d. Offline local Ollama NDJSON streaming -> `event: token` on /api/chat/send/stream (zero Cloud calls)
     from fastapi.testclient import TestClient
@@ -1378,8 +1379,9 @@ def test_14_compact_harness_tier1_and_dynamic_expansion():
             assert res_3b["status"] == "completed", res_3b
             assert res_3b.get("harness_tier") == "compact"
             assert res_3b["obs_char_cap"] == 2000
-            assert len(COMPACT_CORE_HOT_TOOLS) == 8
-            assert res_3b["active_tool_count"] <= 14  # started <=11, unlocked up to 3
+            # 9 COMPACT_CORE_HOT_TOOLS (incl. generate_image) + <=3 ToolRAG + <=3 unlocked
+            assert len(COMPACT_CORE_HOT_TOOLS) == 9
+            assert res_3b["active_tool_count"] <= 15  # started <=12, unlocked up to 3
             assert len(res_3b["mid_task_unlocked_tools"]) >= 1
             assert m_mem.call_count == 0
             assert "[ENV:" in seen_calls[0]["sys"] and "=== PATTERNS ===" in seen_calls[0]["sys"]

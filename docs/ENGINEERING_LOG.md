@@ -13,6 +13,23 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2027-01-01 — Fixed Stale `ollama:` Embedding Cache Offline Dead-End (`tool_rag.py`) & Tier Tool Cap Tests
+- **Symptom:** `verify_wake_word_and_study_routing.py` failed in `run_ci_gate.py` (`AssertionError: None != 'create_dashboard'`) when Ollama was offline, and `verify_frontier_harness_v2.py` failed `[13]` (`<= 24`) and `[14]` (`== 8`).
+- **Root Cause 1 (real production bugs):** `prompt_embeddings_cache.json` held a stale `ollama:help me study transformer self attention with a dashboard` vector from an earlier session. `embed_prompt_with_engine()` returned `(vec, "ollama")`, `_ensure_intent_vectors(..., engine="ollama")` failed because Ollama was offline, and `score_semantic_intents()` returned `[]` without falling back to local `minilm`. After fallback, `all-MiniLM-L6-v2` (384-d) scored `create_dashboard=0.5025` vs `normal_chat=0.2293` (`+0.273` margin), blocked by the `nomic-embed-text`-tuned `0.56` floor.
+- **Root Cause 2:** Adding `generate_image` (`4c7ef59`) raised `BALANCED_CORE_HOT_TOOLS` to `22` (`22 + 5 = 27` max) and `COMPACT_CORE_HOT_TOOLS` to `9` (`9 + 3 + 3 = 15` max).
+- **Root Cause 3 (edge case):** `_PARAM_RE` (`\d+[bm]`) in both `llm-tier-router` and `adaptive_tier.py` could misparse context-length tags like `my-model-1m`/`2m` as `0.001B`/`0.002B` params.
+- **Fix & Result:** Added automatic `ollama` → `minilm` fallback inside `score_semantic_intents()` (`tool_rag.py`), accepted dominant-margin winners (`>= 0.45` with `>= 0.15` margin) in `_resolve_compact_backup_intent()` (`unleash_executive.py`), updated `verify_frontier_harness_v2.py` `[13]` (`<= 27`) and `[14]` (`== 9`, `<= 15`), and required `>= 2` digits for `m` suffixes in both repos (`135m`/`500m` still match, `1m`/`2m` return `None`).
+
+### 2027-01-01 — Production Hardware, Quantization & KV-Cache Routing Upgrades (`adaptive_tier.py` + `llm-tier-router v0.2.0`)
+- **Problem:** Both `adaptive_tier.py` and standalone `llm-tier-router v0.1.0` only detected single NVIDIA GPUs (`nvidia-smi` line 0), ignored AMD ROCm and Apple Silicon unified memory, lacked quantization/KV-cache memory fitting, had no TTL cache on hot paths, and used a narrow static cloud hint list.
+- **Fix & Result:**
+  - Added multi-GPU NVIDIA aggregation (`gpus[]`, `gpu_count`, `gpu_vendor`), AMD ROCm (`rocm-smi --showmeminfo vram --showproductname --json`), and Apple Silicon unified memory (`sysctl hw.memsize`, optional `iogpu.wired_limit_mb`, `vm_stat` available RAM) fallback chain to both `llm-tier-router v0.2.0` and `backend/core/adaptive_tier.py`.
+  - Added `infer_quantization()` + GQA-aware `estimate_model_memory_gb()` (`weights_gb + kv_cache_gb + runtime_overhead_gb`), Ollama `details.quantization_level` extraction, `offload_required` / `memory_clamped` diagnostics, and conservative clamping for overflowing `fp16`/`bf16`/`fp32` weights.
+  - Added thread-safe TTL caching (default 15s in `llm-tier-router`, opt-in `cache_ttl_s` in `adaptive_tier.py` to keep direct live/test probes uncached; enabled in `get_runtime_capabilities()`).
+  - Updated cloud model hints + added extensible `extra_cloud_prefixes`/`extra_cloud_hints` (`llm-tier-router`) and `UNLEASH_EXTRA_CLOUD_HINTS` env var (`adaptive_tier.py`). Caught and removed overly broad `"mistral:"` prefix that would have misclassified local `"mistral:7b"` as cloud.
+  - Fixed `llm-tier-router/pyproject.toml` SPDX `license = "MIT"` and bumped version to `0.2.0`.
+- **Verification:** `llm-tier-router`: `16/16 OK` + live RTX 3050 6 GB probe. `unleash-agent`: `verify_adaptive_tier_v2.py` + `verify_frontier_harness_v2.py` + `verify_image_gen.py` + `verify_os_pilot_hardening.py` + `verify_wake_word_and_study_routing.py`.
+
 ### 2027-01-01 — Guarded Embedding-Only CI Test (`verify_wake_word_and_study_routing.py`)
 - **Symptom:** Run `#176` had only **1** failure left (`FAILED (failures=1)`): `test_compact_backup_intent_prefers_create_dashboard_for_study_dashboards` returned `None` in minimal CI without `sentence-transformers`.
 - **Fix & Result:** Added `@unittest.skipUnless(find_spec("sentence_transformers") is not None, ...)` so it still runs for real locally and skips cleanly in minimal CI.

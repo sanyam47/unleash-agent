@@ -2037,10 +2037,14 @@ def _resolve_compact_backup_intent(prompt: str) -> Optional[str]:
                 decision = res[0]
         elif scored:
             # Only override LLM with high-confidence semantic lead (never 0.50 / 0.01 hijack on normal chat!)
-            if len(scored) >= 2 and scored[0][1] >= 0.56 and (
-                (scored[0][0] in ("web_lookup", "open_url", "create_dashboard", "auxiliary_task", "manage_reminder", "recall_memory") and (scored[0][1] - scored[1][1]) >= 0.05)
+            # Also accept a dominant-margin winner (>= 0.45 with >= 0.15 margin) for sharper 384-d MiniLM scores.
+            top_lbl, top_sc = scored[0][0], float(scored[0][1])
+            margin = top_sc - (float(scored[1][1]) if len(scored) >= 2 else 0.0)
+            allowed_leads = ("web_lookup", "open_url", "create_dashboard", "auxiliary_task", "manage_reminder", "recall_memory")
+            if len(scored) >= 2 and top_lbl in allowed_leads and (
+                (top_sc >= 0.56 and margin >= 0.05) or (top_sc >= 0.45 and margin >= 0.15)
             ):
-                decision = scored[0][0]
+                decision = top_lbl
     except Exception:
         pass
 

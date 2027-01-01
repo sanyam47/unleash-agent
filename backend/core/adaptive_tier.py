@@ -7,9 +7,66 @@ and browser evaluation based on active local GPU or Cloud GPU bridge (Kaggle/Col
 import os
 import re
 import json
+import time
+import platform
+import threading
 import subprocess
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
+
+_QUANT_GB_PER_B: Dict[str, float] = {
+    "q2": 0.35,
+    "q3": 0.48,
+    "q4": 0.65,
+    "q5": 0.78,
+    "q6": 0.90,
+    "q8": 1.12,
+    "fp16": 2.08,
+    "bf16": 2.08,
+    "fp32": 4.12,
+    "unknown": 0.70,
+}
+
+_QUANT_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
+    (re.compile(r"(?:^|[^a-z0-9])(f32|fp32)(?:$|[^a-z0-9])", re.IGNORECASE), "fp32"),
+    (re.compile(r"(?:^|[^a-z0-9])(bf16)(?:$|[^a-z0-9])", re.IGNORECASE), "bf16"),
+    (re.compile(r"(?:^|[^a-z0-9])(f16|fp16|half)(?:$|[^a-z0-9])", re.IGNORECASE), "fp16"),
+    (re.compile(r"(?:^|[^a-z0-9])(q8[_a-z0-9]*|int8|fp8)(?:$|[^a-z0-9])", re.IGNORECASE), "q8"),
+    (re.compile(r"(?:^|[^a-z0-9])(q6[_a-z0-9]*)(?:$|[^a-z0-9])", re.IGNORECASE), "q6"),
+    (re.compile(r"(?:^|[^a-z0-9])(q5[_a-z0-9]*)(?:$|[^a-z0-9])", re.IGNORECASE), "q5"),
+    (
+        re.compile(
+            r"(?:^|[^a-z0-9])(q4[_a-z0-9]*|iq4[_a-z0-9]*|int4|nf4|awq|gptq|exl2)(?:$|[^a-z0-9])",
+            re.IGNORECASE,
+        ),
+        "q4",
+    ),
+    (re.compile(r"(?:^|[^a-z0-9])(q3[_a-z0-9]*|iq3[_a-z0-9]*)(?:$|[^a-z0-9])", re.IGNORECASE), "q3"),
+    (re.compile(r"(?:^|[^a-z0-9])(q2[_a-z0-9]*|iq2[_a-z0-9]*)(?:$|[^a-z0-9])", re.IGNORECASE), "q2"),
+)
+
+_CLOUD_MODEL_HINTS: Tuple[str, ...] = (
+    "gemini",
+    "claude",
+    "gpt-4",
+    "gpt-5",
+    "o1",
+    "o3",
+    "o4",
+    "sonar-",
+    "mistral-large",
+    "mistral-medium",
+    "command-r",
+    "grok-",
+    "qwen-max",
+    "qwen-plus",
+    "deepseek-r1",
+    "deepseek-v3",
+)
+
+_GPU_CACHE_LOCK = threading.Lock()
+_GPU_HEADROOM_CACHE: Optional[Tuple[float, Dict[str, Any]]] = None
+_DEFAULT_GPU_CACHE_TTL_S = 15.0
 
 
 class ExecutionTier:
@@ -20,11 +77,283 @@ class ExecutionTier:
     FRONTIER_ULTRA = "frontier_ultra"
 
 
-def get_realtime_gpu_headroom_mb() -> Dict[str, Any]:
+def clear_gpu_headroom_cache() -> None:
+    """Clears the cached GPU headroom telemetry snapshot."""
+    global _GPU_HEADROOM_CACHE
+    with _GPU_CACHE_LOCK:
+        _GPU_HEADROOM_CACHE = None
+
+
+def infer_quantization(model_name: Optional[str], quantization_level: Optional[str] = None) -> str:
+    """
+    Normalizes quantization level from Ollama `details.quantization_level` or a model tag
+    (e.g. `llama3:8b-q4_K_M`, `qwen3:8b-fp16`). Returns `q2`..`fp32` or `unknown`.
+    """
+    for candidate in (quantization_level, model_name):
+        if not candidate:
+            continue
+        text = str(candidate).strip()
+        for pat, norm in _QUANT_PATTERNS:
+            if pat.search(text):
+                return norm
+    return "unknown"
+
+
+def estimate_model_memory_gb(
+    param_billions: float,
+    quantization: str = "q4",
+    context_window: int = 4096,
+    is_moe: bool = False,
+) -> Dict[str, float]:
+    """
+    Estimates local runtime VRAM/RAM footprint in GB:
+      total_gb = weights_gb + kv_cache_gb + runtime_overhead_gb
+    """
+    params = max(0.1, float(param_billions))
+    q_key = infer_quantization("", quantization) if quantization not in _QUANT_GB_PER_B else quantization
+    gb_per_b = _QUANT_GB_PER_B.get(q_key, _QUANT_GB_PER_B["unknown"])
+    weights_gb = params * gb_per_b
+    kv_param_eff = (params * 0.55) if is_moe else params
+    ctx = max(256, int(context_window))
+    kv_cache_gb = 0.000018 * (kv_param_eff ** 0.7) * ctx
+    runtime_overhead_gb = 0.25 if params < 2.0 else 0.60
+    return {
+        "weights_gb": round(weights_gb, 2),
+        "kv_cache_gb": round(kv_cache_gb, 2),
+        "runtime_overhead_gb": round(runtime_overhead_gb, 2),
+        "total_gb": round(weights_gb + kv_cache_gb + runtime_overhead_gb, 2),
+    }
+
+
+def _classify_gpu_headroom_mb(
+    gpu_name: str,
+    total_mb: float,
+    free_mb: float,
+    used_mb: float,
+    *,
+    source: str,
+    gpu_vendor: str,
+    gpu_count: int = 1,
+    is_unified_memory: bool = False,
+    gpus: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    if total_mb >= 22000 and free_mb >= 10000:
+        ctx_rec = 32768
+        clamped = False
+        status_label = "High-VRAM (32K Context)"
+        num_gpu = 1
+    elif total_mb >= 11000 and free_mb >= 5000:
+        ctx_rec = 16384
+        clamped = False
+        status_label = "Mid-VRAM (16K Context)"
+        num_gpu = 1
+    elif total_mb <= 6500:
+        # 6GB Consumer GPU (e.g. RTX 3050): allow 6K when plenty of VRAM is free, else clamp to 4K
+        if free_mb >= 4200:
+            ctx_rec = 6144
+            clamped = False
+            status_label = "6GB VRAM (6K Coding Headroom)"
+        else:
+            ctx_rec = 4096
+            clamped = True
+            status_label = "6GB VRAM (4K Stable)"
+        num_gpu = 1
+    elif free_mb >= 2500:
+        ctx_rec = 8192
+        clamped = False
+        status_label = "Optimal"
+        num_gpu = 1
+    else:
+        ctx_rec = 4096
+        clamped = True
+        status_label = "VRAM Guard (4K Context)"
+        num_gpu = 1
+
+    short_gpu = gpu_name.replace("NVIDIA GeForce ", "").replace(" Laptop GPU", "")
+    return {
+        "has_gpu": True,
+        "gpu_name": gpu_name,
+        "short_gpu_name": short_gpu,
+        "gpu_vendor": gpu_vendor,
+        "gpu_count": gpu_count,
+        "is_unified_memory": is_unified_memory,
+        "gpus": gpus or [],
+        "total_mb": round(total_mb, 1),
+        "free_mb": round(free_mb, 1),
+        "used_mb": round(used_mb, 1),
+        "vram_gb": round(total_mb / 1024.0, 1),
+        "vram_total_gb": round(total_mb / 1024.0, 1),
+        "vram_free_gb": round(free_mb / 1024.0, 1),
+        "vram_used_gb": round(used_mb / 1024.0, 1),
+        "dynamic_context_window": ctx_rec,
+        "context_clamped": clamped,
+        "recommended_num_gpu": num_gpu,
+        "headroom_status": status_label,
+        "pill_display": f"{short_gpu} ({round(free_mb / 1024.0, 1)}GB Free)",
+        "source": source,
+    }
+
+
+def _probe_amd_rocm_headroom() -> Optional[Dict[str, Any]]:
+    try:
+        proc = subprocess.run(
+            ["rocm-smi", "--showmeminfo", "vram", "--showproductname", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        start = proc.stdout.find("{")
+        if start < 0:
+            return None
+        data = json.loads(proc.stdout[start:])
+        if not isinstance(data, dict):
+            return None
+        gpus: List[Dict[str, Any]] = []
+        total_mb = 0.0
+        used_mb = 0.0
+        for key, info in sorted(data.items()):
+            if not isinstance(info, dict):
+                continue
+            tb = info.get("VRAM Total Memory (B)")
+            ub = info.get("VRAM Total Used Memory (B)")
+            if tb is None:
+                continue
+            try:
+                t_val = float(tb)
+                u_val = float(ub) if ub is not None else 0.0
+            except (TypeError, ValueError):
+                continue
+            if t_val <= 0:
+                continue
+            t_mb = t_val / (1024.0 ** 2)
+            u_mb = max(0.0, u_val) / (1024.0 ** 2)
+            f_mb = max(0.0, t_mb - u_mb)
+            name = (
+                str(info.get("Card series") or info.get("Card Series") or info.get("Card Model") or "").strip()
+                or f"AMD ROCm GPU ({key})"
+            )
+            gpus.append({
+                "name": name,
+                "vendor": "amd",
+                "total_mb": round(t_mb, 1),
+                "free_mb": round(f_mb, 1),
+                "used_mb": round(u_mb, 1),
+                "is_unified_memory": False,
+            })
+            total_mb += t_mb
+            used_mb += u_mb
+        if not gpus:
+            return None
+        free_mb = max(0.0, total_mb - used_mb)
+        display_name = gpus[0]["name"] if len(gpus) == 1 else f"{len(gpus)}x {gpus[0]['name']}"
+        return _classify_gpu_headroom_mb(
+            display_name,
+            total_mb,
+            free_mb,
+            used_mb,
+            source="rocm-smi",
+            gpu_vendor="amd",
+            gpu_count=len(gpus),
+            is_unified_memory=False,
+            gpus=gpus,
+        )
+    except Exception:
+        return None
+
+
+def _probe_apple_silicon_headroom() -> Optional[Dict[str, Any]]:
+    if platform.system() != "Darwin" or platform.machine().lower() not in ("arm64", "aarch64"):
+        return None
+    try:
+        proc = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=2.0)
+        if proc.returncode != 0 or not proc.stdout.strip().isdigit():
+            return None
+        ram_total_gb = int(proc.stdout.strip()) / (1024.0 ** 3)
+        if ram_total_gb <= 0:
+            return None
+
+        chip_name = "Apple Silicon"
+        try:
+            cp = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True, timeout=2.0)
+            if cp.returncode == 0 and cp.stdout.strip():
+                chip_name = cp.stdout.strip()
+        except Exception:
+            pass
+
+        wired_limit_gb: Optional[float] = None
+        try:
+            wp = subprocess.run(["sysctl", "-n", "iogpu.wired_limit_mb"], capture_output=True, text=True, timeout=2.0)
+            if wp.returncode == 0 and wp.stdout.strip().isdigit():
+                val_mb = int(wp.stdout.strip())
+                if val_mb > 0:
+                    wired_limit_gb = val_mb / 1024.0
+        except Exception:
+            pass
+
+        ram_free_gb: Optional[float] = None
+        try:
+            vp = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=2.0)
+            if vp.returncode == 0 and vp.stdout:
+                ps = 4096
+                m_ps = re.search(r"page size of\s+(\d+)\s+bytes", vp.stdout)
+                if m_ps:
+                    ps = int(m_ps.group(1))
+                free_pages = 0
+                for lbl in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"):
+                    m = re.search(rf"{lbl}:\s+(\d+)\.", vp.stdout)
+                    if m:
+                        free_pages += int(m.group(1))
+                if free_pages > 0:
+                    ram_free_gb = (free_pages * ps) / (1024.0 ** 3)
+        except Exception:
+            pass
+
+        default_frac = 0.70 if ram_total_gb >= 16.0 else 0.60
+        metal_budget_gb = min(wired_limit_gb, ram_total_gb * 0.85) if wired_limit_gb else (ram_total_gb * default_frac)
+        total_mb = max(1024.0, metal_budget_gb * 1024.0)
+        free_gb = max(0.0, min(metal_budget_gb, (ram_free_gb * 0.85) if ram_free_gb is not None else (metal_budget_gb * 0.80)))
+        free_mb = free_gb * 1024.0
+        used_mb = max(0.0, total_mb - free_mb)
+        name = f"{chip_name} (Unified Memory)"
+        return _classify_gpu_headroom_mb(
+            name,
+            total_mb,
+            free_mb,
+            used_mb,
+            source="apple-silicon",
+            gpu_vendor="apple",
+            gpu_count=1,
+            is_unified_memory=True,
+            gpus=[{
+                "name": name,
+                "vendor": "apple",
+                "total_mb": round(total_mb, 1),
+                "free_mb": round(free_mb, 1),
+                "used_mb": round(used_mb, 1),
+                "is_unified_memory": True,
+            }],
+        )
+    except Exception:
+        return None
+
+
+def get_realtime_gpu_headroom_mb(cache_ttl_s: float = 0.0, force_refresh: bool = False) -> Dict[str, Any]:
     """
     Returns real-time GPU memory metrics (total, free, used in MB) and dynamic context recommendation.
-    Sub-100ms non-blocking check via nvidia-smi with system RAM fallback.
+    Fallback chain: NVIDIA multi-GPU (nvidia-smi) -> AMD ROCm (rocm-smi) -> Apple Silicon unified memory -> CPU RAM.
+    Pass `cache_ttl_s > 0` on hot loops to reuse recent telemetry without respawning subprocesses.
     """
+    global _GPU_HEADROOM_CACHE
+    now = time.monotonic()
+    if cache_ttl_s > 0 and not force_refresh:
+        with _GPU_CACHE_LOCK:
+            if _GPU_HEADROOM_CACHE is not None and (now - _GPU_HEADROOM_CACHE[0]) < cache_ttl_s:
+                return dict(_GPU_HEADROOM_CACHE[1])
+
+    result: Optional[Dict[str, Any]] = None
     try:
         proc = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,memory.total,memory.free,memory.used", "--format=csv,noheader,nounits"],
@@ -34,67 +363,54 @@ def get_realtime_gpu_headroom_mb() -> Dict[str, Any]:
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
         )
         if proc.returncode == 0 and proc.stdout.strip():
-            first_line = proc.stdout.strip().splitlines()[0]
-            parts = [p.strip() for p in first_line.split(",")]
-            if len(parts) >= 4:
-                gpu_name = parts[0]
-                total_mb = float(parts[1])
-                free_mb = float(parts[2])
-                used_mb = float(parts[3])
-
-                if total_mb >= 22000 and free_mb >= 10000:
-                    ctx_rec = 32768
-                    clamped = False
-                    status_label = "High-VRAM (32K Context)"
-                    num_gpu = 1
-                elif total_mb >= 11000 and free_mb >= 5000:
-                    ctx_rec = 16384
-                    clamped = False
-                    status_label = "Mid-VRAM (16K Context)"
-                    num_gpu = 1
-                elif total_mb <= 6500:
-                    # 6GB Consumer GPU (e.g. RTX 3050): allow 6K when plenty of VRAM is free, else clamp to 4K
-                    if free_mb >= 4200:
-                        ctx_rec = 6144
-                        clamped = False
-                        status_label = "6GB VRAM (6K Coding Headroom)"
-                    else:
-                        ctx_rec = 4096
-                        clamped = True
-                        status_label = "6GB VRAM (4K Stable)"
-                    num_gpu = 1
-                elif free_mb >= 2500:
-                    ctx_rec = 8192
-                    clamped = False
-                    status_label = "Optimal"
-                    num_gpu = 1
-                else:
-                    ctx_rec = 4096
-                    clamped = True
-                    status_label = "VRAM Guard (4K Context)"
-                    num_gpu = 1
-
-                short_gpu = gpu_name.replace("NVIDIA GeForce ", "").replace(" Laptop GPU", "")
-                return {
-                    "has_gpu": True,
-                    "gpu_name": gpu_name,
-                    "short_gpu_name": short_gpu,
-                    "total_mb": total_mb,
-                    "free_mb": free_mb,
-                    "used_mb": used_mb,
-                    "vram_gb": round(total_mb / 1024.0, 1),
-                    "vram_total_gb": round(total_mb / 1024.0, 1),
-                    "vram_free_gb": round(free_mb / 1024.0, 1),
-                    "vram_used_gb": round(used_mb / 1024.0, 1),
-                    "dynamic_context_window": ctx_rec,
-                    "context_clamped": clamped,
-                    "recommended_num_gpu": num_gpu,
-                    "headroom_status": status_label,
-                    "pill_display": f"{short_gpu} ({round(free_mb / 1024.0, 1)}GB Free)",
-                    "source": "nvidia-smi"
-                }
+            gpus: List[Dict[str, Any]] = []
+            total_mb = 0.0
+            free_mb = 0.0
+            used_mb = 0.0
+            for line in proc.stdout.strip().splitlines():
+                parts = [p.strip() for p in line.split(",")]
+                if len(parts) < 4:
+                    continue
+                g_name = parts[0]
+                t_mb = float(parts[1])
+                f_mb = float(parts[2])
+                u_mb = float(parts[3])
+                gpus.append({
+                    "name": g_name,
+                    "vendor": "nvidia",
+                    "total_mb": round(t_mb, 1),
+                    "free_mb": round(f_mb, 1),
+                    "used_mb": round(u_mb, 1),
+                    "is_unified_memory": False,
+                })
+                total_mb += t_mb
+                free_mb += f_mb
+                used_mb += u_mb
+            if gpus:
+                display_name = gpus[0]["name"] if len(gpus) == 1 else f"{len(gpus)}x {gpus[0]['name']}"
+                result = _classify_gpu_headroom_mb(
+                    display_name,
+                    total_mb,
+                    free_mb,
+                    used_mb,
+                    source="nvidia-smi",
+                    gpu_vendor="nvidia",
+                    gpu_count=len(gpus),
+                    is_unified_memory=False,
+                    gpus=gpus,
+                )
     except Exception:
         pass
+
+    if result is None:
+        result = _probe_amd_rocm_headroom()
+    if result is None:
+        result = _probe_apple_silicon_headroom()
+
+    if result is not None:
+        with _GPU_CACHE_LOCK:
+            _GPU_HEADROOM_CACHE = (now, result)
+        return dict(result)
 
     # Fallback to system RAM probe
     try:
@@ -102,10 +418,14 @@ def get_realtime_gpu_headroom_mb() -> Dict[str, Any]:
         vmem = psutil.virtual_memory()
         ram_gb = round(vmem.total / (1024.0 ** 3), 1)
         free_ram_gb = round(vmem.available / (1024.0 ** 3), 1)
-        return {
+        result = {
             "has_gpu": False,
             "gpu_name": f"CPU / Integrated ({ram_gb}GB System RAM)",
             "short_gpu_name": "CPU",
+            "gpu_vendor": "none",
+            "gpu_count": 0,
+            "is_unified_memory": False,
+            "gpus": [],
             "total_mb": round(vmem.total / (1024.0 ** 2), 1),
             "free_mb": round(vmem.available / (1024.0 ** 2), 1),
             "used_mb": round((vmem.total - vmem.available) / (1024.0 ** 2), 1),
@@ -121,10 +441,14 @@ def get_realtime_gpu_headroom_mb() -> Dict[str, Any]:
             "source": "psutil"
         }
     except Exception:
-        return {
+        result = {
             "has_gpu": False,
             "gpu_name": "Standard Host CPU",
             "short_gpu_name": "CPU",
+            "gpu_vendor": "none",
+            "gpu_count": 0,
+            "is_unified_memory": False,
+            "gpus": [],
             "total_mb": 4096.0,
             "free_mb": 2048.0,
             "used_mb": 2048.0,
@@ -139,6 +463,9 @@ def get_realtime_gpu_headroom_mb() -> Dict[str, Any]:
             "pill_display": "CPU Safe (2GB Free)",
             "source": "fallback"
         }
+    with _GPU_CACHE_LOCK:
+        _GPU_HEADROOM_CACHE = (now, result)
+    return dict(result)
 
 
 def probe_local_gpu_hardware() -> Dict[str, Any]:
@@ -661,17 +988,18 @@ def _parse_param_size_billions(raw: Optional[str]) -> Optional[float]:
     moe = re.search(r"(\d+)\s*x\s*(\d+(?:\.\d+)?)\s*b\b", low)
     if moe:
         return round(float(moe.group(1)) * float(moe.group(2)), 3)
-    m = re.search(r"(\d+(?:\.\d+)?)\s*([bm])\b", low)
+    # Require >=2 digits for 'm' suffix so context tags like '1m'/'2m' are not mistaken for param size.
+    m = re.search(r"(?<![a-z0-9.])(?:(\d+(?:\.\d+)?)\s*(b)|(\d{2,4}(?:\.\d+)?)\s*(m))\b", low)
     if not m:
         return None
-    val = float(m.group(1))
-    unit = m.group(2)
-    return round(val / 1000.0, 3) if unit == "m" else val
+    if m.group(1) is not None:
+        return float(m.group(1))
+    return round(float(m.group(3)) / 1000.0, 3)
 
 
 def _query_ollama_model_info(model_name: str, ollama_url: Optional[str] = None) -> Dict[str, Optional[Any]]:
-    """Inspects Ollama /api/show for details.parameter_size AND trained max context_length."""
-    out: Dict[str, Optional[Any]] = {"param_billions": None, "trained_max_ctx": None}
+    """Inspects Ollama /api/show for details.parameter_size, quantization_level AND trained max context_length."""
+    out: Dict[str, Optional[Any]] = {"param_billions": None, "quantization_level": None, "trained_max_ctx": None}
     if not model_name:
         return out
     try:
@@ -697,6 +1025,9 @@ def _query_ollama_model_info(model_name: str, ollama_url: Optional[str] = None) 
         if parsed is None:
             parsed = _parse_param_size_billions(details.get("family"))
         out["param_billions"] = parsed
+        quant = details.get("quantization_level")
+        if quant:
+            out["quantization_level"] = str(quant)
 
         # Inspect model_info.<arch>.context_length for trained window
         model_info = info.get("model_info") or {}
@@ -741,7 +1072,12 @@ def get_model_parameter_profile(model_name: Optional[str], ollama_url: Optional[
         is_cloud = False
 
     low = raw_name.lower()
-    if is_cloud or any(tok in low for tok in ("gemini", "claude", "gpt-4", "gpt-5", "o1", "o3", "deepseek-r1", "deepseek-v3")):
+    extra_hints_raw = os.environ.get("UNLEASH_EXTRA_CLOUD_HINTS") or ""
+    extra_hints = tuple(h.strip().lower() for h in extra_hints_raw.split(",") if h.strip())
+    cloud_hints = _CLOUD_MODEL_HINTS + extra_hints
+    quant_level: Optional[str] = None
+    is_moe = bool(re.search(r"(\d+)\s*x\s*(\d+(?:\.\d+)?)\s*b\b", low))
+    if is_cloud or any(tok in low for tok in cloud_hints):
         is_cloud = True
         param_b = _parse_param_size_billions(raw_name) or 70.0
     else:
@@ -749,7 +1085,9 @@ def get_model_parameter_profile(model_name: Optional[str], ollama_url: Optional[
         param_b = _parse_param_size_billions(raw_name)
         if param_b is None:
             param_b = ollama_meta.get("param_billions")
+        quant_level = ollama_meta.get("quantization_level")
         trained_max_ctx = ollama_meta.get("trained_max_ctx")
+    quantization = infer_quantization(raw_name, quant_level)
 
     # Determine capability tier cleanly from parameter count (unknown custom local defaults to balanced)
     if is_cloud or (param_b is not None and param_b >= 30.0):
@@ -801,6 +1139,8 @@ def get_model_parameter_profile(model_name: Optional[str], ollama_url: Optional[
     profile = {
         "model": raw_name,
         "param_billions": param_b,
+        "quantization": quantization,
+        "is_moe": is_moe,
         "trained_max_ctx": trained_max_ctx,
         "param_tier": param_tier,
         "param_label": tier_label,
@@ -891,6 +1231,24 @@ def resolve_ollama_num_ctx(
     if trained_max is not None and trained_max > 0:
         allocated = min(allocated, int(trained_max))
 
+    param_b = param_prof.get("param_billions")
+    quant = str(param_prof.get("quantization") or infer_quantization(model_name))
+    is_moe = bool(param_prof.get("is_moe", False))
+    est_vram_gb = 0.0
+    kv_cache_gb = 0.0
+    offload_required = False
+    memory_clamped = False
+    if param_b is not None and not param_prof.get("is_cloud"):
+        mem = estimate_model_memory_gb(float(param_b), quant, allocated, is_moe=is_moe)
+        est_vram_gb = mem["total_gb"]
+        kv_cache_gb = mem["kv_cache_gb"]
+        if est_vram_gb > free_gb:
+            offload_required = True
+            # High-precision weights (fp16/bf16/fp32) that overflow free VRAM clamp context conservatively
+            if quant in ("fp16", "bf16", "fp32") and allocated > 2048:
+                allocated = 2048
+                memory_clamped = True
+
     return {
         "model": model_name or "",
         "requested_ctx": int(requested_ctx),
@@ -898,6 +1256,11 @@ def resolve_ollama_num_ctx(
         "hw_limit": int(hw_limit),
         "trained_max_ctx": trained_max,
         "vram_clamped": bool(int(allocated) < int(requested_ctx) and int(hw_limit) < int(requested_ctx)),
+        "quantization": quant,
+        "estimated_vram_gb": est_vram_gb,
+        "kv_cache_gb": kv_cache_gb,
+        "offload_required": offload_required,
+        "memory_clamped": memory_clamped,
         "headroom": headroom,
     }
 
@@ -925,7 +1288,7 @@ def get_runtime_capabilities(force_refresh: bool = False) -> Dict[str, Any]:
     os_label = f"{sys_name} {platform.release()}".strip()
     shell_name = "PowerShell" if sys_name == "Windows" else os.path.basename(os.environ.get("SHELL", "/bin/bash"))
     win32_gui = (sys_name == "Windows")
-    hw = get_realtime_gpu_headroom_mb()
+    hw = get_realtime_gpu_headroom_mb(cache_ttl_s=_DEFAULT_GPU_CACHE_TTL_S)
     gpu_summary = hw.get("pill_display") or hw.get("gpu_name", "CPU")
     playwright_ok = importlib.util.find_spec("playwright") is not None
 

@@ -468,6 +468,30 @@ def score_semantic_intents(prompt: str, intent_descriptions: Dict[str, Any]) -> 
     if not q_vec or not eng:
         return []
     proto_vecs = _ensure_intent_vectors(intent_descriptions, engine=eng)
+    if not proto_vecs and eng == "ollama":
+        # Stale cached `ollama:` prompt vector while Ollama is offline -> fall back cleanly to local MiniLM.
+        key = re.sub(r"\s+", " ", clean.lower())
+        minilm_vec: Optional[List[float]] = None
+        with _LOCK:
+            _load_prompt_cache_locked()
+            cached = _PROMPT_VEC_CACHE.get(f"minilm:{key}")
+            if cached is not None:
+                _PROMPT_VEC_CACHE.move_to_end(f"minilm:{key}")
+                minilm_vec = cached
+        if minilm_vec is None:
+            local_vecs = _local_worker_embed_batch([clean])
+            if local_vecs and local_vecs[0]:
+                minilm_vec = local_vecs[0]
+                with _LOCK:
+                    _load_prompt_cache_locked()
+                    _PROMPT_VEC_CACHE[f"minilm:{key}"] = minilm_vec
+                    if len(_PROMPT_VEC_CACHE) > _MAX_PROMPT_VEC_ENTRIES:
+                        _PROMPT_VEC_CACHE.popitem(last=False)
+                    _save_prompt_cache_locked()
+        if minilm_vec:
+            q_vec = minilm_vec
+            eng = "minilm"
+            proto_vecs = _ensure_intent_vectors(intent_descriptions, engine="minilm")
     if not proto_vecs:
         return []
     if _np is not None:

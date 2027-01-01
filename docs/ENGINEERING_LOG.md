@@ -13,6 +13,10 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2027-01-01 — Fixed GitHub Actions CI Red `X` (Python 3.11 f-string Backslash)
+- **Symptom:** GitHub Actions `Unleash CI Gate` (Python `3.11`) failed `7/13` suites with `SyntaxError: f-string expression part cannot include a backslash` at `backend/api/chat_router.py:2807–2808` (passed locally on Python `3.12` because PEP 701 allows backslashes in f-strings).
+- **Fix & Result:** Replaced `str(proj_dir).replace('\\', '/')` inside the f-string with `proj_dir.as_posix()`. Scanned `backend/` for any other Python 3.11-incompatible f-string backslashes.
+
 ### 2027-01-01 — Native `SD 1.5` Resolution Auto-Selection (`image_gen.py`)
 - **Symptom:** ComfyUI renders always used `1024×1024` even for `SD 1.5` checkpoints (`DreamShaper_8_pruned.safetensors`), taking `38.16s` cold on an RTX 3050 6 GB GPU.
 - **Fix & Result:** Added `_is_sd15_checkpoint()` + `_resolve_comfy_size()` so `SD 1.5` checkpoints render at native `512×512` / `768×432` / `432×768` (~3–5× faster & cleaner composition) while `SDXL`/`FLUX`/`Turbo` stay at `1024×1024`+.

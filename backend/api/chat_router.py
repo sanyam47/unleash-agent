@@ -2800,11 +2800,12 @@ def open_project_vscode_endpoint(project_name: str):
     code_bin = shutil.which("code") or (default_vscode if os.path.exists(default_vscode) else "code")
     try:
         subprocess.Popen(f'"{code_bin}" "{str(proj_dir)}"', shell=True)
+        proj_posix = proj_dir.as_posix()
         return {
             "status": "success",
             "message": f"Opened workspace '{clean_proj}' in VS Code!",
             "path": str(proj_dir),
-            "vscode_url": f"vscode://file/{str(proj_dir).replace('\\', '/')}"
+            "vscode_url": f"vscode://file/{proj_posix}"
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to launch VS Code: {str(e)}")

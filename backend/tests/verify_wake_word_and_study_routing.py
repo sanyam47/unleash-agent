@@ -85,6 +85,7 @@ class TestWakeWordAndStudyRouting(unittest.TestCase):
         for wrong_action in ("web_lookup", "brainstorm_start", "conversational", "auxiliary_task"):
             with patch("urllib.request.urlopen", return_value=_FakeOllamaResp(wrong_action)), \
                  patch.object(je, "_execute_parsed_executive_action", return_value=fake_dash_res) as mock_exec, \
+                 patch.object(je, "_resolve_compact_backup_intent", return_value="create_dashboard"), \
                  patch("backend.core.adaptive_tier.get_model_parameter_profile", return_value=fake_profile), \
                  patch("backend.core.adaptive_tier.resolve_ollama_num_ctx", return_value={"allocated_ctx": 4096}):
                 res = je.dispatch_semantic_executive_action(

@@ -13,6 +13,10 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2027-01-01 — Fixed Last CI Failure (`verify_wake_word_and_study_routing.py` without `sentence-transformers`)
+- **Symptom:** After the Python 3.11 fix (`0aa2ac8`), CI jumped from `6/13` to **`12/13`**; only `test_semantic_dispatcher_rescues_study_dashboard_from_misrouted_actions` failed (`'web_lookup' != 'create_dashboard'`) because CI does not install `sentence-transformers`.
+- **Fix & Result:** Mocked `je._resolve_compact_backup_intent` to return `"create_dashboard"` inside that unit test so it deterministically tests the dispatcher's rescue logic without requiring local embedding model downloads in CI.
+
 ### 2027-01-01 — Fixed GitHub Actions CI Red `X` (Python 3.11 f-string Backslash)
 - **Symptom:** GitHub Actions `Unleash CI Gate` (Python `3.11`) failed `7/13` suites with `SyntaxError: f-string expression part cannot include a backslash` at `backend/api/chat_router.py:2807–2808` (passed locally on Python `3.12` because PEP 701 allows backslashes in f-strings).
 - **Fix & Result:** Replaced `str(proj_dir).replace('\\', '/')` inside the f-string with `proj_dir.as_posix()`. Scanned `backend/` for any other Python 3.11-incompatible f-string backslashes.

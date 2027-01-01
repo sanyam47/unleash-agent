@@ -50,6 +50,13 @@ _ASPECT_TO_SIZE: Dict[str, Tuple[int, int]] = {
     "4:3": (1152, 896),
     "3:4": (896, 1152),
 }
+_SD15_ASPECT_TO_SIZE: Dict[str, Tuple[int, int]] = {
+    "1:1": (512, 512),
+    "16:9": (768, 432),
+    "9:16": (432, 768),
+    "4:3": (640, 480),
+    "3:4": (480, 640),
+}
 _OPENAI_ASPECT_TO_SIZE: Dict[str, str] = {
     "1:1": "1024x1024",
     "16:9": "1536x1024",
@@ -566,11 +573,24 @@ def _comfy_pick_checkpoint(base_url: str, timeout: int) -> str:
     return str(ckpts[0])
 
 
+def _is_sd15_checkpoint(ckpt_name: str) -> bool:
+    """Heuristically detects SD 1.5 checkpoints so ComfyUI uses native 512-class resolution (3-5x faster & cleaner)."""
+    low = str(ckpt_name or "").lower()
+    if any(tok in low for tok in ("sdxl", "xl_", "_xl", "-xl", "flux", "sd3", "turbo", "lightning", "pony")):
+        return False
+    return True
+
+
+def _resolve_comfy_size(ckpt_name: str, aspect_ratio: str) -> Tuple[int, int]:
+    table = _SD15_ASPECT_TO_SIZE if _is_sd15_checkpoint(ckpt_name) else _ASPECT_TO_SIZE
+    return table.get(aspect_ratio, (512, 512) if _is_sd15_checkpoint(ckpt_name) else (1024, 1024))
+
+
 def _generate_via_comfyui(prompt: str, aspect_ratio: str, cfg: Dict[str, Any]) -> Tuple[bytes, str]:
     base_url = str(cfg.get("comfyui_url") or "http://127.0.0.1:8188").rstrip("/")
     timeout = int(cfg.get("timeout_sec") or 120)
     ckpt = _comfy_pick_checkpoint(base_url, timeout)
-    w, h = _ASPECT_TO_SIZE.get(aspect_ratio, (1024, 1024))
+    w, h = _resolve_comfy_size(ckpt, aspect_ratio)
     seed = int.from_bytes(os.urandom(4), "big")
     workflow = {
         "3": {

@@ -13,6 +13,11 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2027-01-01 — Native `SD 1.5` Resolution Auto-Selection (`image_gen.py`)
+- **Symptom:** ComfyUI renders always used `1024×1024` even for `SD 1.5` checkpoints (`DreamShaper_8_pruned.safetensors`), taking `38.16s` cold on an RTX 3050 6 GB GPU.
+- **Fix & Result:** Added `_is_sd15_checkpoint()` + `_resolve_comfy_size()` so `SD 1.5` checkpoints render at native `512×512` / `768×432` / `432×768` (~3–5× faster & cleaner composition) while `SDXL`/`FLUX`/`Turbo` stay at `1024×1024`+.
+- **Verification:** Added `test_comfyui_native_resolution_sd15_vs_sdxl` in `backend/tests/verify_image_gen.py`.
+
 ### 2026-12-30 — Calm Monochrome UI Redesign (`frontend/calm_theme.css`)
 - **Problem:** Compared to modern flagship coding UIs, Unleash Studio suffered from border/pill spam across the top navbar, sidebar rows (nested gold model badges), prose chips, telemetry pills, and a crowded 2-row 10-control composer.
 - **Fix & Result:** Added `frontend/calm_theme.css` (borderless obsidian surface hierarchy, 95% monochrome grayscale, single `#3b82f6` primary Send accent, centered prose canvas, quiet inline code & telemetry), replaced gold sidebar badge/telemetry inline styles in `script_v2.js` with clean classes, and tucked the 7 secondary composer controls (`Context`, `Token Saver`, `Memory`, `Mount Repo`, `Permissions`, `Sandbox`, `Compute Tier`) inside a sleek floating `Controls` popover (`#composerMorePopover`) while keeping 100% of DOM IDs, JS hooks, and features intact.

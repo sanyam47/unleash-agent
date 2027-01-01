@@ -205,6 +205,13 @@ class TestImageGenSubsystem(unittest.TestCase):
         self.assertEqual(res["status"], "ok")
         self.assertEqual(res["model"], "comfyui:sdxl_turbo.safetensors")
 
+    def test_comfyui_native_resolution_sd15_vs_sdxl(self) -> None:
+        self.assertEqual(image_gen._resolve_comfy_size("DreamShaper_8_pruned.safetensors", "1:1"), (512, 512))
+        self.assertEqual(image_gen._resolve_comfy_size("DreamShaper_8_pruned.safetensors", "16:9"), (768, 432))
+        self.assertEqual(image_gen._resolve_comfy_size("v1-5-pruned-emaonly.safetensors", "9:16"), (432, 768))
+        self.assertEqual(image_gen._resolve_comfy_size("sd_xl_turbo_1.0_fp16.safetensors", "1:1"), (1024, 1024))
+        self.assertEqual(image_gen._resolve_comfy_size("flux1-dev.safetensors", "16:9"), (1344, 768))
+
     def test_honest_errors(self) -> None:
         # Empty prompt
         res_empty = image_gen.generate_image("   ")

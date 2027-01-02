@@ -1768,6 +1768,37 @@ AGENT_TOOLS_SCHEMA = [
         }
     },
     {
+        "name": "list_connected_accounts",
+        "description": "List all user-connected external accounts (REST APIs, IMAP/SMTP email, MCP servers, browser sessions) and their masked status without ever exposing tokens or passwords.",
+        "parameters": {}
+    },
+    {
+        "name": "watch_account",
+        "description": "Manage battery-friendly on-demand watchers for any connected account. Idle by default (zero background polling) until explicitly created. Supports list, add, check_now, pause, resume, delete.",
+        "parameters": {
+            "action": "'list', 'add', 'check_now', 'pause', 'resume', or 'delete'",
+            "account_id": "Target connected account ID (required for action='add')",
+            "label": "Short human-readable watcher label (required for action='add')",
+            "watch_id": "Watcher ID (for 'check_now', 'pause', 'resume', 'delete')",
+            "endpoint_or_folder": "Optional REST path (e.g. '/notifications') or IMAP folder (default 'INBOX')",
+            "contains": "Optional case-insensitive text filter to match",
+            "sender_filter": "Optional sender/origin substring filter",
+            "interval_sec": "Optional polling interval in seconds (min 60, default 900)",
+            "one_shot": "Optional boolean: auto-stop watcher after first match (default true)"
+        }
+    },
+    {
+        "name": "queue_account_action",
+        "description": "Queue a mutating REST API request (POST/PUT/PATCH/DELETE) for a connected api_token account under human approval. NEVER executes immediately — waits for user 1-click Approve in Settings.",
+        "parameters": {
+            "account_id": "Target connected api_token account ID",
+            "summary": "Clear plain-language summary of what this action will do",
+            "method": "'POST', 'PUT', 'PATCH', or 'DELETE' (default 'POST')",
+            "path": "Relative API path (e.g. '/repos/owner/repo/issues/1/comments')",
+            "payload": "Optional JSON request body object"
+        }
+    },
+    {
         "name": "media_edit",
         "description": "Edit, trim, speed-adjust, crop to 9:16 vertical Reels, mute, convert, or probe video/audio files deterministically using bundled ffmpeg.",
         "parameters": {
@@ -2896,6 +2927,64 @@ def dispatch_tool(tool_name: str, args: Dict[str, Any], context: Dict[str, Any])
             model_name=model_scope if model_scope != "global" else None,
         )
 
+    elif tool_name == "list_connected_accounts":
+        from backend.core import account_hub
+        return {"status": "ok", "accounts": account_hub.list_accounts()}
+
+    elif tool_name == "watch_account":
+        from backend.core import account_hub
+        act = str(args.get("action") or "list").strip().lower()
+        if act == "list":
+            return {"status": "ok", **account_hub.list_watchers()}
+        if act == "add":
+            try:
+                w = account_hub.upsert_watcher({
+                    "account_id": args.get("account_id") or "",
+                    "label": args.get("label") or "",
+                    "endpoint_or_folder": args.get("endpoint_or_folder") or "",
+                    "contains": args.get("contains") or "",
+                    "sender_filter": args.get("sender_filter") or "",
+                    "interval_sec": args.get("interval_sec") or 900,
+                    "one_shot": bool(args.get("one_shot", True)),
+                    "enabled": True,
+                })
+                return {"status": "ok", "watcher": w}
+            except ValueError as exc:
+                return {"status": "error", "error": str(exc)}
+        wid = str(args.get("watch_id") or "").strip()
+        if act == "check_now":
+            return account_hub.run_watcher_check(wid)
+        if act in ("pause", "resume"):
+            updated = account_hub.update_watcher_enabled(wid, enabled=(act == "resume"))
+            return {"status": "ok", "watcher": updated} if updated else {"status": "error", "error": f"Watcher '{wid}' not found."}
+        if act == "delete":
+            return {"status": "ok", "deleted": wid} if account_hub.delete_watcher(wid) else {"status": "error", "error": f"Watcher '{wid}' not found."}
+        return {"status": "error", "error": f"Unknown watch_account action '{act}'."}
+
+    elif tool_name == "queue_account_action":
+        from backend.core import account_hub
+        try:
+            payload_arg = args.get("payload")
+            if isinstance(payload_arg, str) and payload_arg.strip():
+                try:
+                    payload_arg = json.loads(payload_arg)
+                except Exception:
+                    payload_arg = {}
+            rec = account_hub.queue_write_action(
+                account_id=str(args.get("account_id") or ""),
+                summary=str(args.get("summary") or ""),
+                method=str(args.get("method") or "POST"),
+                path=str(args.get("path") or ""),
+                payload=payload_arg if isinstance(payload_arg, dict) else {},
+            )
+            return {
+                "status": "pending_approval",
+                "message": "Queued for your 1-click approval in Settings -> Connected Accounts. Nothing was sent yet.",
+                "action": rec,
+            }
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc)}
+
     elif tool_name in ("media_edit", "edit_video", "ffmpeg_edit"):
         from backend.core.media_tools import edit_media
         op = str(args.get("operation") or "probe").strip().lower()
@@ -3627,6 +3716,37 @@ FRONTIER_TOOLS_SCHEMA = [
             "prompt": "Detailed visual description of the image to generate or edit",
             "aspect_ratio": "Optional: '1:1', '16:9', '9:16', '4:3', or '3:4' (default '1:1')",
             "reference_images": "Optional list of existing image paths/filenames to edit or remix (leave empty for fresh images)"
+        }
+    },
+    {
+        "name": "list_connected_accounts",
+        "description": "List connected external accounts (APIs, IMAP/SMTP email, MCP servers, browser sessions) with masked status (never exposes secrets).",
+        "parameters": {}
+    },
+    {
+        "name": "watch_account",
+        "description": "Manage battery-friendly on-demand watchers for connected accounts (idle by default until requested). Actions: list, add, check_now, pause, resume, delete.",
+        "parameters": {
+            "action": "'list', 'add', 'check_now', 'pause', 'resume', or 'delete'",
+            "account_id": "Connected account ID (for 'add')",
+            "label": "Short watcher label (for 'add')",
+            "watch_id": "Watcher ID (for 'check_now', 'pause', 'resume', 'delete')",
+            "endpoint_or_folder": "Optional REST path or IMAP folder (default 'INBOX')",
+            "contains": "Optional case-insensitive match text",
+            "sender_filter": "Optional sender/origin substring",
+            "interval_sec": "Optional interval in seconds (min 60, default 900)",
+            "one_shot": "Optional bool: auto-stop after first match (default true)"
+        }
+    },
+    {
+        "name": "queue_account_action",
+        "description": "Queue a mutating REST API request under human approval (never executes until user clicks Approve).",
+        "parameters": {
+            "account_id": "Connected api_token account ID",
+            "summary": "Plain-language summary of what the action will do",
+            "method": "'POST', 'PUT', 'PATCH', or 'DELETE' (default 'POST')",
+            "path": "Relative API path",
+            "payload": "Optional JSON request body object"
         }
     },
     {

@@ -13,6 +13,16 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2027-01-02 — Universal Zero-Hardcoding Connected Accounts Hub (`account_hub.py`, `accounts_router.py`, `accounts_panel.js`)
+- **Goal:** Let Unleash connect **any** external API, email inbox, MCP server, or website session without hardcoding vendors (`if github:` / `if gmail:`), with zero background battery/RAM polling when idle and strict human approval before mutating actions.
+- **Design & Files:**
+  - `backend/core/account_presets.json`: Tracked declarative connector templates (plus optional user overrides in `backend/data/account_presets.json`).
+  - `backend/core/account_hub.py`: 4 protocol connectors (`api_token`, `imap_smtp`, `mcp`, `browser_session`), AES-256-GCM vault secrets via `credential_vault.py`, zero raw token exposure, SSRF/scheme guard (`http`/`https`, blocks cloud metadata hosts), `prompt_injection_guard` sanitization on matched external payloads, demand-driven one-shot watchers (thread starts only when >= 1 rule is enabled, exits cleanly when 0 active), and `pending_approval` write action queue.
+  - `backend/api/accounts_router.py` (mounted in `backend/api/main.py`): strictly localhost-only endpoints (blocks `X-Forwarded-For` / `Tailscale-User-Login`).
+  - `backend/core/agent_tools.py`: wired 3 universal tools (`list_connected_accounts`, `watch_account`, `queue_account_action`) without bloating compact/balanced core tool diets.
+  - `frontend/js/accounts_panel.js` + `frontend/index.html`: calm monochrome `Connected Accounts & Watchers` card inside Settings modal (Connect / Test / Remove / On-Demand Watchers / 1-click Approve & Reject).
+- **Verification:** `backend/tests/verify_account_hub.py` (**`8/8 OK`**, real in-process `http.server`, mocked `imaplib`, isolated temp vault/state, localhost-only FastAPI checks, tool dispatch, notification fan-out to `background_jobs._publish_job_event` & `mobile_router.enqueue_mobile_event`), `node --check frontend/js/accounts_panel.js`, and **live Playwright screenshot check** on `#btnStandardSettings` → `#chatSettingsModal` (all 7 presets loaded, 4 dynamic inputs rendered, `Idle (0% background polling)` badge verified, zero JS page errors). Wired `refreshConnectedAccountsUI()` with an in-flight deduplication guard to prevent duplicate concurrent fetches.
+
 ### 2027-01-01 — Fixed Stale `ollama:` Embedding Cache Offline Dead-End (`tool_rag.py`) & Tier Tool Cap Tests
 - **Symptom:** `verify_wake_word_and_study_routing.py` failed in `run_ci_gate.py` (`AssertionError: None != 'create_dashboard'`) when Ollama was offline, and `verify_frontier_harness_v2.py` failed `[13]` (`<= 24`) and `[14]` (`== 8`).
 - **Root Cause 1 (real production bugs):** `prompt_embeddings_cache.json` held a stale `ollama:help me study transformer self attention with a dashboard` vector from an earlier session. `embed_prompt_with_engine()` returned `(vec, "ollama")`, `_ensure_intent_vectors(..., engine="ollama")` failed because Ollama was offline, and `score_semantic_intents()` returned `[]` without falling back to local `minilm`. After fallback, `all-MiniLM-L6-v2` (384-d) scored `create_dashboard=0.5025` vs `normal_chat=0.2293` (`+0.273` margin), blocked by the `nomic-embed-text`-tuned `0.56` floor.

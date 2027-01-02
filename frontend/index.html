@@ -100,7 +100,7 @@
         </button>
 
         <!-- Global Settings -->
-        <button id="btnStandardSettings" type="button" onclick="openChatSettingsModal(); if (typeof loadMobileRemoteSettingsUI === 'function') loadMobileRemoteSettingsUI();" class="btn-quiet" style="font-size: 0.73rem; padding: 4px 10px; display: inline-flex; align-items: center; gap: 5px; background: transparent; border: 1px solid var(--border-subtle); color: var(--text-secondary); border-radius: 6px; cursor: pointer; white-space: nowrap;" title="Settings: Voice, Models, Runtime & Storage">
+        <button id="btnStandardSettings" type="button" onclick="openChatSettingsModal(); if (typeof loadMobileRemoteSettingsUI === 'function') loadMobileRemoteSettingsUI(); if (typeof refreshConnectedAccountsUI === 'function') refreshConnectedAccountsUI();" class="btn-quiet" style="font-size: 0.73rem; padding: 4px 10px; display: inline-flex; align-items: center; gap: 5px; background: transparent; border: 1px solid var(--border-subtle); color: var(--text-secondary); border-radius: 6px; cursor: pointer; white-space: nowrap;" title="Settings: Voice, Models, Runtime & Storage">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             <span>Settings</span>
         </button>
@@ -2876,6 +2876,29 @@
                 </div>
             </div>
 
+            <!-- Connected Accounts & On-Demand Watchers (Zero-Hardcoding, Vault-Encrypted) -->
+            <div style="background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 14px 16px;">
+                <div style="font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                    <span>Connected Accounts &amp; Watchers</span>
+                    <span id="acctWatcherIdleBadge" style="font-size: 0.68rem; font-weight: 500; text-transform: none; color: var(--text-muted);">Idle (0% background polling)</span>
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 8px;">
+                    <div style="display: flex; gap: 6px;">
+                        <select id="acctPresetSelect" onchange="onAccountPresetChange()" style="flex: 1; font-size: 0.74rem; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-input); color: var(--text-primary);"></select>
+                        <button type="button" onclick="saveConnectedAccountUI()" style="font-size: 0.73rem; padding: 5px 12px; border-radius: 6px; border: none; background: #3b82f6; color: #fff; font-weight: 600; cursor: pointer;">Connect</button>
+                        <button type="button" onclick="refreshConnectedAccountsUI()" style="font-size: 0.73rem; padding: 5px 9px; border-radius: 6px; border: 1px solid var(--border-subtle); background: transparent; color: var(--text-primary); cursor: pointer;">Refresh</button>
+                    </div>
+                    <div id="acctDynamicFields" style="display: flex; flex-direction: column; gap: 6px;"></div>
+                    <div id="acctHubStatus" style="font-size: 0.7rem; color: var(--text-muted); min-height: 14px;"></div>
+                    <div style="font-size: 0.69rem; font-weight: 600; color: var(--text-muted); margin-top: 2px;">Connected</div>
+                    <div id="acctConnectedList" style="display: flex; flex-direction: column; gap: 5px;"></div>
+                    <div style="font-size: 0.69rem; font-weight: 600; color: var(--text-muted); margin-top: 4px;">On-Demand Watchers</div>
+                    <div id="acctWatchersList" style="display: flex; flex-direction: column; gap: 5px;"></div>
+                    <div style="font-size: 0.69rem; font-weight: 600; color: var(--text-muted); margin-top: 4px;">Pending Approvals</div>
+                    <div id="acctPendingActionsList" style="display: flex; flex-direction: column; gap: 5px;"></div>
+                </div>
+            </div>
+
             <!-- Group 2: Long-Term Memory & Cognitive Knowledge Graph -->
             <div style="background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 14px 16px;">
                 <div style="font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
@@ -3347,6 +3370,7 @@
 <script src="/static/js/cognitive_hud.js?v=4"></script>
 <script src="/static/js/memory_graph.js?v=1"></script>
 <script src="/static/js/voice_hud.js?v=1"></script>
+<script src="/static/js/accounts_panel.js?v=1"></script>
 <script src="/static/script_v2.js?v=1795686000"></script>
 
 

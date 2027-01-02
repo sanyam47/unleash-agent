@@ -1,0 +1,89 @@
+{
+  "presets": [
+    {
+      "id": "custom_rest",
+      "label": "Custom REST API (Token)",
+      "connector_type": "api_token",
+      "base_url": "",
+      "auth_header": "Authorization",
+      "auth_scheme": "Bearer",
+      "verify_path": "",
+      "default_poll_path": "",
+      "user_field": "login",
+      "extra_headers": {},
+      "notes": "Connect any REST API using a scoped token stored encrypted in the local vault."
+    },
+    {
+      "id": "generic_imap",
+      "label": "Email Account (IMAP / SMTP)",
+      "connector_type": "imap_smtp",
+      "base_url": "",
+      "imap_host": "",
+      "imap_port": 993,
+      "smtp_host": "",
+      "smtp_port": 465,
+      "notes": "Works with Gmail, Outlook, Yahoo, iCloud, Zoho, or any custom domain using an app password."
+    },
+    {
+      "id": "mcp_server",
+      "label": "MCP Server (Universal Plugin)",
+      "connector_type": "mcp",
+      "command": "",
+      "args": [],
+      "server_url": "",
+      "notes": "Connect any Model Context Protocol server (Slack, Notion, Drive, Linear, Postgres, etc.)."
+    },
+    {
+      "id": "browser_site",
+      "label": "Website Browser Session (No Password Stored)",
+      "connector_type": "browser_session",
+      "login_url": "",
+      "origin": "",
+      "notes": "Log in manually once in a persistent browser profile. Passwords are never stored or shown to models."
+    },
+    {
+      "id": "github",
+      "label": "GitHub API (Fine-Grained Token)",
+      "connector_type": "api_token",
+      "base_url": "https://api.github.com",
+      "auth_header": "Authorization",
+      "auth_scheme": "Bearer",
+      "verify_path": "/user",
+      "default_poll_path": "/notifications",
+      "user_field": "login",
+      "extra_headers": {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28"
+      },
+      "notes": "Preset template only — editable like any other REST connector."
+    },
+    {
+      "id": "gitlab",
+      "label": "GitLab API (Personal Access Token)",
+      "connector_type": "api_token",
+      "base_url": "https://gitlab.com/api/v4",
+      "auth_header": "PRIVATE-TOKEN",
+      "auth_scheme": "",
+      "verify_path": "/user",
+      "default_poll_path": "/todos",
+      "user_field": "username",
+      "extra_headers": {},
+      "notes": "Works with gitlab.com or self-hosted GitLab (edit Base URL)."
+    },
+    {
+      "id": "notion",
+      "label": "Notion API (Integration Token)",
+      "connector_type": "api_token",
+      "base_url": "https://api.notion.com/v1",
+      "auth_header": "Authorization",
+      "auth_scheme": "Bearer",
+      "verify_path": "/users/me",
+      "default_poll_path": "",
+      "user_field": "name",
+      "extra_headers": {
+        "Notion-Version": "2022-06-28"
+      },
+      "notes": "Preset template only — editable like any other REST connector."
+    }
+  ]
+}

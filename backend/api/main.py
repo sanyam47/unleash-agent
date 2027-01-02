@@ -2,7 +2,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from backend.api import llm_studio_router, chat_router, skills_router, voice_router, memory_router, daemon_router, traces_router, mobile_router, images_router
+from backend.api import llm_studio_router, chat_router, skills_router, voice_router, memory_router, daemon_router, traces_router, mobile_router, images_router, accounts_router
 from backend.core.paths import FRONTEND_DIR
 import os
 
@@ -45,6 +45,7 @@ app.include_router(daemon_router.dashboard_router)
 app.include_router(traces_router.router)
 app.include_router(mobile_router.router)
 app.include_router(images_router.router)
+app.include_router(accounts_router.router)
 
 
 @app.get("/mobile")
@@ -116,6 +117,12 @@ def startup_event():
 
     is_primary = _claim_daemon_leadership()
     if is_primary:
+        try:
+            from backend.core import account_hub
+            account_hub.set_notification_hook(account_hub.emit_default_watcher_notification)
+            account_hub.resume_enabled_watchers()
+        except Exception as e:
+            print(f"[Startup Warning] Account hub watcher hook notice: {e}")
         from backend.core.task_daemon import start_proactive_watchdog_loop
         start_proactive_watchdog_loop(interval_sec=120)
         try:

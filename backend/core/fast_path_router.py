@@ -225,11 +225,32 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
                 "data": g_res,
             }
 
-    # Dynamic OS App / Browser Launch (runs via semantic match OR offline launch fallback when Ollama isn't up yet)
-    is_launch_req = (sem is not None and sem[0] == "launch_app") or (
-        sem is None and 2 <= len(words) <= 4 and words[0] in ("open", "launch", "start")
-    )
-    if is_launch_req and 2 <= len(words) <= 4:
+    # Dynamic OS App / Browser Launch FIRST for short imperative commands ("open X", "launch X", "start X app").
+    # Prevents semantic collisions (e.g. "open camera" -> inspect_webcam, "launch camera" -> gesture_off).
+    _launch_verb = words[0] if words else ""
+    _has_chain_word = any(w in ("and", "then", "with", "to", "for", "from") for w in words[1:])
+    if (
+        2 <= len(words) <= 4
+        and _launch_verb in ("open", "launch", "start")
+        and not _has_chain_word
+    ):
+        cand_words = list(words[1:])
+        if len(cand_words) >= 2 and cand_words[-1] in ("app", "application", "program"):
+            cand_words = cand_words[:-1]
+        candidate_query = " ".join(cand_words)
+        hit = _launch_app_or_browser(candidate_query)
+        if hit:
+            return {
+                "fast_path": True,
+                "tier": 1,
+                "action": "launch_app",
+                "reply": f"Opening {hit['app']} now.",
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                "data": hit["data"],
+            }
+
+    # Semantic match path for remaining launch_app phrasings
+    if sem is not None and sem[0] == "launch_app" and 2 <= len(words) <= 4 and not _has_chain_word:
         candidate_query = " ".join(words[1:])
         hit = _launch_app_or_browser(candidate_query)
         if hit:
@@ -315,6 +336,9 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
         }
 
     if intent_name == "gesture_off":
+        # Never let unrelated camera/app launch phrases silently turn off gestures
+        if not re.search(r"\b(?:gesture|hand|air\s+mouse|tracking)\b", clean):
+            return None
         from backend.core.gesture_pilot import stop_gesture_mode
         g_res = stop_gesture_mode()
         return {
@@ -328,6 +352,13 @@ def try_fast_path_os_dispatch(prompt: str) -> Optional[Dict[str, Any]]:
         }
 
     if intent_name == "inspect_webcam":
+        # Refuse to silently snap the webcam on short "open/launch/start <app>" commands or weak matches
+        if confidence < 0.68 or (
+            words
+            and words[0] in ("open", "launch", "start")
+            and not re.search(r"\b(?:look|see|check|identify|holding|showing|what|who|front)\b", clean)
+        ):
+            return None
         from backend.core.visual_inspector import inspect_webcam_on_demand
         w_res = inspect_webcam_on_demand(prompt=clean_raw)
         return {

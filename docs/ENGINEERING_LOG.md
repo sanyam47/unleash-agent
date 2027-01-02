@@ -13,6 +13,12 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2027-01-02 — `open camera` Hijacked into `inspect_webcam` / `gesture_off`
+- **Symptom:** Saying `"open camera"` snapped a silent webcam frame and answered `"person not showing anything in front of camera"`, while `"open camera app"` / `"launch camera"` matched `gesture_off` (`0.618` / `0.610`).
+- **Root Cause:** In `backend/core/fast_path_router.py`, `_FAST_OS_INTENT_PROTOS["inspect_webcam"]` scored `0.7656` for `"open camera"` (sharing the word `"camera"`), so `is_launch_req` (`sem[0] == "launch_app"`) evaluated `False` and never reached dynamic app discovery — even though `find_best_app_match("camera")` already resolved `Microsoft.WindowsCamera_8wekyb3d8bbwe!App`.
+- **Fix:** Check dynamic app discovery FIRST for short single-step `open/launch/start <app>` commands (stripping optional trailing `app`/`application`/`program`, skipping chained `and/then/with/...` prompts), require gesture terminology before dispatching `gesture_off`, and require `confidence >= 0.68` plus non-launch phrasing before dispatching `inspect_webcam`.
+- **Verification:** Mocked-launch regression suite + real embedding verification confirming `"open camera"`, `"open camera app"`, and `"launch camera"` resolve to `launch_app` (`Camera`) while `"look through my camera what am i holding"` stays `inspect_webcam` and `"turn off hand gesture mode"` stays `gesture_off`.
+
 ### 2027-01-02 — UI Declutter, Tabbed Settings, Light Mode Parity & `/background-jobs/stream` 404 Fix
 - **Issues Found (full 12-screen live audit):**
   - Duplicate triggers in Agent Studio chat header (`#computeTierBadgePill` duplicated Settings + `#settingsComputeTierBadge`; `#btnHeaderGyroSphere` duplicated `Voice → Gyro Sphere`; top-right `Export` duplicated Settings `Export Current (.md)`).

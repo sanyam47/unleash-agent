@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from backend.core import account_hub
+from backend.core import event_collector
 
 router = APIRouter(prefix="/api/accounts", tags=["Connected Accounts"])
 
@@ -89,6 +90,21 @@ class QueueActionRequest(BaseModel):
     method: str = "POST"
     path: str = ""
     payload: Optional[Dict[str, Any]] = None
+
+
+class TriageConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    skip_bulk_headers: Optional[bool] = None
+    poll_interval_sec: Optional[int] = None
+    poll_path: Optional[str] = None
+    items_path: Optional[str] = None
+    imap_idle: Optional[bool] = None
+    muted_senders: Optional[List[str]] = None
+    webhook_secret: Optional[str] = None
+
+
+class MuteSenderRequest(BaseModel):
+    sender: str
 
 
 @router.get("/presets")
@@ -206,3 +222,50 @@ def reject_pending_action(request: Request, action_id: str) -> Dict[str, Any]:
     if res.get("status") != "ok":
         raise HTTPException(status_code=400, detail=res.get("error", "Cannot reject action."))
     return res
+
+
+@router.get("/events")
+def get_triaged_events(request: Request, priority: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
+    _require_strict_localhost(request)
+    return {"events": event_collector.list_triaged_events(priority=priority, limit=limit)}
+
+
+@router.post("/{account_id}/triage")
+def update_account_triage(request: Request, account_id: str, req: TriageConfigRequest) -> Dict[str, Any]:
+    _require_strict_localhost(request)
+    try:
+        acct = event_collector.configure_account_triage(account_id, req.model_dump(exclude_none=True))
+        return {"status": "ok", "account": acct}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/{account_id}/mute")
+def mute_account_sender(request: Request, account_id: str, req: MuteSenderRequest) -> Dict[str, Any]:
+    _require_strict_localhost(request)
+    try:
+        return event_collector.mute_sender(account_id, req.sender)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/{account_id}/poll-now")
+def poll_account_now(request: Request, account_id: str) -> Dict[str, Any]:
+    _require_strict_localhost(request)
+    return event_collector.poll_api_account_once(account_id)
+
+
+@router.post("/webhook/{account_id}")
+async def receive_signed_webhook(account_id: str, request: Request) -> Dict[str, Any]:
+    """External webhook receiver strictly authenticated via HMAC-SHA256 signature."""
+    raw_body = await request.body()
+    sig = (
+        request.headers.get("X-Hub-Signature-256")
+        or request.headers.get("X-Unleash-Signature-256")
+        or request.headers.get("X-Signature-256")
+        or ""
+    )
+    status_code, resp = event_collector.ingest_signed_webhook(account_id, raw_body, sig)
+    if status_code != 200:
+        raise HTTPException(status_code=status_code, detail=resp.get("error", "Webhook rejected."))
+    return resp

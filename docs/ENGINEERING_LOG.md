@@ -13,6 +13,21 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2027-01-02 — Phase 2: Universal Event Collector & Fail-Open Jarvis Smart Triage (`event_collector.py`)
+- **Goal:** Provide real-time/low-overhead notification collection across **any** REST API, email inbox, or webhook source with zero hardcoded apps, zero hardcoded keywords, and fail-open AI triage powered by the user's own `memory_pilot` priorities.
+- **Design & Files:**
+  - `backend/core/event_collector.py`:
+    - Normalizes arbitrary REST/webhook/IMAP payloads into one `UniversalEvent` (`{event_id, account_id, source, sender, title, snippet, user_participated, received_at}`) with configurable dot-notation `items_path`.
+    - `ETag` / `If-Modified-Since` conditional polling (`304 Not Modified` costs zero parsing / zero AI calls) with automatic unseen-ID dedupe fallback.
+    - Pure-stdlib RFC 2177 `IMAP IDLE` push client (`readonly=True`, clean `DONE` exit, exponential reconnect backoff) for email accounts.
+    - Generic constant-time HMAC-SHA256 signed webhook receiver (`POST /api/accounts/webhook/{account_id}`).
+    - Zero-hardcoding Stage 1 gate (dedupe + user `muted_senders` + optional RFC `Precedence: bulk` / `Auto-Submitted: auto-generated` check).
+    - Fail-open Stage 2 zero-tool AI Triage Judge (`memory_pilot` top-K context + `prompt_injection_guard` sanitization; invalid JSON / offline LLM falls back to `"quiet"`, never silently drops/deletes/marks read).
+    - Opt-in only (`smart_triage=False` by default → `0` collector threads, `0%` background waste).
+  - `backend/api/accounts_router.py`: added `GET /api/accounts/events`, `POST /api/accounts/{id}/triage`, `POST /api/accounts/{id}/mute`, `POST /api/accounts/{id}/poll-now`, and HMAC-verified `POST /api/accounts/webhook/{id}`.
+  - `backend/api/main.py`: calls `event_collector.sync_collector_threads()` on primary startup.
+- **Verification:** `backend/tests/verify_event_collector.py` (**`5/5 OK`**: real `http.server` `ETag`/`304`, nested `items_path`, HMAC-SHA256 webhook `403`/`401`/`200`, mute/RFC-bulk/fail-open triage, zero idle threads, `IMAP IDLE` `IDLE`/`EXISTS`/`DONE`) + `backend/tests/verify_account_hub.py` (**`8/8 OK`**).
+
 ### 2027-01-02 — Universal Zero-Hardcoding Connected Accounts Hub (`account_hub.py`, `accounts_router.py`, `accounts_panel.js`)
 - **Goal:** Let Unleash connect **any** external API, email inbox, MCP server, or website session without hardcoding vendors (`if github:` / `if gmail:`), with zero background battery/RAM polling when idle and strict human approval before mutating actions.
 - **Design & Files:**

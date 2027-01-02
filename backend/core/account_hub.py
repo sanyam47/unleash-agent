@@ -920,3 +920,54 @@ def reject_action(action_id: str) -> Dict[str, Any]:
         act["resolved_at"] = time.time()
         _save_state_unlocked(state)
         return {"status": "ok", "action": dict(act)}
+
+
+def open_browser_login_window(account_id: str) -> Dict[str, Any]:
+    """
+    Launches a visible Playwright Chromium window with a dedicated persistent profile
+    so the user can sign in once manually for a `browser_session` connector.
+    Passwords are NEVER requested, stored, or exposed to any LLM.
+    """
+    import importlib.util
+
+    with _STATE_LOCK:
+        state = _load_state_unlocked()
+        acct = state["accounts"].get(account_id)
+        if not acct:
+            return {"status": "error", "error": f"Account '{account_id}' not found."}
+        if acct.get("connector_type") != "browser_session":
+            return {"status": "error", "error": "Open Login Window is only for browser_session accounts."}
+        login_url = _validate_url(str(acct.get("login_url") or acct.get("origin") or ""))
+        profile_key = str(acct.get("profile_key") or f"profile_{account_id}")
+        # Keep profile strictly inside DATA_DIR/browser_profiles
+        safe_key = _normalize_id(profile_key, fallback_prefix="profile")
+        profile_dir = DATA_DIR / "browser_profiles" / safe_key
+
+    if importlib.util.find_spec("playwright") is None:
+        return {
+            "status": "error",
+            "error": "Playwright is not installed. Run `pip install playwright && playwright install chromium`.",
+        }
+
+    profile_dir.mkdir(parents=True, exist_ok=True)
+
+    def _launch() -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as p:
+                ctx = p.chromium.launch_persistent_context(user_data_dir=str(profile_dir), headless=False)
+                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                page.goto(login_url, wait_until="domcontentloaded", timeout=30000)
+                # Keep browser alive until user closes the window
+                ctx.wait_for_event("close", timeout=0)
+        except Exception:
+            pass
+
+    threading.Thread(target=_launch, name=f"UnleashLogin-{account_id}", daemon=True).start()
+    return {
+        "status": "ok",
+        "account_id": account_id,
+        "login_url": login_url,
+        "profile_dir": str(profile_dir),
+        "message": "Opened visible login window. Sign in manually and close the window when done.",
+    }

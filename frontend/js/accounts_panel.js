@@ -121,6 +121,42 @@
     }
   }
 
+  window.toggleAccountTriageUI = async function (accountId, enabled) {
+    try {
+      await _api("/api/accounts/" + encodeURIComponent(accountId) + "/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !!enabled }),
+      });
+      _setStatus((enabled ? "Smart Triage ON for " : "Smart Triage OFF for ") + accountId + ".");
+      await window.refreshConnectedAccountsUI();
+    } catch (err) {
+      _setStatus(err.message, true);
+    }
+  };
+
+  window.openAccountLoginUI = async function (accountId) {
+    try {
+      const res = await _api("/api/accounts/" + encodeURIComponent(accountId) + "/open-login", { method: "POST" });
+      _setStatus(res.message || "Opened login window.");
+    } catch (err) {
+      _setStatus(err.message, true);
+    }
+  };
+
+  window.toggleOsNotificationsUI = async function (enabled) {
+    try {
+      await _api("/api/accounts/os-notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !!enabled }),
+      });
+      await window.refreshConnectedAccountsUI();
+    } catch (err) {
+      _setStatus(err.message, true);
+    }
+  };
+
   window.deleteConnectedAccountUI = async function (accountId) {
     try {
       await _api("/api/accounts/" + encodeURIComponent(accountId), { method: "DELETE" });
@@ -200,27 +236,50 @@
         presetSel.innerHTML = _presets.map((p) => `<option value="${_esc(p.id)}">${_esc(p.label)}</option>`).join("");
         window.onAccountPresetChange();
       }
-      const [aData, wData, actData] = await Promise.all([
+      const [aData, wData, actData, osData] = await Promise.all([
         _api("/api/accounts/"),
         _api("/api/accounts/watchers"),
         _api("/api/accounts/actions"),
+        _api("/api/accounts/os-notifications"),
       ]);
       _accounts = aData.accounts || [];
+
+      const osToggle = document.getElementById("acctOsNotifToggle");
+      const osReason = document.getElementById("acctOsNotifReason");
+      if (osToggle) {
+        osToggle.checked = !!osData.enabled;
+        osToggle.disabled = !osData.supported;
+      }
+      if (osReason) {
+        osReason.textContent = osData.reason || "";
+      }
 
       if (_accounts.length === 0) {
         acctList.innerHTML = `<div style="font-size:0.72rem;color:var(--text-muted);">No accounts connected yet.</div>`;
       } else {
-        acctList.innerHTML = _accounts.map((a) => `
+        acctList.innerHTML = _accounts.map((a) => {
+          const canTriage = a.connector_type === "api_token" || a.connector_type === "imap_smtp";
+          const triageOn = !!(a.triage_config && a.triage_config.enabled);
+          const triageCtrl = canTriage
+            ? `<label title="Toggle Smart Triage for this account" style="display:inline-flex;align-items:center;gap:3px;font-size:0.67rem;color:var(--text-muted);cursor:pointer;margin-right:2px;"><input type="checkbox" ${triageOn ? "checked" : ""} onchange="toggleAccountTriageUI('${_esc(a.id)}', this.checked)" style="cursor:pointer;">Triage</label>`
+            : "";
+          const loginBtn = a.connector_type === "browser_session"
+            ? `<button type="button" onclick="openAccountLoginUI('${_esc(a.id)}')" style="font-size:0.68rem;padding:3px 7px;border-radius:5px;border:1px solid var(--border-subtle);background:transparent;color:var(--text-primary);cursor:pointer;">Login</button>`
+            : "";
+          return `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--border-subtle);border-radius:6px;font-size:0.73rem;">
             <div style="min-width:0;">
               <div style="font-weight:600;color:var(--text-primary);">${_esc(a.label)} <span style="font-weight:400;color:var(--text-muted);">(${_esc(a.connector_type)})</span></div>
               <div style="font-size:0.68rem;color:var(--text-muted);">${a.last_identity ? "Verified: " + _esc(a.last_identity) : (a.secret_configured ? "Secret encrypted in vault" : "Configured")}</div>
             </div>
-            <div style="display:flex;gap:4px;flex-shrink:0;">
+            <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+              ${triageCtrl}
+              ${loginBtn}
               <button type="button" onclick="testConnectedAccountUI('${_esc(a.id)}')" style="font-size:0.68rem;padding:3px 7px;border-radius:5px;border:1px solid var(--border-subtle);background:transparent;color:var(--text-primary);cursor:pointer;">Test</button>
               <button type="button" onclick="deleteConnectedAccountUI('${_esc(a.id)}')" style="font-size:0.68rem;padding:3px 7px;border-radius:5px;border:1px solid var(--border-subtle);background:transparent;color:#f87171;cursor:pointer;">Remove</button>
             </div>
-          </div>`).join("");
+          </div>`;
+        }).join("");
       }
 
       const watchers = wData.watchers || [];

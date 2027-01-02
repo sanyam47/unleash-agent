@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from backend.core import account_hub
 from backend.core import event_collector
+from backend.core import os_notification_listener
 
 router = APIRouter(prefix="/api/accounts", tags=["Connected Accounts"])
 
@@ -105,6 +106,12 @@ class TriageConfigRequest(BaseModel):
 
 class MuteSenderRequest(BaseModel):
     sender: str
+
+
+class OsNotificationsConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    ignored_apps: Optional[List[str]] = None
+    poll_interval_sec: Optional[float] = None
 
 
 @router.get("/presets")
@@ -269,3 +276,24 @@ async def receive_signed_webhook(account_id: str, request: Request) -> Dict[str,
     if status_code != 200:
         raise HTTPException(status_code=status_code, detail=resp.get("error", "Webhook rejected."))
     return resp
+
+
+@router.get("/os-notifications")
+def get_os_notifications(request: Request) -> Dict[str, Any]:
+    _require_strict_localhost(request)
+    return os_notification_listener.get_os_notification_status()
+
+
+@router.post("/os-notifications")
+def update_os_notifications(request: Request, req: OsNotificationsConfigRequest) -> Dict[str, Any]:
+    _require_strict_localhost(request)
+    return os_notification_listener.configure_os_notifications(req.model_dump(exclude_none=True))
+
+
+@router.post("/{account_id}/open-login")
+def open_account_login(request: Request, account_id: str) -> Dict[str, Any]:
+    _require_strict_localhost(request)
+    res = account_hub.open_browser_login_window(account_id)
+    if res.get("status") != "ok":
+        raise HTTPException(status_code=400, detail=res.get("error", "Cannot open login window."))
+    return res

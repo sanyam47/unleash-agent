@@ -2896,6 +2896,13 @@
                     <div id="acctWatchersList" style="display: flex; flex-direction: column; gap: 5px;"></div>
                     <div style="font-size: 0.69rem; font-weight: 600; color: var(--text-muted); margin-top: 4px;">Pending Approvals</div>
                     <div id="acctPendingActionsList" style="display: flex; flex-direction: column; gap: 5px;"></div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; border-top: 1px solid var(--border-subtle); padding-top: 8px; margin-top: 4px;">
+                        <div style="min-width: 0;">
+                            <div style="font-size: 0.72rem; font-weight: 600; color: var(--text-primary);">OS Notification Listener</div>
+                            <div id="acctOsNotifReason" style="font-size: 0.66rem; color: var(--text-muted);">Checking platform support...</div>
+                        </div>
+                        <input id="acctOsNotifToggle" type="checkbox" onchange="toggleOsNotificationsUI(this.checked)" style="width: 15px; height: 15px; cursor: pointer; flex-shrink: 0;">
+                    </div>
                 </div>
             </div>
 

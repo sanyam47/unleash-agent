@@ -118,10 +118,11 @@ def startup_event():
     is_primary = _claim_daemon_leadership()
     if is_primary:
         try:
-            from backend.core import account_hub, event_collector
+            from backend.core import account_hub, event_collector, os_notification_listener
             account_hub.set_notification_hook(account_hub.emit_default_watcher_notification)
             account_hub.resume_enabled_watchers()
             event_collector.sync_collector_threads()
+            os_notification_listener.sync_os_notification_listener()
         except Exception as e:
             print(f"[Startup Warning] Account hub watcher hook notice: {e}")
         from backend.core.task_daemon import start_proactive_watchdog_loop

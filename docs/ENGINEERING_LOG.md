@@ -13,6 +13,15 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2027-01-02 — Phase 3: Cross-Platform OS Notification Listener, Triage Checkbox & Browser Login Window
+- **Goal:** Finish the final Phase 3 polish for Connected Accounts cleanly across Windows, Linux, and macOS (without fragile private-DB hacks).
+- **Files:**
+  - `backend/core/os_notification_listener.py`: Windows native `UserNotificationListener` (via optional `winsdk`/`winrt`), Linux `dbus-monitor` (`org.freedesktop.Notifications.Notify`), and graceful unsupported status on macOS (pointing users to direct IMAP IDLE / REST / webhook / MCP connectors). Default OFF (`0` threads), `ignored_apps` filter, funnels into `event_collector.process_incoming_event()`.
+  - `backend/core/account_hub.py`: added `open_browser_login_window(account_id)` launching a visible persistent Playwright Chromium profile inside `backend/data/browser_profiles/` (zero passwords ever stored).
+  - `backend/api/accounts_router.py` & `backend/api/main.py`: added localhost-only `GET/POST /api/accounts/os-notifications`, `POST /api/accounts/{id}/open-login`, and startup sync.
+  - `frontend/js/accounts_panel.js` & `frontend/index.html`: added 1-line `Triage` checkbox per API/IMAP account row, `Login` button on `browser_session` rows, and compact `OS Notification Listener` toggle/status row.
+- **Verification:** `verify_phase3_accounts.py` + `verify_event_collector.py` + `verify_account_hub.py` + `node --check frontend/js/accounts_panel.js`.
+
 ### 2027-01-02 — Phase 2: Universal Event Collector & Fail-Open Jarvis Smart Triage (`event_collector.py`)
 - **Goal:** Provide real-time/low-overhead notification collection across **any** REST API, email inbox, or webhook source with zero hardcoded apps, zero hardcoded keywords, and fail-open AI triage powered by the user's own `memory_pilot` priorities.
 - **Design & Files:**

@@ -107,7 +107,14 @@ def validate_javascript_syntax(content: str, filename: str = "app.js") -> Dict[s
             }
 
     except FileNotFoundError:
-
+        from backend.core.runtime_diagnostics import record_diagnostic
+        record_diagnostic(
+            "Node.js JS Validator",
+            "fallback",
+            "node binary not found on PATH.",
+            fallback="Using AST/regex JavaScript syntax fallback.",
+            fix_hint="winget install OpenJS.NodeJS.LTS" if os.name == "nt" else "Install Node.js LTS (brew install node / nvm)",
+        )
         # Node not installed on host path, perform AST / regex fallback
 
         pass

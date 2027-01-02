@@ -1103,6 +1103,14 @@ def listen_for_wake_words(
     try:
         import speech_recognition as sr
     except ImportError:
+        from backend.core.runtime_diagnostics import record_diagnostic
+        record_diagnostic(
+            "Wake Word Listener",
+            "missing_dep",
+            "speech_recognition package is not installed.",
+            fallback="Wake-word listener disabled.",
+            fix_hint="pip install SpeechRecognition",
+        )
         print("[WakeWord]: speech_recognition not installed. Wake-word listener disabled.")
         return
 

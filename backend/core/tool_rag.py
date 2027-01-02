@@ -154,7 +154,25 @@ def _embed_batch_resilient(texts: Sequence[str], timeout: float = 4.0) -> Tuple[
         return vecs, "ollama"
     local_vecs = _local_worker_embed_batch(texts)
     if local_vecs:
+        if os.environ.get("UNLEASH_TOOL_RAG_EMBED", "1").strip().lower() not in ("0", "false", "no"):
+            from backend.core.runtime_diagnostics import record_diagnostic
+            record_diagnostic(
+                "Tool RAG Embeddings",
+                "fallback",
+                "Ollama embeddings unreachable.",
+                fallback="Using offline local MiniLM embedding worker.",
+                fix_hint="ollama serve",
+            )
         return local_vecs, "minilm"
+    if texts and os.environ.get("UNLEASH_TOOL_RAG_EMBED", "1").strip().lower() not in ("0", "false", "no"):
+        from backend.core.runtime_diagnostics import record_diagnostic
+        record_diagnostic(
+            "Tool RAG Embeddings",
+            "fallback",
+            "Ollama and local MiniLM embedding worker unavailable.",
+            fallback="Using lexical/tag tool ranking.",
+            fix_hint="ollama serve",
+        )
     return None, ""
 
 

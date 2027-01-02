@@ -179,6 +179,14 @@ def capture_camera_photo(
     try:
         import cv2
     except ImportError:
+        from backend.core.runtime_diagnostics import record_diagnostic
+        record_diagnostic(
+            "OpenCV Webcam Capture",
+            "blocked",
+            "opencv-python (cv2) is not installed.",
+            fallback="Webcam photo capture refused.",
+            fix_hint="pip install opencv-python",
+        )
         return {"success": False, "error": "opencv-python (cv2) is not installed."}
 
     idx = int(camera_index if camera_index is not None else os.environ.get("UNLEASH_CAMERA_INDEX", "0"))

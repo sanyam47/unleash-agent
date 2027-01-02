@@ -13,6 +13,16 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2027-01-02 — Phase 4: Runtime Diagnostics, Fallback Log & On-Demand System Readiness
+- **Problem:** Missing optional dependencies and fallbacks behaved inconsistently — some showed modals (Docker), some printed only to terminal (`speech_recognition`), and some silently skipped (`browser_gate.py` Playwright, `workspace_validator.py` `node`).
+- **Fix & Architecture:**
+  - `backend/core/runtime_diagnostics.py`: bounded (`200` entries), deduped (`count` + `last_seen`), thread-safe JSON log (`backend/data/runtime_diagnostics.json`, gitignored) + on-demand `probe_system_readiness()` (Ollama, Local VLM, Playwright + Chromium binary, Docker, OpenCV, Wake Word, Node.js, OS Notification Listener, Tailscale) with zero background polling.
+  - Wired real runtime hooks into `browser_gate.py`, `workspace_validator.py`, `wake_word_listener.py`, `vision_pilot.py`, `account_hub.py`, `tool_rag.py`, `chat_router.py`, and `os_notification_listener.py`.
+  - `backend/api/diagnostics_router.py` & `backend/api/main.py`: strictly localhost-only `GET /api/system/diagnostics` and `DELETE /api/system/diagnostics`.
+  - `frontend/js/diagnostics_panel.js` & `frontend/index.html`: collapsed `<details>` Settings card (`Diagnostics & Fallbacks`) that lazy-loads ONLY on expand/Re-check, with `data-copy` safe 1-click install-command copy buttons.
+  - `pyproject.toml`: added `[project.optional-dependencies]` (`browser`, `vision`, `voice`, `os-notifs`, `all`).
+- **Verification:** `verify_runtime_diagnostics.py` + Phase 1–3 account suites + `node --check frontend/js/diagnostics_panel.js` + live Playwright screenshot check (verifying zero diagnostics fetch while collapsed and full readiness + log rendering when expanded).
+
 ### 2027-01-02 — Phase 3: Cross-Platform OS Notification Listener, Triage Checkbox & Browser Login Window
 - **Goal:** Finish the final Phase 3 polish for Connected Accounts cleanly across Windows, Linux, and macOS (without fragile private-DB hacks).
 - **Files:**

@@ -2466,6 +2466,14 @@ def start_docker_daemon_endpoint():
             break
 
     if not docker_exe and not shutil.which("docker"):
+        from backend.core.runtime_diagnostics import record_diagnostic
+        record_diagnostic(
+            "Docker Sandbox",
+            "missing_dep",
+            "Docker Desktop is not installed on this system.",
+            fallback="Isolated container sandbox unavailable.",
+            fix_hint="winget install Docker.DockerDesktop" if os.name == "nt" else "Install Docker from docs.docker.com/engine/install/",
+        )
         return {
             "status": "not_installed",
             "message": "Docker Desktop is not installed on this system yet. Run 'winget install Docker.DockerDesktop' in PowerShell."

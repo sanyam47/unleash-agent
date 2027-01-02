@@ -944,6 +944,14 @@ def open_browser_login_window(account_id: str) -> Dict[str, Any]:
         profile_dir = DATA_DIR / "browser_profiles" / safe_key
 
     if importlib.util.find_spec("playwright") is None:
+        from backend.core.runtime_diagnostics import record_diagnostic
+        record_diagnostic(
+            "Playwright Browser Engine",
+            "blocked",
+            "Playwright is not installed when opening Browser Login window.",
+            fallback="Browser session login aborted.",
+            fix_hint="pip install playwright && playwright install chromium",
+        )
         return {
             "status": "error",
             "error": "Playwright is not installed. Run `pip install playwright && playwright install chromium`.",

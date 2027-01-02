@@ -257,6 +257,14 @@ def _windows_winrt_worker() -> None:
         listener = UserNotificationListener.current
         access = await listener.request_access_async()
         if access != UserNotificationListenerAccessStatus.ALLOWED:
+            from backend.core.runtime_diagnostics import record_diagnostic
+            record_diagnostic(
+                "OS Notification Listener",
+                "blocked",
+                "Windows denied UserNotificationListener permission.",
+                fallback="OS toast listener stopped until permission is enabled.",
+                fix_hint="Windows Settings > Privacy & security > Notifications",
+            )
             return
         seen_local = set(_SEEN_IDS)
         while not _STOP_EVENT.is_set():
@@ -332,6 +340,16 @@ def sync_os_notification_listener() -> Dict[str, Any]:
     cap = probe_os_notification_backend()
 
     if not cfg["enabled"] or not cap["available"]:
+        if cfg["enabled"] and not cap["available"]:
+            from backend.core.runtime_diagnostics import record_diagnostic
+            fix_cmd = "pip install winsdk" if cap.get("platform") == "windows" else ("sudo apt install dbus" if cap.get("platform") == "linux" else "")
+            record_diagnostic(
+                "OS Notification Listener",
+                "unsupported" if not cap.get("supported") else "missing_dep",
+                cap.get("reason", "OS notification backend unavailable."),
+                fallback="OS toast listener stayed stopped.",
+                fix_hint=fix_cmd,
+            )
         _STOP_EVENT.set()
         return get_os_notification_status()
 

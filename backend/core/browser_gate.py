@@ -56,6 +56,14 @@ def audit_workspace_runtime(
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
+        from backend.core.runtime_diagnostics import record_diagnostic
+        record_diagnostic(
+            "Playwright Browser Engine",
+            "fallback",
+            "Playwright is not installed.",
+            fallback="Skipped live browser runtime audit (returned valid=True).",
+            fix_hint="pip install playwright && playwright install chromium",
+        )
         # Fallback gracefully if playwright not installed
         return {
             "valid": True,

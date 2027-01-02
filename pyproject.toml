@@ -26,6 +26,18 @@ dependencies = [
     "pyyaml>=6.0",
 ]
 
+[project.optional-dependencies]
+browser = ["playwright>=1.45.0"]
+vision = ["opencv-python>=4.9.0"]
+voice = ["SpeechRecognition>=3.10.0"]
+os-notifs = ["winsdk>=1.0.0b10; sys_platform == 'win32'"]
+all = [
+    "playwright>=1.45.0",
+    "opencv-python>=4.9.0",
+    "SpeechRecognition>=3.10.0",
+    "winsdk>=1.0.0b10; sys_platform == 'win32'",
+]
+
 [project.scripts]
 unleash = "unleash_agent:main"
 unleash-studio = "backend.api.main:run_studio_cli"

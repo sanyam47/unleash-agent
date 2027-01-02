@@ -2906,6 +2906,27 @@
                 </div>
             </div>
 
+            <!-- Group 1.6: Diagnostics & Fallbacks Log (Phase 4, lazy on-demand) -->
+            <details id="diagnosticsPanelDetails" ontoggle="onDiagnosticsToggle()" style="background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 12px 16px;">
+                <summary style="font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; list-style: none;">
+                    <span>Diagnostics &amp; Fallbacks</span>
+                    <span id="diagSummaryBadge" style="font-size: 0.67rem; font-weight: 500; text-transform: none; color: var(--text-muted);">Expand to check</span>
+                </summary>
+                <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 10px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <div id="diagPanelStatus" style="font-size: 0.69rem; color: var(--text-muted);">On-demand only · 0% idle polling</div>
+                        <div style="display: flex; gap: 6px;">
+                            <button type="button" onclick="refreshDiagnosticsUI()" style="font-size: 0.71rem; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border-subtle); background: transparent; color: var(--text-primary); cursor: pointer;">Re-check</button>
+                            <button type="button" onclick="clearDiagnosticsUI()" style="font-size: 0.71rem; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border-subtle); background: transparent; color: #f87171; cursor: pointer;">Clear Log</button>
+                        </div>
+                    </div>
+                    <div style="font-size: 0.69rem; font-weight: 600; color: var(--text-muted);">System Readiness</div>
+                    <div id="diagReadinessList" style="display: flex; flex-direction: column; gap: 5px;"></div>
+                    <div style="font-size: 0.69rem; font-weight: 600; color: var(--text-muted); margin-top: 4px;">Fallback &amp; Error Log</div>
+                    <div id="diagEventsList" style="display: flex; flex-direction: column; gap: 5px;"></div>
+                </div>
+            </details>
+
             <!-- Group 2: Long-Term Memory & Cognitive Knowledge Graph -->
             <div style="background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 14px 16px;">
                 <div style="font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
@@ -3378,6 +3399,7 @@
 <script src="/static/js/memory_graph.js?v=1"></script>
 <script src="/static/js/voice_hud.js?v=1"></script>
 <script src="/static/js/accounts_panel.js?v=1"></script>
+<script src="/static/js/diagnostics_panel.js?v=1"></script>
 <script src="/static/script_v2.js?v=1795686000"></script>
 
 

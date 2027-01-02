@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from backend.core import account_hub, credential_vault, event_collector, os_notification_listener
+from backend.core import account_hub, credential_vault, event_collector, os_notification_listener, runtime_diagnostics
 
 
 class TestPhase3Accounts(unittest.TestCase):
@@ -17,6 +17,8 @@ class TestPhase3Accounts(unittest.TestCase):
             patch.object(account_hub, "STATE_FILE", tmp / "connected_accounts.json"),
             patch.object(event_collector, "EVENTS_LOG_FILE", tmp / "triaged_events.json"),
             patch.object(os_notification_listener, "OS_NOTIF_CONFIG_FILE", tmp / "os_notif.json"),
+            patch.object(runtime_diagnostics, "DATA_DIR", tmp),
+            patch.object(runtime_diagnostics, "DIAGNOSTICS_FILE", tmp / "runtime_diagnostics.json"),
             patch.object(credential_vault, "DATA_DIR", tmp),
             patch.object(credential_vault, "MASTER_KEY_FILE", tmp / ".vault_master.key"),
             patch.object(credential_vault, "VAULT_ENC_FILE", tmp / "vault.enc"),

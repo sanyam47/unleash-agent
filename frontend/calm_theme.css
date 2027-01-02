@@ -327,7 +327,7 @@
     min-width: 340px;
     max-width: min(460px, 90vw);
     background: #141418;
-    border: 1px solid rgba(255, 255, 255, 0.11);
+    border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 12px;
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.78);
     padding: 12px;
@@ -342,9 +342,10 @@
     display: flex;
 }
 
-/* Pin model specs text cleanly to the right edge of the composer bar */
-[data-theme="dark"] #chatComposerBox > div:nth-child(2) > div:last-child {
+/* Pin model specs text cleanly to the right edge of the composer bar with breathing room */
+#promptModelSpecsWrap {
     margin-left: auto;
+    padding-left: 12px;
     padding-right: 4px;
     opacity: 0.72;
 }
@@ -375,8 +376,8 @@
 /* Calm monochrome bottom row inside composer */
 [data-theme="dark"] #chatComposerBox > div:nth-child(2) {
     border-top: none !important;
-    padding-top: 4px !important;
-    gap: 10px;
+    padding-top: 6px !important;
+    gap: 12px;
 }
 
 #composerMorePopover .btn-quiet {
@@ -386,22 +387,229 @@
     padding: 5px 10px !important;
 }
 
+/* ── Settings Modal Category Tabs ── */
+.settings-tab-btn {
+    padding: 6px 12px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.76rem;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.settings-tab-btn:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+}
+.settings-tab-btn.active {
+    color: var(--text-primary);
+    background: var(--bg-active);
+    border-color: var(--border-medium);
+    font-weight: 600;
+}
+
+/* Keep <details> inside Accounts & Health displaying cleanly when toggled */
+#diagnosticsPanelDetails {
+    display: block;
+}
+#diagnosticsPanelDetails[style*="display: none"] {
+    display: none !important;
+}
+#diagnosticsPanelDetails[style*="display: flex"] {
+    display: block !important;
+}
+
+/* Prevent modal uppercase label rules from shouting on compact inline checkboxes */
+#acctConnectedList label {
+    text-transform: none !important;
+    letter-spacing: 0 !important;
+    font-weight: 500 !important;
+}
+
+/* Clean markdown headings & horizontal rules inside chat replies */
+.chat-md-h {
+    margin: 12px 0 4px;
+    font-weight: 600;
+    color: var(--text-primary);
+    line-height: 1.35;
+}
+h2.chat-md-h { font-size: 1.05rem; }
+h3.chat-md-h { font-size: 0.96rem; }
+h4.chat-md-h, h5.chat-md-h { font-size: 0.89rem; }
+.chat-md-hr {
+    border: none;
+    border-top: 1px solid var(--border-subtle);
+    margin: 12px 0;
+}
+
+/* Uniform Voice popover hover */
+#voiceMenuPopover button.btn-quiet:hover {
+    background: var(--bg-hover) !important;
+    color: var(--text-primary) !important;
+}
+
 /* Neutralize loud status dot colors in chrome */
-[data-theme="dark"] #computeTierBadgePill,
 [data-theme="dark"] #tokenSaverStatusLabel {
     color: var(--text-secondary) !important;
 }
 
-[data-theme="dark"] #computeTierDot {
-    background: #71717a !important;
+/* ── Full Cohesive Light Mode Parity ── */
+[data-theme="light"] body,
+[data-theme="light"] .app-wrapper,
+[data-theme="light"] .chat-main,
+[data-theme="light"] .chat-thread {
+    background: #f8fafc !important;
+    color: #0f172a !important;
 }
-
-/* Keep light theme crisp when user selects Light mode */
+[data-theme="light"] .app-navbar {
+    background: #ffffff !important;
+    border-bottom: 1px solid #e2e8f0 !important;
+    box-shadow: none !important;
+}
+[data-theme="light"] .nav-brand-text,
+[data-theme="light"] .app-navbar .btn-quiet,
+[data-theme="light"] .app-navbar .nav-status button,
+[data-theme="light"] .app-navbar #navOllamaBadge {
+    color: #0f172a !important;
+}
+[data-theme="light"] .app-navbar svg path[fill="#F1F5F9"] {
+    fill: #0f172a !important;
+}
+[data-theme="light"] .tabs-segmented {
+    background: #f1f5f9 !important;
+    border-color: #e2e8f0 !important;
+}
+[data-theme="light"] .tab-btn {
+    color: #64748b !important;
+}
+[data-theme="light"] .tab-btn.active {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08) !important;
+}
+[data-theme="light"] .chat-sidebar {
+    background: #f8fafc !important;
+    border-right: 1px solid #e2e8f0 !important;
+}
+[data-theme="light"] .chat-sidebar > div {
+    background: transparent !important;
+    border-color: #e2e8f0 !important;
+    color: #334155 !important;
+}
+[data-theme="light"] .chat-sidebar-search {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border: 1px solid #cbd5e1 !important;
+}
+[data-theme="light"] .chat-sidebar-search::placeholder {
+    color: #94a3b8 !important;
+}
+[data-theme="light"] .chat-sidebar .btn-primary-quiet {
+    background: #0f172a !important;
+    color: #ffffff !important;
+    border: none !important;
+}
+[data-theme="light"] .chat-session-item {
+    color: #334155 !important;
+    background: transparent !important;
+}
+[data-theme="light"] .chat-session-item:hover {
+    background: #e2e8f0 !important;
+}
+[data-theme="light"] .chat-session-title {
+    color: #334155 !important;
+}
+[data-theme="light"] .chat-session-item.active {
+    background: #e2e8f0 !important;
+    color: #0f172a !important;
+}
+[data-theme="light"] .chat-session-item.active .chat-session-title {
+    color: #0f172a !important;
+    font-weight: 600 !important;
+}
+[data-theme="light"] .chat-session-meta-row,
 [data-theme="light"] .chat-session-badge {
-    color: var(--text-muted);
+    color: #64748b !important;
 }
-[data-theme="light"] #composerMorePopover {
-    background: #ffffff;
-    border: 1px solid #cbd5e1;
-    box-shadow: 0 16px 36px rgba(15, 23, 42, 0.14);
+[data-theme="light"] .chat-main > div:first-child {
+    background: #ffffff !important;
+    border-bottom: 1px solid #e2e8f0 !important;
+    color: #0f172a !important;
+}
+[data-theme="light"] .chat-main > div:first-child #chatActiveTitle,
+[data-theme="light"] .chat-main > div:first-child button {
+    color: #0f172a !important;
+}
+[data-theme="light"] #btnVoiceMenuPill,
+[data-theme="light"] #btnHeaderLab {
+    background: #f1f5f9 !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+}
+[data-theme="light"] #btnVoiceMenuPill:hover,
+[data-theme="light"] #btnHeaderLab:hover {
+    background: #e2e8f0 !important;
+}
+[data-theme="light"] .chat-main > div:last-child {
+    background: #f8fafc !important;
+    border-top: none !important;
+}
+[data-theme="light"] #chatInputMessage {
+    color: #0f172a !important;
+}
+[data-theme="light"] .chat-msg-bot .chat-bubble,
+[data-theme="light"] .chat-message.bot .chat-bubble,
+[data-theme="light"] .chat-message.assistant .chat-bubble {
+    background: transparent !important;
+    border: none !important;
+    color: #0f172a !important;
+}
+[data-theme="light"] .chat-msg-user .chat-bubble,
+[data-theme="light"] .chat-message.user .chat-bubble {
+    background: #e2e8f0 !important;
+    color: #0f172a !important;
+    border: none !important;
+}
+[data-theme="light"] #chatComposerBox {
+    background: #ffffff !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 18px !important;
+    box-shadow: 0 4px 18px rgba(15, 23, 42, 0.06) !important;
+}
+[data-theme="light"] #btnSendChat {
+    background: #2563eb !important;
+    color: #ffffff !important;
+}
+[data-theme="light"] #composerMorePopover,
+[data-theme="light"] #voiceMenuPopover,
+[data-theme="light"] #modelPickerPopover,
+[data-theme="light"] #contextMenuPopover,
+[data-theme="light"] #computePolicyPopover,
+[data-theme="light"] #vectorKvPopover {
+    background: #ffffff !important;
+    border: 1px solid #cbd5e1 !important;
+    color: #0f172a !important;
+    box-shadow: 0 16px 36px rgba(15, 23, 42, 0.14) !important;
+}
+[data-theme="light"] #composerMorePopover .btn-quiet,
+[data-theme="light"] #chatComposerBox .btn-quiet {
+    color: #1e293b !important;
+    background: #f8fafc !important;
+    border-color: #cbd5e1 !important;
+}
+[data-theme="light"] #composerMorePopover button,
+[data-theme="light"] #composerMorePopover span,
+[data-theme="light"] #composerMorePopover strong {
+    color: #1e293b !important;
+}
+[data-theme="light"] #composerMorePopover #tokenSaverStatusLabel {
+    color: #059669 !important;
+}
+[data-theme="light"] .chat-sidebar > div:last-child button {
+    background: #ffffff !important;
+    color: #334155 !important;
+    border-color: #cbd5e1 !important;
 }

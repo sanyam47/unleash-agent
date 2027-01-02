@@ -2791,7 +2791,11 @@ function renderActiveThread(preserveActiveModel = false) {
         appendMessageElement(m.role, m.content, m.telemetry, false, m.images, m.rag_sources, m.active_skills, m.agentic_data, m.model_used, m.bake_recommendation, dashObj);
     });
 
+    // Jump instantly to bottom on initial load / session switch (no top-to-bottom scroll animation)
+    const prevBehavior = thread.style.scrollBehavior;
+    thread.style.scrollBehavior = 'auto';
     thread.scrollTop = thread.scrollHeight;
+    thread.style.scrollBehavior = prevBehavior;
 }
 
 window.refreshChatStatus = async function() {
@@ -4853,14 +4857,13 @@ function highlightCodeSyntax(code) {
 
 function formatMarkdown(text) {
     if (!text) return '';
-    let escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    
-    // Code blocks with syntax copy button and 1-Click Sandbox Execution
-    escaped = escaped.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, function(match, lang, code) {
+    // Split out fenced code blocks first so headings/hr rules never touch code contents
+    const codeBlocks = [];
+    let withPlaceholders = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, function(match, lang, code) {
         const safeLang = (lang || 'code').toLowerCase();
-        const rawCode = code.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-        const b64 = btoa(unescape(encodeURIComponent(rawCode)));
-        const highlighted = highlightCodeSyntax(code);
+        const escapedCode = code.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const b64 = btoa(unescape(encodeURIComponent(code)));
+        const highlighted = highlightCodeSyntax(escapedCode);
         const blockId = 'code_' + Math.random().toString(36).substring(2, 9);
         const canRunInSandbox = ['python', 'py', 'javascript', 'js', 'node', 'batch', 'bat', 'cmd', 'powershell', 'ps1', 'sh', 'bash'].includes(safeLang) || safeLang === 'code';
 
@@ -4871,7 +4874,7 @@ function formatMarkdown(text) {
             </button>
         ` : '';
 
-        return `<div class="code-container" id="${blockId}">
+        const html = `<div class="code-container" id="${blockId}">
             <div class="code-header">
                 <span class="code-lang-label">${safeLang}</span>
                 <div class="code-actions">
@@ -4895,7 +4898,18 @@ function formatMarkdown(text) {
                 <pre id="${blockId}_term" class="sandbox-terminal"></pre>
             </div>
         </div>`;
+        const idx = codeBlocks.push(html) - 1;
+        return `\u0000CB_${idx}\u0000`;
     });
+
+    let escaped = withPlaceholders.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+    // Render markdown headings & horizontal rules cleanly (outside code blocks)
+    escaped = escaped.replace(/^(#{1,4})\s+(.+)$/gm, function(_, hashes, title) {
+        const lvl = Math.min(4, hashes.length);
+        return `<h${lvl + 1} class="chat-md-h">${title}</h${lvl + 1}>`;
+    });
+    escaped = escaped.replace(/^---+$/gm, '<hr class="chat-md-hr">');
 
     escaped = escaped.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
     escaped = escaped.replace(/`([^`]+)`/g, '<code class="code-inline">$1</code>');
@@ -4906,6 +4920,11 @@ function formatMarkdown(text) {
     // Auto-link bare URLs not inside tags
     escaped = escaped.replace(/(^|[^"'=])(https?:\/\/[a-zA-Z0-9_\-\.:\/?#\[\]@!$&*+,;=%]+)/g, function(match, prefix, url) {
         return prefix + '<a href="' + url + '" target="_blank" rel="noopener noreferrer" class="chat-link">' + url + '</a>';
+    });
+
+    // Restore code blocks intact
+    escaped = escaped.replace(/\u0000CB_(\d+)\u0000/g, function(_, idx) {
+        return codeBlocks[Number(idx)] || '';
     });
 
     return escaped;
@@ -8605,10 +8624,29 @@ document.addEventListener('click', function(e) {
 // ==========================================
 // CHAT ARENA SETTINGS MODAL CONTROLLERS
 // ==========================================
-window.openChatSettingsModal = function() {
+window.switchSettingsTab = function(tabName) {
+    const valid = ['general', 'accounts', 'memory', 'runtime'];
+    const target = valid.includes(tabName) ? tabName : 'general';
+    document.querySelectorAll('#settingsModalTabs .settings-tab-btn').forEach(function(btn) {
+        btn.classList.toggle('active', btn.getAttribute('data-settings-tab') === target);
+    });
+    document.querySelectorAll('#chatSettingsModal .settings-tab-pane').forEach(function(pane) {
+        pane.style.display = (pane.getAttribute('data-settings-pane') === target) ? 'flex' : 'none';
+    });
+    if (target === 'accounts' && typeof refreshConnectedAccountsUI === 'function') {
+        refreshConnectedAccountsUI();
+    } else if (target === 'runtime' && typeof loadMobileRemoteSettingsUI === 'function') {
+        loadMobileRemoteSettingsUI();
+    } else if (target === 'memory' && typeof refreshMemoriesUI === 'function') {
+        refreshMemoriesUI();
+    }
+};
+
+window.openChatSettingsModal = function(initialTab) {
     const modal = document.getElementById('chatSettingsModal');
     if (modal) {
         modal.style.display = 'flex';
+        window.switchSettingsTab(initialTab || 'general');
         // Sync modal controls with active session settings
         const session = (typeof getActiveSession === 'function') ? getActiveSession() : null;
         if (session) {
@@ -8629,6 +8667,8 @@ window.openChatSettingsModal = function() {
         if (typeof startMemoryLivePoll === 'function') startMemoryLivePoll();
         if (typeof window.refreshComputeTierBadge === 'function') window.refreshComputeTierBadge();
         if (typeof initUnleashVoiceUI === 'function') initUnleashVoiceUI();
+        if (typeof loadMobileRemoteSettingsUI === 'function') loadMobileRemoteSettingsUI();
+        if (typeof refreshConnectedAccountsUI === 'function') refreshConnectedAccountsUI();
     }
 };
 
@@ -8655,6 +8695,16 @@ document.addEventListener('keydown', function(e) {
         const sm = document.getElementById('chatSettingsModal');
         if (sm && sm.style.display !== 'none') {
             closeChatSettingsModal();
+            return;
+        }
+        const lab = document.getElementById('labDrawerOverlay');
+        if (lab && lab.style.display !== 'none' && typeof closeLabDrawer === 'function') {
+            closeLabDrawer();
+            return;
+        }
+        const pop = document.getElementById('composerMorePopover');
+        if (pop && pop.classList.contains('open') && typeof window.toggleComposerMorePopover === 'function') {
+            window.toggleComposerMorePopover(false);
         }
     }
 });

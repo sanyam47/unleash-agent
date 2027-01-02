@@ -247,8 +247,8 @@
       const osToggle = document.getElementById("acctOsNotifToggle");
       const osReason = document.getElementById("acctOsNotifReason");
       if (osToggle) {
-        osToggle.checked = !!osData.enabled;
-        osToggle.disabled = !osData.supported;
+        osToggle.checked = !!osData.enabled && !!osData.available;
+        osToggle.disabled = !osData.supported || !osData.available;
       }
       if (osReason) {
         osReason.textContent = osData.reason || "";

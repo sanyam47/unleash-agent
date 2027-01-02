@@ -13,6 +13,22 @@ A living record of real flaws we hit while building Unleash, why they happened, 
 
 ---
 
+### 2027-01-02 — UI Declutter, Tabbed Settings, Light Mode Parity & `/background-jobs/stream` 404 Fix
+- **Issues Found (full 12-screen live audit):**
+  - Duplicate triggers in Agent Studio chat header (`#computeTierBadgePill` duplicated Settings + `#settingsComputeTierBadge`; `#btnHeaderGyroSphere` duplicated `Voice → Gyro Sphere`; top-right `Export` duplicated Settings `Export Current (.md)`).
+  - Settings modal was a `3,151px` vertical scroll wall with an invisible empty `Refresh` button in Autonomous Background Tasks.
+  - Default theme auto-selected `light` when OS preferred light, exposing broken half-dark/half-white surfaces & unreadable `Controls` popover.
+  - Composer `Controls` overlapped `8.0B / 14.8B • Q4_K_M` specs; `Traces & PTY` filters wrapped vertically; `Voice` popover wrapped `Gyro Sphere` onto 2 centered lines; `formatMarkdown()` left `###` / `---` raw.
+  - Permanent `404` on `/api/daemon/background-jobs/stream` because `/background-jobs/{job_id}` shadowed it in `daemon_router.py`.
+  - `Escape` did not close `#labDrawerOverlay` or `#composerMorePopover`.
+  - Windows `OS Notification Listener` toggle stayed clickable/checked when `winsdk` was missing (`available=false`).
+- **Fixes Applied:**
+  - `backend/api/daemon_router.py`: moved `/background-jobs/stream` above `/background-jobs/{job_id}`.
+  - `frontend/index.html` & `frontend/calm_theme.css`: removed duplicate chat-header controls (leaving clean `Voice ▾` + `Lab`), defaulted first visit to `dark`, turned Settings into 4 tabbed panes (`General & Model` · `Accounts & Health` · `Memory & Graph` · `Runtime & Mobile`, shrinking Accounts to `325px` and Memory to `537px`), fixed `Traces & PTY` single-row filters, fixed composer spacing, fixed empty `Refresh` label, polished `Voice` popover alignment, neutralized `Triage` uppercase, and added cohesive Light Mode parity rules.
+  - `frontend/script_v2.js`: added placeholder-safe markdown headings & `<hr>` rendering, `Escape` support for Lab & Controls popover, `switchSettingsTab()`, and centralized `refreshConnectedAccountsUI()` / `loadMobileRemoteSettingsUI()` in `openChatSettingsModal()`.
+  - `frontend/js/accounts_panel.js`: disabled `osToggle` cleanly whenever `!supported || !available`.
+- **Verification:** `node --check` passed on all 3 JS files; `22/22` backend tests passed; live Playwright audit (`ui_after_capture.py`) reported **`0` page errors, `0` console errors, `0` HTTP 4xx/5xx**, `initial_data_theme="dark"`, `lab_escape_closed=true`, `controls_escape_closed=true`, `traces_filter_row_same_line=true`.
+
 ### 2027-01-02 — Phase 4: Runtime Diagnostics, Fallback Log & On-Demand System Readiness
 - **Problem:** Missing optional dependencies and fallbacks behaved inconsistently — some showed modals (Docker), some printed only to terminal (`speech_recognition`), and some silently skipped (`browser_gate.py` Playwright, `workspace_validator.py` `node`).
 - **Fix & Architecture:**
